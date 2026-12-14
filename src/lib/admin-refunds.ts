@@ -162,7 +162,7 @@ export async function refundCases(show: "all" | "refunds" | "disputes" | "owed" 
             lu.name AS learner, lu.email AS learner_email, lu.suspended_at AS learner_suspended,
             au.name AS artist, au.suspended_at AS artist_suspended, e.hidden_at AS artist_hidden,
             l.id AS look_id, l.title, l.removed_at, l.held_at, l.hidden_at AS look_hidden_at,
-            MAX(COALESCE((SELECT MAX(created_at) FROM refunds r WHERE r.payment_id = p.id), ''),
+            GREATEST(COALESCE((SELECT MAX(created_at) FROM refunds r WHERE r.payment_id = p.id), ''),
                 COALESCE((SELECT MAX(created_at) FROM disputes d WHERE d.payment_id = p.id), '')) AS at
        FROM payments p JOIN users lu ON lu.id = p.user_id JOIN users au ON au.id = p.expert_id
        LEFT JOIN expert_profiles e ON e.user_id = p.expert_id
@@ -389,7 +389,7 @@ async function buildCase(r: Row, debts: Awaited<ReturnType<typeof artistDebts>>)
   const media: CaseMedia =
     r.kind === "video"
       ? { kind: "video", byFix: fixes.some((f) => !!f.new_video && !!f.ready_at), ...(await boughtVideo(r.look_id, { id: r.id, paid_at: r.paid_at })) }
-      : { kind: "live", recordings: await all<{ fileId: string; at: string }>("SELECT file_id AS fileId, created_at AS at FROM recordings WHERE booking_id = ? ORDER BY created_at", r.ref_id) };
+      : { kind: "live", recordings: await all<{ fileId: string; at: string }>(`SELECT file_id AS "fileId", created_at AS at FROM recordings WHERE booking_id = ? ORDER BY created_at`, r.ref_id) };
 
   // --- Each decision on whose fault it was: who made it, when, what, and the note with it ---
   const decisions: CaseDecision[] = [];

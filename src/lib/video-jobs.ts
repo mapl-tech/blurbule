@@ -52,7 +52,7 @@ export function freeBytes() {
 
 /** The latest processing of a look's video, if there's been one: what the look's page shows its artist. */
 export async function latestVideoJob(lookId: string) {
-  return await one<VideoJob>("SELECT * FROM video_jobs WHERE look_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", lookId);
+  return await one<VideoJob>("SELECT * FROM video_jobs WHERE look_id = ? ORDER BY created_at DESC, seq DESC LIMIT 1", lookId);
 }
 
 /**
@@ -86,7 +86,7 @@ export async function queueVideo(lookId: string, sourceFileId: string, secondsHi
 
 const nextJob = async () =>
   await one<VideoJob>(
-    "SELECT * FROM video_jobs WHERE status = 'queued' AND (run_after IS NULL OR run_after <= ?) ORDER BY created_at, rowid LIMIT 1",
+    "SELECT * FROM video_jobs WHERE status = 'queued' AND (run_after IS NULL OR run_after <= ?) ORDER BY created_at, seq LIMIT 1",
     nowIso(),
   );
 

@@ -36,15 +36,15 @@ type IconType = ComponentType<{ className?: string }>;
  * them. Anything logged under a name not listed here shows under "Everything" only.
  */
 export const KINDS = {
-  money: { label: "Refunds and money", sql: "(a.action IN ('refund','artist_card_charged') OR a.action GLOB 'debt_*')", icon: Coins },
-  cases: { label: "Bank disputes and notes", sql: "(a.action GLOB 'dispute_*' OR a.action = 'case_note')", icon: Shield },
-  reports: { label: "Reports", sql: "a.action GLOB 'report_*'", icon: Bell },
-  looks: { label: "Looks", sql: "a.action GLOB 'look_*'", icon: PlaySquare },
-  people: { label: "People", sql: "(a.action GLOB 'account_*' OR a.action GLOB 'artist_*' OR a.action = 'face_photo_deleted')", icon: UserCircle },
-  writing: { label: "Blog and newsletter", sql: "(a.action GLOB 'blog_*' OR a.action GLOB 'newsletter_*')", icon: CardStack },
-  messages: { label: "Messages", sql: "a.action GLOB 'message_*'", icon: Envelope },
-  affiliates: { label: "Affiliate notes", sql: "a.action GLOB 'affiliate_*'", icon: Bookmark },
-  settings: { label: "Settings", sql: "a.action GLOB 'setting_*'", icon: Receipt },
+  money: { label: "Refunds and money", sql: "(a.action IN ('refund','artist_card_charged') OR starts_with(a.action, 'debt_'))", icon: Coins },
+  cases: { label: "Bank disputes and notes", sql: "(starts_with(a.action, 'dispute_') OR a.action = 'case_note')", icon: Shield },
+  reports: { label: "Reports", sql: "starts_with(a.action, 'report_')", icon: Bell },
+  looks: { label: "Looks", sql: "starts_with(a.action, 'look_')", icon: PlaySquare },
+  people: { label: "People", sql: "(starts_with(a.action, 'account_') OR starts_with(a.action, 'artist_') OR a.action = 'face_photo_deleted')", icon: UserCircle },
+  writing: { label: "Blog and newsletter", sql: "(starts_with(a.action, 'blog_') OR starts_with(a.action, 'newsletter_'))", icon: CardStack },
+  messages: { label: "Messages", sql: "starts_with(a.action, 'message_')", icon: Envelope },
+  affiliates: { label: "Affiliate notes", sql: "starts_with(a.action, 'affiliate_')", icon: Bookmark },
+  settings: { label: "Settings", sql: "starts_with(a.action, 'setting_')", icon: Receipt },
 } as const satisfies Record<string, { label: string; sql: string; icon: IconType }>;
 export type ActivityKind = keyof typeof KINDS;
 

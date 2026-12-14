@@ -315,7 +315,7 @@ export const getLook = async (id: string) => await one<Look>("SELECT * FROM look
 export const getChapters = async (lookId: string) =>
   await all<LookChapter>("SELECT * FROM look_chapters WHERE look_id = ? ORDER BY start_sec", lookId);
 export const getProducts = async (lookId: string) =>
-  await all<LookProduct>("SELECT * FROM look_products WHERE look_id = ? ORDER BY rowid", lookId);
+  await all<LookProduct>("SELECT * FROM look_products WHERE look_id = ? ORDER BY seq", lookId);
 
 export async function lookStats(lookId: string) {
   return (await one<{ chapters: number; products: number; buyers: number }>(

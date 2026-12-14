@@ -40,8 +40,8 @@ async function AdminCases({ searchParams }: { searchParams: PageProps<"/admin/ca
            FROM payments p JOIN users lu ON lu.id = p.user_id JOIN users au ON au.id = p.expert_id
            LEFT JOIN looks l ON p.kind = 'video' AND l.id = p.ref_id
           WHERE p.kind IN ('video','live') AND p.paid_at IS NOT NULL
-            AND (instr(lower(lu.name), lower(?1)) OR instr(lower(lu.email), lower(?1)) OR instr(lower(au.name), lower(?1)) OR instr(lower(au.email), lower(?1))
-                 OR instr(lower(COALESCE(l.title, '')), lower(?1)) OR p.id = ?1 OR p.ref_id = ?1 OR p.provider_ref = ?1)
+            AND (instr(lower(lu.name), lower(?1)) > 0 OR instr(lower(lu.email), lower(?1)) > 0 OR instr(lower(au.name), lower(?1)) > 0 OR instr(lower(au.email), lower(?1)) > 0
+                 OR instr(lower(COALESCE(l.title, '')), lower(?1)) > 0 OR p.id = ?1 OR p.ref_id = ?1 OR p.provider_ref = ?1)
           ORDER BY p.paid_at DESC LIMIT 30`,
         q,
       )

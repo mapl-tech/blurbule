@@ -766,7 +766,7 @@ export async function OwedView({ owed, tz }: { owed: Awaited<ReturnType<typeof o
 type PaymentRow = Payment & { learner: string; artist: string; title: string | null };
 
 const PAYMENT_SEARCH =
-  "(instr(lower(lu.name), lower(?1)) OR instr(lower(lu.email), lower(?1)) OR instr(lower(au.name), lower(?1)) OR instr(lower(au.email), lower(?1)) OR instr(lower(COALESCE(l.title, '')), lower(?1)) OR p.id = ?1)";
+  "(instr(lower(lu.name), lower(?1)) > 0 OR instr(lower(lu.email), lower(?1)) > 0 OR instr(lower(au.name), lower(?1)) > 0 OR instr(lower(au.email), lower(?1)) > 0 OR instr(lower(COALESCE(l.title, '')), lower(?1)) > 0 OR p.id = ?1)";
 const PAYMENT_FROM = `FROM payments p JOIN users lu ON lu.id = p.user_id JOIN users au ON au.id = p.expert_id
        LEFT JOIN looks l ON p.kind = 'video' AND l.id = p.ref_id
       WHERE p.kind IN ('video','live') AND p.paid_at IS NOT NULL`;

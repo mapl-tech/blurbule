@@ -17,7 +17,7 @@ type Kind = ActivityKind;
 // reminder by email (lib/team-reminders.ts). Entries from before then may say "Automatically".
 const WHO = { all: "Everyone", team: "Our team", auto: "The site" } as const;
 type Who = keyof typeof WHO;
-const WHO_SQL: Record<Who, string> = { all: "1", team: "a.admin_id IS NOT NULL", auto: "a.admin_id IS NULL" };
+const WHO_SQL: Record<Who, string> = { all: "TRUE", team: "a.admin_id IS NOT NULL", auto: "a.admin_id IS NULL" };
 
 async function AdminActivity({ searchParams }: { searchParams: PageProps<"/admin/activity">["searchParams"] }) {
   const me = await requireUser(["admin"], "/admin/activity");
@@ -46,7 +46,7 @@ async function AdminActivity({ searchParams }: { searchParams: PageProps<"/admin
   };
 
   // The search looks in what happened and who did it.
-  const search = q ? "(instr(lower(a.summary), lower(?1)) OR instr(lower(COALESCE(u.name, '')), lower(?1)))" : "?1 IS NULL";
+  const search = q ? "(instr(lower(a.summary), lower(?1)) > 0 OR instr(lower(COALESCE(u.name, '')), lower(?1)) > 0)" : "CAST(?1 AS text) IS NULL";
   const qArg = q || null;
   const from = "FROM admin_log a LEFT JOIN users u ON u.id = a.admin_id";
   const count = async (where: string) => (await one<{ n: number }>(`SELECT COUNT(*) AS n ${from} WHERE ${where} AND ${search}`, qArg))!.n;
@@ -63,15 +63,15 @@ async function AdminActivity({ searchParams }: { searchParams: PageProps<"/admin
   per = at.per;
 
   const where = `${WHO_SQL[who]}${kind ? ` AND ${KINDS[kind].sql}` : ""} AND ${search}`;
-  const entries = await all<ActivityEntry>(`${ACTIVITY_SELECT} WHERE ${where} ORDER BY a.created_at DESC, a.rowid DESC LIMIT ${at.per} OFFSET ${at.offset}`, qArg);
+  const entries = await all<ActivityEntry>(`${ACTIVITY_SELECT} WHERE ${where} ORDER BY a.created_at DESC, a.seq DESC LIMIT ${at.per} OFFSET ${at.offset}`, qArg);
 
   // The figures, in our team's time zone, whatever the filters.
   const now = DateTime.now().setZone(tz);
   const iso = (d: DateTime) => d.toUTC().toISO()!;
   const stat = (await one<{ week: number; weekTeam: number; money: number }>(
     `SELECT COUNT(CASE WHEN created_at >= ?1 THEN 1 END) AS week,
-            COUNT(CASE WHEN created_at >= ?1 AND admin_id IS NOT NULL THEN 1 END) AS weekTeam,
-            COUNT(CASE WHEN created_at >= ?2 AND (action IN ('refund','artist_card_charged','dispute_ruled','report_decided') OR action GLOB 'debt_*') THEN 1 END) AS money
+            COUNT(CASE WHEN created_at >= ?1 AND admin_id IS NOT NULL THEN 1 END) AS "weekTeam",
+            COUNT(CASE WHEN created_at >= ?2 AND (action IN ('refund','artist_card_charged','dispute_ruled','report_decided') OR starts_with(action, 'debt_')) THEN 1 END) AS money
        FROM admin_log`,
     iso(now.minus({ days: 7 })),
     iso(now.minus({ days: 30 })),
@@ -83,7 +83,7 @@ async function AdminActivity({ searchParams }: { searchParams: PageProps<"/admin
     iso(now.minus({ days: 7 })),
   ))!;
   const last = await one<{ created_at: string; who: string | null; admin_id: string | null }>(
-    "SELECT a.created_at, u.name AS who, a.admin_id FROM admin_log a LEFT JOIN users u ON u.id = a.admin_id ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1",
+    "SELECT a.created_at, u.name AS who, a.admin_id FROM admin_log a LEFT JOIN users u ON u.id = a.admin_id ORDER BY a.created_at DESC, a.seq DESC LIMIT 1",
   );
   const ago = (at: string) => {
     const mins = Math.max(0, Math.round((Date.parse(nowIso()) - Date.parse(at)) / 60_000));

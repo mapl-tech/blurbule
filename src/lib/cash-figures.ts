@@ -11,7 +11,7 @@ export async function cashFigures(from: string, to: string): Promise<Figures> {
             COUNT(CASE WHEN kind IN ('video','live') THEN 1 END) AS sales,
             COALESCE(SUM(CASE WHEN kind IN ('video','live') THEN total_cents - user_fee_cents - expert_fee_cents - expert_net_cents END), 0) AS card,
             COALESCE(SUM(CASE WHEN kind = 'settle' THEN price_cents END), 0) AS debts,
-            COALESCE(SUM(CASE WHEN kind = 'settle' THEN total_cents - price_cents END), 0) AS debtCard
+            COALESCE(SUM(CASE WHEN kind = 'settle' THEN total_cents - price_cents END), 0) AS "debtCard"
        FROM payments WHERE status IN ('paid','refunded') AND paid_at >= ? AND paid_at < ?`,
     from,
     to,

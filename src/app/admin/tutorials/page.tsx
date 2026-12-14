@@ -48,14 +48,14 @@ type SaleRow = {
 };
 
 // Every query takes the same values: ?1 when the learners' 72 hours began for a sale still in time, ?2 when checklists
-// began, ?3 the search (empty for none), ?4 one tutorial's sales (empty for all). Each names ?3 or ?4, so none is left
-// with nowhere to go.
+// began, ?3 the search (empty for none), ?4 one tutorial's sales (empty for all). A value a query doesn't name is left
+// out (lib/sql-dialect.ts).
 const TUTORIAL = "l.published_at IS NOT NULL AND (l.sell_tutorial = 1 OR EXISTS (SELECT 1 FROM payments p WHERE p.kind = 'video' AND p.ref_id = l.id))";
 const TICKED = "EXISTS (SELECT 1 FROM checklists c WHERE c.kind = 'tutorial' AND c.look_id = l.id AND c.video_file = l.video_file)";
-const LOOK_SEARCH = "(?3 = '' OR instr(lower(l.title), lower(?3)) OR instr(lower(u.name), lower(?3)) OR instr(lower(u.email), lower(?3)) OR l.id = ?3)";
+const LOOK_SEARCH = "(?3 = '' OR instr(lower(l.title), lower(?3)) > 0 OR instr(lower(u.name), lower(?3)) > 0 OR instr(lower(u.email), lower(?3)) > 0 OR l.id = ?3)";
 
 const LOOK_FILTERS = {
-  all: { label: "Everything", sql: "1" },
+  all: { label: "Everything", sql: "TRUE" },
   unticked: { label: "Not completed by the artist", sql: `l.video_file IS NOT NULL AND NOT ${TICKED}` },
   on: { label: "On sale", sql: "l.status = 'published'" },
   off: { label: "Off sale or taken down", sql: "l.status != 'published'" },
@@ -65,13 +65,13 @@ type LookFilter = keyof typeof LOOK_FILTERS;
 const SOLD = "p.kind = 'video' AND p.status IN ('paid','refunded')";
 const SENT = "EXISTS (SELECT 1 FROM learner_checks c WHERE c.payment_id = p.id)";
 const REPORTED = "EXISTS (SELECT 1 FROM problem_reports r WHERE r.payment_id = p.id)";
-const SALE_SEARCH = `(?3 = '' OR instr(lower(COALESCE(l.title, '')), lower(?3)) OR instr(lower(bu.name), lower(?3)) OR instr(lower(bu.email), lower(?3))
-  OR instr(lower(se.name), lower(?3)) OR instr(lower(se.email), lower(?3)) OR p.id = ?3) AND (?4 = '' OR p.ref_id = ?4)`;
+const SALE_SEARCH = `(?3 = '' OR instr(lower(COALESCE(l.title, '')), lower(?3)) > 0 OR instr(lower(bu.name), lower(?3)) > 0 OR instr(lower(bu.email), lower(?3)) > 0
+  OR instr(lower(se.name), lower(?3)) > 0 OR instr(lower(se.email), lower(?3)) > 0 OR p.id = ?3) AND (?4 = '' OR p.ref_id = ?4)`;
 
 // One pill each for where the learner's checklist stands, so each sale is under one of them (or none: refunded, or
 // bought before checklists began).
 const SALE_FILTERS = {
-  all: { label: "Everything", sql: "1" },
+  all: { label: "Everything", sql: "TRUE" },
   sent: { label: "Completed", sql: SENT },
   due: { label: "Still has time", sql: `NOT ${SENT} AND NOT ${REPORTED} AND p.status = 'paid' AND p.paid_at > ?1` },
   reported: { label: "Reported a problem", sql: `NOT ${SENT} AND ${REPORTED}` },
@@ -380,14 +380,14 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
             COUNT(CASE WHEN l.video_file IS NOT NULL THEN 1 END) AS with_video,
             COUNT(CASE WHEN l.video_file IS NOT NULL AND ${TICKED} THEN 1 END) AS ticked,
             COUNT(CASE WHEN l.video_file IS NOT NULL AND NOT ${TICKED} AND l.published_at < ?2 THEN 1 END) AS legacy
-       FROM looks l WHERE ${TUTORIAL} AND ?3 IS NOT NULL`,
+       FROM looks l WHERE ${TUTORIAL} AND CAST(?3 AS text) IS NOT NULL`,
     ...params.slice(0, 3),
   ))!;
   const saleStat = (await one<{ sold: number; kept: number; sent: number; due: number; reported: number; late: number }>(
     `SELECT COUNT(*) AS sold, COALESCE(SUM(p.total_cents - COALESCE(p.refunded_cents, 0)), 0) AS kept,
             COUNT(CASE WHEN ${SALE_FILTERS.sent.sql} THEN 1 END) AS sent, COUNT(CASE WHEN ${SALE_FILTERS.due.sql} THEN 1 END) AS due,
             COUNT(CASE WHEN ${SALE_FILTERS.reported.sql} THEN 1 END) AS reported, COUNT(CASE WHEN ${SALE_FILTERS.late.sql} THEN 1 END) AS late
-       FROM payments p WHERE ${SOLD} AND ?3 IS NOT NULL`,
+       FROM payments p WHERE ${SOLD} AND CAST(?3 AS text) IS NOT NULL`,
     ...params.slice(0, 3),
   ))!;
 
@@ -415,7 +415,7 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
                   (SELECT COALESCE(SUM(p.total_cents - COALESCE(p.refunded_cents, 0)), 0) FROM payments p WHERE ${SOLD} AND p.ref_id = l.id) AS paid_cents,
                   (SELECT COUNT(*) FROM payments p WHERE ${SOLD} AND p.ref_id = l.id AND ${SENT}) AS sent,
                   (SELECT COUNT(*) FROM payments p JOIN learner_checks c ON c.payment_id = p.id
-                    WHERE ${SOLD} AND p.ref_id = l.id AND EXISTS (SELECT 1 FROM json_each(c.items) j WHERE json_extract(j.value, '$.ticked') = 0)) AS sent_missed,
+                    WHERE ${SOLD} AND p.ref_id = l.id AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.items::jsonb) j WHERE (j.value ->> 'ticked') IN ('false', '0'))) AS sent_missed,
                   (SELECT COUNT(*) FROM payments p WHERE ${SOLD} AND p.ref_id = l.id AND ${SALE_FILTERS.reported.sql}) AS reported,
                   (SELECT COUNT(*) FROM payments p WHERE ${SOLD} AND p.ref_id = l.id AND ${SALE_FILTERS.due.sql}) AS due,
                   (SELECT COUNT(*) FROM payments p WHERE ${SOLD} AND p.ref_id = l.id AND ${SALE_FILTERS.late.sql}) AS late

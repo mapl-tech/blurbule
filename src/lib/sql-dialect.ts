@@ -2,7 +2,8 @@
  * The site's SQL was written for SQLite; the database is now PostgreSQL (Supabase). This turns a statement into
  * PostgreSQL's dialect where the two read the same SQL differently, so behaviour stays as it was:
  *
- * - Placeholders: `?` and `?N` become `$N`.
+ * - Placeholders: `?` and `?N` become `$N`, numbered as SQLite numbers them when a statement mixes the two.
+ * - `INSERT OR IGNORE INTO` becomes `INSERT INTO ... ON CONFLICT DO NOTHING`.
  * - LIKE becomes ILIKE: SQLite's LIKE ignores case; PostgreSQL's doesn't.
  * - `x IS ?` becomes `x IS NOT DISTINCT FROM ?` (and `IS NOT ?` the opposite): SQLite's IS compares any two values,
  *   NULLs included; PostgreSQL's IS only takes NULL, TRUE and FALSE.
@@ -88,12 +89,45 @@ function nextSig(toks: Tok[], i: number) {
 // Words that end an ORDER BY list at its own depth.
 const ORDER_END = new Set(["LIMIT", "OFFSET", "FETCH", "UNION", "INTERSECT", "EXCEPT", "FOR", "WINDOW", "RETURNING"]);
 
-function placeholders(toks: Tok[]) {
-  const params = toks.filter((t) => t.k === "param");
-  const numbered = params.filter((t) => t.v.length > 1).length;
-  if (numbered && numbered !== params.length) throw new Error("SQL mixes ? and ?N placeholders");
-  let next = 0;
-  for (const t of params) t.v = numbered ? `$${t.v.slice(1)}` : `$${++next}`;
+// Numbered as SQLite numbers them: ?N is N, and a bare ? is one more than the largest number given so far, so a
+// statement that mixes the two still takes its values in the same order. Then the numbers used become $1, $2, ... in
+// order: PostgreSQL needs every value it's sent to be used, while SQLite let a statement leave one out (the time, say,
+// when a filter doesn't need it). Returns which of the caller's values (1-based) each $n takes.
+function placeholders(toks: Tok[]): number[] {
+  let max = 0;
+  const found: { t: Tok; n: number }[] = [];
+  for (const t of toks) {
+    if (t.k !== "param") continue;
+    const n = t.v.length > 1 ? Number(t.v.slice(1)) : max + 1;
+    max = Math.max(max, n);
+    found.push({ t, n });
+  }
+  const used = [...new Set(found.map((f) => f.n))].sort((a, b) => a - b);
+  const index = new Map(used.map((n, i) => [n, i + 1]));
+  for (const f of found) f.t.v = `$${index.get(f.n)}`;
+  return used;
+}
+
+// INSERT OR IGNORE INTO ...: PostgreSQL says INSERT INTO ... ON CONFLICT DO NOTHING (before any RETURNING).
+function insertOrIgnore(toks: Tok[]) {
+  const a = nextSig(toks, -1);
+  const b = a === -1 ? -1 : nextSig(toks, a);
+  const c = b === -1 ? -1 : nextSig(toks, b);
+  if (!(isWord(toks[a], "INSERT") && isWord(toks[b], "OR") && isWord(toks[c], "IGNORE"))) return;
+  toks.splice(b, c - b + 1);
+  if (toks[b]?.k === "ws") toks.splice(b, 1);
+  let depth = 0;
+  let at = toks.length;
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t.k === "op" && t.v === "(") depth++;
+    else if (t.k === "op" && t.v === ")") depth--;
+    else if (depth === 0 && (isWord(t, "RETURNING") || (t.k === "op" && t.v === ";"))) {
+      at = i;
+      break;
+    }
+  }
+  toks.splice(at, 0, { k: "ws", v: " ON CONFLICT DO NOTHING " });
 }
 
 function likeAndIs(toks: Tok[]) {
@@ -165,18 +199,28 @@ function orderNulls(toks: Tok[], notNull: ReadonlySet<string>) {
   for (const ins of inserts.sort((a, b) => b.after - a.after)) toks.splice(ins.after + 1, 0, { k: "ws", v: ins.text });
 }
 
-const cache = new Map<string, string>();
+export type Translated = {
+  text: string;
+  /** For each $n, which of the caller's values (1-based) it takes. */
+  order: number[];
+};
+
+const cache = new Map<string, Translated>();
 
 /** The statement in PostgreSQL's dialect. `notNull` names the columns that are NOT NULL in every table that has them. */
-export function toPg(sql: string, notNull: ReadonlySet<string>): string {
+export function translate(sql: string, notNull: ReadonlySet<string>): Translated {
   const hit = cache.get(sql);
   if (hit !== undefined) return hit;
   const toks = tokenize(sql);
-  placeholders(toks);
+  insertOrIgnore(toks);
+  const order = placeholders(toks);
   likeAndIs(toks);
   orderNulls(toks, notNull);
-  const out = toks.map((t) => t.v).join("");
+  const out = { text: toks.map((t) => t.v).join(""), order };
   if (cache.size > 5000) cache.clear();
   cache.set(sql, out);
   return out;
 }
+
+/** Just the statement's text (tests and tools). */
+export const toPg = (sql: string, notNull: ReadonlySet<string>): string => translate(sql, notNull).text;

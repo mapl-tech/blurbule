@@ -40,7 +40,7 @@ export async function flushTraffic() {
         const [day, kind] = key.split("|");
         await run(
           `INSERT INTO traffic_daily (day, kind, bytes, requests) VALUES (?, ?, ?, ?)
-           ON CONFLICT(day, kind) DO UPDATE SET bytes = bytes + excluded.bytes, requests = requests + excluded.requests`,
+           ON CONFLICT(day, kind) DO UPDATE SET bytes = traffic_daily.bytes + excluded.bytes, requests = traffic_daily.requests + excluded.requests`,
           day, kind, e.bytes, e.requests,
         );
       }

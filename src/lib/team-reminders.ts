@@ -174,7 +174,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
     }
     if (d.outcome && !d.fixing) {
       // Counted from the first of these reminders: the dispute's own dates move with each message from Stripe.
-      const first = (await one<{ at: string | null }>("SELECT MIN(created_at) AS at FROM reminders WHERE kind = 'team' AND ref_id = ? AND step GLOB 'dispute-rule:*'", refId))?.at;
+      const first = (await one<{ at: string | null }>("SELECT MIN(created_at) AS at FROM reminders WHERE kind = 'team' AND ref_id = ? AND starts_with(step, 'dispute-rule:')", refId))?.at;
       const n = first ? dayOf(first, now) : 0;
       if (
         await remind({

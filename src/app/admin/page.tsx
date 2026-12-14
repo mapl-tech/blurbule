@@ -174,7 +174,7 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
   }
 
   // The newest changes in the activity log, as a table like the Activity page's, and how many there are.
-  const entries = await all<ActivityEntry>(`${ACTIVITY_SELECT} ORDER BY a.created_at DESC, a.rowid DESC LIMIT 5`);
+  const entries = await all<ActivityEntry>(`${ACTIVITY_SELECT} ORDER BY a.created_at DESC, a.seq DESC LIMIT 5`);
   const changes = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM admin_log"))!.n;
 
   // Ready for real money: card payments, payouts and email, each live or not, and what's missing.

@@ -72,14 +72,14 @@ const DAY = 86_400_000;
 
 export const PEOPLE_FILTERS: Record<PeopleSide, { key: string; label: string; sql: string }[]> = {
   learner: [
-    { key: "all", label: "Everyone", sql: "1" },
+    { key: "all", label: "Everyone", sql: "TRUE" },
     { key: "active", label: "Visited in 30 days", sql: "u.last_seen_at >= ?2" },
     { key: "bought", label: "Bought something", sql: `EXISTS (SELECT 1 FROM payments p WHERE p.user_id = u.id AND ${SOLD})` },
     { key: "unconfirmed", label: "Email not confirmed", sql: "u.email_verified_at IS NULL AND u.password_hash != 'deleted'" },
     { key: "deleted", label: "Deleted", sql: "u.learner_since IS NULL" },
   ],
   artist: [
-    { key: "all", label: "Everyone", sql: "1" },
+    { key: "all", label: "Everyone", sql: "TRUE" },
     { key: "teaching", label: "Teaching", sql: "u.artist_since IS NOT NULL AND EXISTS (SELECT 1 FROM looks l WHERE l.expert_id = u.id AND l.status = 'published')" },
     { key: "selling", label: "Has sold", sql: `EXISTS (SELECT 1 FROM payments p WHERE p.expert_id = u.id AND ${SOLD})` },
     { key: "nothing", label: "Nothing up yet", sql: "u.artist_since IS NOT NULL AND NOT EXISTS (SELECT 1 FROM looks l WHERE l.expert_id = u.id AND l.status = 'published')" },
@@ -115,7 +115,7 @@ const searchSql = "(?3 = '' OR u.name LIKE '%' || ?3 || '%' OR u.email LIKE '%' 
 export async function peopleList(side: PeopleSide, filter: string, q: string) {
   const f = PEOPLE_FILTERS[side].find((x) => x.key === filter) ?? PEOPLE_FILTERS[side][0];
   const since = new Date(Date.now() - 30 * DAY).toISOString();
-  // Every query uses ?1 (the side check needs none, so it's bound and ignored), ?2 and ?3, so the params always fit.
+  // Every query is given ?1 (the side), ?2 (30 days ago) and ?3 (the search); one it doesn't name is left out (lib/sql-dialect.ts).
   if (side === "learner") {
     return await all<LearnerRow>(
       `SELECT u.id, u.name, u.email, u.password_hash = 'deleted' AS deleted, COALESCE(u.learner_since, u.created_at) AS joined,
@@ -128,7 +128,7 @@ export async function peopleList(side: PeopleSide, filter: string, q: string) {
               (SELECT COUNT(*) FROM bookings b WHERE b.user_id = u.id AND b.status = 'no_show_user') AS live_recorded,
               (SELECT COALESCE(SUM(p.total_cents - COALESCE(p.refunded_cents, 0)), 0) FROM payments p WHERE p.user_id = u.id AND ${CHARGED}) AS spent
          FROM users u
-        WHERE u.role != 'admin' AND ?1 IS NOT NULL AND ${EVER_LEARNER} AND (${f.sql}) AND ${searchSql}
+        WHERE u.role != 'admin' AND ${EVER_LEARNER} AND (${f.sql}) AND ${searchSql}
         ORDER BY joined DESC`,
       side, since, q,
     );
@@ -148,7 +148,7 @@ export async function peopleList(side: PeopleSide, filter: string, q: string) {
             (SELECT COUNT(*) FROM payments p WHERE p.expert_id = u.id AND ${SOLD_LIVE}) AS live_sales,
             (SELECT COALESCE(SUM(p.price_cents), 0) FROM payments p WHERE p.expert_id = u.id AND ${SOLD_LIVE}) AS live_cents
        FROM users u LEFT JOIN expert_profiles e ON e.user_id = u.id LEFT JOIN payout_accounts a ON a.expert_id = u.id
-      WHERE u.role != 'admin' AND ?1 IS NOT NULL AND ${EVER_ARTIST} AND (${f.sql}) AND ${searchSql}
+      WHERE u.role != 'admin' AND ${EVER_ARTIST} AND (${f.sql}) AND ${searchSql}
       ORDER BY joined DESC`,
     side, since, q,
   );

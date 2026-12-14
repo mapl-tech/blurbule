@@ -152,7 +152,7 @@ export async function sendEmail(m: Message): Promise<boolean> {
       const provider = providerFor(m.to);
       await run(
         `INSERT INTO email_log (id, to_email, user_id, subject, body, status, provider, ref_id, reminder_id, provider_id)
-         VALUES (?, ?, (SELECT id FROM users WHERE email = ? COLLATE NOCASE), ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, (SELECT id FROM users WHERE email = ?), ?, ?, ?, ?, ?, ?, ?)`,
         newId(), m.to, m.to, m.subject, toText(m).slice(0, 8000), !provider ? "not_sent" : ok ? "sent" : "failed", provider || null,
         m.ref ?? REF_IN_LINK.exec(m.action?.url ?? "")?.[1] ?? null, m.reminder ?? null, id ?? null,
       );

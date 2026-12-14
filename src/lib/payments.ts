@@ -101,7 +101,7 @@ export async function artistShareLeft(p: Pick<Payment, "id" | "expert_net_cents"
 
 /** SQL, the artist's shares not sent yet: sales still in their 72 hours, on hold, or waiting for their account details. */
 const UNSENT_SQL = `SELECT COALESCE(SUM(s.c), 0) AS c FROM (
-    SELECT MAX(0, SUM(l.amount_cents)) AS c FROM ledger l JOIN payments p ON p.id = l.payment_id
+    SELECT GREATEST(0, SUM(l.amount_cents)) AS c FROM ledger l JOIN payments p ON p.id = l.payment_id
      WHERE l.expert_id = ? AND l.type IN ('earning','reversal') AND p.transfer_ref IS NULL
      GROUP BY l.payment_id) s`;
 
@@ -138,7 +138,7 @@ export async function artistDebtItems(expertId: string): Promise<{ memo: string;
     `SELECT l.memo, l.amount_cents, l.created_at FROM ledger l LEFT JOIN payments p ON p.id = l.payment_id
       WHERE l.expert_id = ? AND l.amount_cents < 0
         AND (l.type = 'charge' OR (l.type = 'reversal' AND p.transfer_ref IS NOT NULL AND p.transfer_ref != 'none'))
-      ORDER BY l.created_at DESC, l.rowid DESC`,
+      ORDER BY l.created_at DESC, l.seq DESC`,
     expertId,
   );
   const items: { memo: string; cents: number; at: string }[] = [];

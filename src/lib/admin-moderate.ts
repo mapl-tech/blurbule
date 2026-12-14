@@ -187,7 +187,7 @@ export async function removeBadge(lookId: string, note: string, adminId: string)
   if (!l?.video_file || !note || (await verifiedBadgeState(l)).state !== "awarded") return false;
   const done = await run(
     `UPDATE looks SET badge_removed_at = ?, badge_removed_by = ?, badge_removed_video = ?, badge_removed_note = ?
-      WHERE id = ? AND video_file = ? AND (badge_removed_at IS NULL OR badge_removed_video IS NOT video_file)`,
+      WHERE id = ? AND video_file = ? AND (badge_removed_at IS NULL OR badge_removed_video IS DISTINCT FROM video_file)`,
     nowIso(), adminId, l.video_file, note, lookId, l.video_file,
   );
   if (!done.changes) return false;

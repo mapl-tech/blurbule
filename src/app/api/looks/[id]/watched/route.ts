@@ -20,7 +20,7 @@ export async function POST(req: Request, ctx: RouteContext<"/api/looks/[id]/watc
   );
   if (!bought) return new Response(null, { status: 204 });
   const already = await one(
-    "SELECT 1 FROM events WHERE subject = 'payment' AND subject_id = ? AND kind = 'tutorial_watched' AND json_extract(detail, '$.percent') = ? AND json_extract(detail, '$.video_file') IS ?",
+    "SELECT 1 FROM events WHERE subject = 'payment' AND subject_id = ? AND kind = 'tutorial_watched' AND (detail::jsonb ->> 'percent') = ? AND (detail::jsonb ->> 'video_file') IS ?",
     bought.payment_id, percent, bought.video_file,
   );
   if (!already) await logEvent("payment", bought.payment_id, "tutorial_watched", user.id, { percent, video_file: bought.video_file, look_id: id });

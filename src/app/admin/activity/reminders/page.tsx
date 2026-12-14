@@ -114,7 +114,7 @@ async function AdminReminders({ searchParams }: { searchParams: PageProps<"/admi
   };
 
   // The search looks at who it went to and what the email said.
-  const search = q ? "(instr(lower(COALESCE(u.name, '')), lower(?1)) OR instr(lower(COALESCE(u.email, '')), lower(?1)) OR instr(lower(COALESCE(e.subject, '')), lower(?1)))" : "?1 IS NULL";
+  const search = q ? "(instr(lower(COALESCE(u.name, '')), lower(?1)) > 0 OR instr(lower(COALESCE(u.email, '')), lower(?1)) > 0 OR instr(lower(COALESCE(e.subject, '')), lower(?1)) > 0)" : "CAST(?1 AS text) IS NULL";
   const qArg = q || null;
   const from = "FROM reminders r LEFT JOIN email_log e ON e.reminder_id = r.id LEFT JOIN users u ON u.id = r.user_id";
   const count = async (where: string) => (await one<{ n: number }>(`SELECT COUNT(*) AS n ${from} WHERE (${where}) AND ${search}`, qArg))!.n;
@@ -134,7 +134,7 @@ async function AdminReminders({ searchParams }: { searchParams: PageProps<"/admi
             CASE WHEN r.kind = 'team' THEN (SELECT pr.id FROM problem_reports pr WHERE pr.payment_id = r.ref_id ORDER BY pr.created_at DESC LIMIT 1) END AS report_id
        ${from}
       WHERE (${SHOW[show].sql})${kind ? ` AND ${KINDS[kind].sql}` : ""} AND ${search}
-      ORDER BY r.created_at DESC, r.rowid DESC LIMIT ${at.per} OFFSET ${at.offset}`,
+      ORDER BY r.created_at DESC, r.seq DESC LIMIT ${at.per} OFFSET ${at.offset}`,
     qArg,
   );
 
@@ -145,8 +145,8 @@ async function AdminReminders({ searchParams }: { searchParams: PageProps<"/admi
     `SELECT COUNT(CASE WHEN ${SENT_SQL} AND r.created_at >= ?1 THEN 1 END) AS today,
             COUNT(CASE WHEN ${SENT_SQL} AND r.created_at >= ?2 THEN 1 END) AS week,
             COUNT(CASE WHEN ${SENT_SQL} AND r.created_at >= ?2 AND (r.kind IN ('tutorial_check','learner_debt')
-                         OR (r.kind = 'session' AND EXISTS (SELECT 1 FROM bookings b WHERE b.id = r.ref_id AND b.user_id = r.user_id))) THEN 1 END) AS weekLearners,
-            COUNT(CASE WHEN ${SENT_SQL} AND r.created_at >= ?2 AND r.kind = 'team' THEN 1 END) AS weekTeam,
+                         OR (r.kind = 'session' AND EXISTS (SELECT 1 FROM bookings b WHERE b.id = r.ref_id AND b.user_id = r.user_id))) THEN 1 END) AS "weekLearners",
+            COUNT(CASE WHEN ${SENT_SQL} AND r.created_at >= ?2 AND r.kind = 'team' THEN 1 END) AS "weekTeam",
             COUNT(CASE WHEN ${SENT_SQL} THEN 1 END) AS total,
             COUNT(CASE WHEN ${SENT_SQL} AND r.kind = 'session' THEN 1 END) AS sessions,
             COUNT(CASE WHEN NOT ${SENT_SQL} OR e.id IS NULL THEN 1 END) AS unsent,

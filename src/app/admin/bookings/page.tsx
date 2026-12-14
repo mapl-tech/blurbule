@@ -32,10 +32,10 @@ const FILTERS = {
   // Went ahead: both there, or recorded for a learner who wasn't; one just over and not settled yet counts until it is.
   past: { label: "Held", sql: "(b.status IN ('completed','no_show_user') OR (b.status = 'confirmed' AND b.ends_at <= ?1))" },
   // Held, and the artist hasn't sent their after-session form: their pay waits for it (lib/checklists.ts).
-  forms: { label: "After-session form missing", sql: `${AFTER_FORM_MISSING_SQL("b")} AND ?1 IS NOT NULL` },
-  // Every filter names ?1 (now), even where it doesn't need it: node:sqlite refuses a value with nowhere to go.
-  cancelled: { label: "Didn’t go ahead", sql: "b.status IN ('cancelled_by_user','cancelled_by_user_late','cancelled_by_expert','cancelled_by_expert_late','withdrawn','not_confirmed','no_show_expert','no_show_both') AND ?1 IS NOT NULL" },
-  all: { label: "All", sql: "b.status NOT IN ('pending_payment','expired') AND ?1 IS NOT NULL" },
+  forms: { label: "After-session form missing", sql: `${AFTER_FORM_MISSING_SQL("b")}` },
+  // Every filter is given ?1 (now); one that doesn't name it simply leaves it out (lib/sql-dialect.ts).
+  cancelled: { label: "Didn’t go ahead", sql: "b.status IN ('cancelled_by_user','cancelled_by_user_late','cancelled_by_expert','cancelled_by_expert_late','withdrawn','not_confirmed','no_show_expert','no_show_both')" },
+  all: { label: "All", sql: "b.status NOT IN ('pending_payment','expired')" },
 } as const;
 type Filter = keyof typeof FILTERS;
 
@@ -51,7 +51,7 @@ const BASE = `SELECT b.id, b.starts_at, b.ends_at, b.minutes, b.status, b.move_a
 /** Newest booked first: when the learner asked for it, or when it was made (as each row says "booked"). */
 const NEWEST_FIRST = "COALESCE(b.requested_at, b.created_at) DESC, b.starts_at DESC";
 
-const SEARCH = "(instr(lower(a.name), lower(?2)) OR instr(lower(a.email), lower(?2)) OR instr(lower(le.name), lower(?2)) OR instr(lower(le.email), lower(?2)) OR b.id = ?2)";
+const SEARCH = "(instr(lower(a.name), lower(?2)) > 0 OR instr(lower(a.email), lower(?2)) > 0 OR instr(lower(le.name), lower(?2)) > 0 OR instr(lower(le.email), lower(?2)) > 0 OR b.id = ?2)";
 
 /** What happens next with a session, and by when: what our team would look at first. */
 function nextStep(b: Row, now: string, after: CheckState): { text: string; until?: string; label?: string; tone: "plain" | "warn" | "done" } {

@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import pg from "pg";
-import { toPg } from "./sql-dialect";
+import { translate } from "./sql-dialect";
 import { SUPABASE_ROOT_CA } from "./supabase-ca";
 
 /**
@@ -23,6 +23,9 @@ export const DATA_DIR = process.env.MMU_DATA_DIR || join(process.cwd(), "data");
 // driver would otherwise hand over as strings. Every amount the site stores is in cents, well within a number's range.
 pg.types.setTypeParser(pg.types.builtins.INT8, (v) => Number(v));
 pg.types.setTypeParser(pg.types.builtins.NUMERIC, (v) => Number(v));
+// True and false come back as 1 and 0, as SQLite gave them: the code reads flags worked out in SQL (`x IS NOT NULL AS
+// learns`, EXISTS (...)) as numbers. No table stores a boolean column; they keep 0/1 integers as before.
+pg.types.setTypeParser(pg.types.builtins.BOOL, (v) => (v === "t" ? 1 : 0));
 
 declare global {
   var __mmuPool: pg.Pool | undefined;
@@ -71,8 +74,9 @@ type TxState = { client: pg.PoolClient; open: boolean; joined: Set<Promise<unkno
 const current = new AsyncLocalStorage<TxState>();
 
 async function query(sql: string, params: Param[]) {
-  const text = toPg(sql, await notNullColumns());
-  const values = norm(params);
+  const { text, order } = translate(sql, await notNullColumns());
+  // Each $n gets the value SQLite would have given it; one the statement doesn't use isn't sent.
+  const values = norm(order.map((n) => params[n - 1]));
   // Inside a transaction, its connection; work started there and still going after it ended uses the pool, as
   // anything else would (the connection may be someone else's by then).
   const t = current.getStore();

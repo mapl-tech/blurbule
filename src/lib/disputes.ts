@@ -79,7 +79,7 @@ export async function recordStripeDispute(d: Stripe.Dispute) {
      VALUES (?, 'stripe', ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET status = excluded.status, outcome = COALESCE(excluded.outcome, disputes.outcome),
        evidence_due_at = COALESCE(excluded.evidence_due_at, disputes.evidence_due_at), amount_cents = excluded.amount_cents,
-       answered = MAX(disputes.answered, excluded.answered), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
+       answered = GREATEST(disputes.answered, excluded.answered), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
     d.id, payment?.id ?? null, d.amount, d.reason ?? null, d.status, outcome, due, answered,
   );
   if (!isNew) {
