@@ -67,14 +67,36 @@ if (!process.env.SITE_URL || !process.env.VIDEO_WORKER_SECRET) {
 
 const url = process.env.DATABASE_URL;
 const local = /@(localhost|127\.0\.0\.1)[:/]/.test(url);
-const db = new pg.Pool({
-  connectionString: url,
-  ssl: local ? undefined : { ca: SUPABASE_ROOT_CA, rejectUnauthorized: true },
-  max: 3,
-  idleTimeoutMillis: 60_000,
-  connectionTimeoutMillis: 15_000,
-});
-db.on("error", (err) => warn("[db] An idle database connection failed.", err.message));
+/**
+ * The worker's connections. A computer that sleeps (a laptop running the worker) can wake to connections that died
+ * without either end saying so, and a question sent on one waits for ever: so each question gives up after
+ * QUERY_TIMEOUT_MS (the worker's database login stops any statement after 30 seconds, so a live one has answered by
+ * then), the system checks quiet connections are still there, and after a sleep the worker starts on new ones
+ * (freshPool).
+ */
+const QUERY_TIMEOUT_MS = 45_000;
+function makePool() {
+  const pool = new pg.Pool({
+    connectionString: url,
+    ssl: local ? undefined : { ca: SUPABASE_ROOT_CA, rejectUnauthorized: true },
+    max: 3,
+    idleTimeoutMillis: 60_000,
+    connectionTimeoutMillis: 15_000,
+    query_timeout: QUERY_TIMEOUT_MS,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
+  });
+  pool.on("error", (err) => warn("[db] An idle database connection failed.", err.message));
+  return pool;
+}
+let db = makePool();
+
+/** New connections after the computer slept. Called between jobs, when nothing is using the old ones. */
+function freshPool() {
+  const old = db;
+  db = makePool();
+  old.end().catch(() => {});
+}
 
 async function q<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
   return (await db.query(sql, params)).rows as T[];
@@ -374,6 +396,7 @@ async function runRecording(rec: Recording) {
     // Swapped in for the pieces, in one step, if the recording is still as it was (no piece came late, nobody deleted it).
     const client = await db.connect();
     let swapped = false;
+    let failure: Error | undefined;
     try {
       await client.query("BEGIN");
       await client.query("SELECT pg_advisory_xact_lock($1)", [TX_LOCK]);
@@ -391,10 +414,12 @@ async function runRecording(rec: Recording) {
       }
       await client.query("COMMIT");
     } catch (err) {
+      failure = err as Error;
       await client.query("ROLLBACK").catch(() => {});
       throw err;
     } finally {
-      client.release();
+      // A connection that failed part way isn't used again: it may be one that died while the computer slept.
+      client.release(failure);
     }
     if (!swapped) {
       log(`Recording ${rec.file_id} changed while it was being made ready: it'll be done again.`);
@@ -439,7 +464,15 @@ while (!stopping) {
   } catch (err) {
     warn("Looking for work failed. Trying again shortly.", (err as Error).message);
   }
+  const before = Date.now();
   await sleep(POLL_MS);
+  // The clock jumped on while the wait barely moved: the computer slept. Its connections may have died meanwhile.
+  const asleep = Date.now() - before - POLL_MS;
+  if (asleep > 60_000 && !stopping) {
+    log(`The computer was asleep for about ${Math.round(asleep / 60_000)} min: carrying on with new database connections.`);
+    freshPool();
+    seenAt = 0;
+  }
 }
 // The database's connection pooler can take a minute to close its end of a connection; nothing is left to save by
 // now (what was running went back in the queue), so it waits 5 seconds at most.

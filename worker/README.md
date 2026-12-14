@@ -112,7 +112,9 @@ Ctrl+C stops it. To keep it running when you're logged in, save this as
 ```
 
 The Mac mustn't sleep while videos are waiting: in System Settings (Energy, or Battery › Options on a laptop), turn on
-the setting that prevents automatic sleeping when the display is off.
+the setting that prevents automatic sleeping when the display is off. A laptop still sleeps on battery and when its lid
+is closed: videos wait safely meanwhile, and when the Mac wakes the worker carries on with new database connections
+(the log says how long it was asleep).
 
 ## Knowing it's working
 
