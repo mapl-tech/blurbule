@@ -104,6 +104,13 @@ export async function afterCommit(work: () => Promise<unknown>) {
   await work().catch((err) => console.error("[db] Work after a change failed.", err));
 }
 
+// A connection can drop without either end being told until it's used (a network blip, or the database's pooler
+// closing it): the next statement sent on it fails at once with ECONNRESET or "Connection terminated". The pool throws
+// that connection away, so a read outside a transaction is tried once more, on another. A change isn't: it may have
+// been made before the connection dropped.
+const DROPPED = /ECONNRESET|EPIPE|ETIMEDOUT|Connection terminated|Connection (?:ended|closed)|connection error/i;
+const isRead = (text: string) => /^\s*SELECT\b/i.test(text) || (/^\s*WITH\b/i.test(text) && !/\b(?:INSERT|UPDATE|DELETE|MERGE)\b/i.test(text));
+
 async function query(sql: string, params: Param[]) {
   const { text, order } = translate(sql, await notNullColumns());
   // Each $n gets the value SQLite would have given it; one the statement doesn't use isn't sent.
@@ -113,7 +120,14 @@ async function query(sql: string, params: Param[]) {
   const t = current.getStore();
   const client = t?.open ? t.client : undefined;
   try {
-    return await (client ?? pool()).query(text, values);
+    try {
+      return await (client ?? pool()).query(text, values);
+    } catch (err) {
+      const code = (err as { code?: unknown }).code;
+      if (client || !isRead(text) || !(err instanceof Error) || !DROPPED.test(`${typeof code === "string" ? code : ""} ${err.message}`)) throw err;
+      console.warn(`[db] A database connection dropped (${typeof code === "string" ? code : err.message}); reading again on another.`);
+      return await pool().query(text, values);
+    }
   } catch (err) {
     // Which statement failed, for the server's log; the values aren't logged (they can be personal).
     if (err instanceof Error) err.message = `${err.message}\n  in SQL: ${text.replace(/\s+/g, " ").slice(0, 600)}`;
