@@ -30,15 +30,19 @@ import { formatInZone } from "./zones";
 type Keys = { publicKey: string; privateKey: string };
 
 /**
- * The VAPID keys that sign push messages. From VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY when set (production); otherwise
- * made once and kept in data/vapid.json, so subscriptions keep working across restarts. Changing them means every
- * device has to turn notifications on again.
+ * The VAPID keys that sign push messages: VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY. On a computer running the site for
+ * development, a pair is made once and kept in data/vapid.json when they're not set; a live site has no disk of its
+ * own to keep them on (Netlify), so without both it sends no push messages and offers none: null. Changing them means
+ * every device has to turn notifications on again.
  */
-let keys: Keys | null = null;
-export function vapidKeys(): Keys {
-  if (keys) return keys;
+let keys: Keys | null | undefined;
+export function vapidKeys(): Keys | null {
+  if (keys !== undefined) return keys;
   if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
     keys = { publicKey: process.env.VAPID_PUBLIC_KEY, privateKey: process.env.VAPID_PRIVATE_KEY };
+  } else if (process.env.NODE_ENV === "production") {
+    console.error("[push] Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY: until then no push notifications are offered or sent.");
+    return (keys = null);
   } else {
     const file = join(DATA_DIR, "vapid.json");
     if (existsSync(file)) keys = JSON.parse(readFileSync(file, "utf8")) as Keys;
@@ -48,7 +52,7 @@ export function vapidKeys(): Keys {
       writeFileSync(file, JSON.stringify(keys), { mode: 0o600 });
     }
   }
-  webpush.setVapidDetails(process.env.VAPID_SUBJECT ?? "mailto:notifications@blurbule.example", keys.publicKey, keys.privateKey);
+  webpush.setVapidDetails(process.env.VAPID_SUBJECT || `mailto:${process.env.CONTACT_EMAIL || "hello@blurbule.com"}`, keys.publicKey, keys.privateKey);
   return keys;
 }
 
@@ -58,8 +62,7 @@ export const unreadCount = async (userId: string) =>
 /** Sends one push message to every device the person turned notifications on for. Devices that have gone are forgotten. */
 export async function sendPush(userId: string, message: { title: string; body: string; url: string }) {
   const subs = await all<{ endpoint: string; p256dh: string; auth: string }>("SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?", userId);
-  if (!subs.length) return;
-  vapidKeys();
+  if (!subs.length || !vapidKeys()) return;
   await Promise.all(
     subs.map((s) =>
       webpush

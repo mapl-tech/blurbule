@@ -1,4 +1,5 @@
-// Demo data for local development: `npm run seed` (or `npm run reset-db` to start fresh).
+// Demo data for local development: `npm run seed` (delete data/makemeup.db first to start fresh). Then copy it into the
+// database with `npm run copy-sqlite -- data/makemeup.db` (README.md, "Run it").
 // Everyone here is fictional. Each face is an AI-generated photo of a person who doesn't exist, and each look's
 // photo is that same face with the look's makeup rendered onto it, so before and after match exactly.
 // Where the photos came from: scripts/seed-assets/README.md.
@@ -16,7 +17,7 @@ const db = new DatabaseSync(join(root, "data", "makemeup.db"));
 db.exec(SCHEMA);
 
 if (db.prepare("SELECT COUNT(*) AS n FROM users").get()!.n) {
-  console.log("Database already has data. Run `npm run reset-db` to wipe it and seed again.");
+  console.log("data/makemeup.db already has data. Delete it to seed again.");
   process.exit(0);
 }
 

@@ -4,10 +4,12 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "./db";
 
-// What must never be readable from the database alone (an artist's tax numbers and date of birth): sealed with
-// AES-256-GCM. The key is SEALED_DATA_KEY (32 bytes, base64) when it's set; otherwise one made the first time and kept
-// in data/keys/sealed.key, readable by the server's user only, beside the database but never in it or its backups. Lose
-// the key and what it sealed can't be read again: artists would give their tax details again.
+// What must never be readable from the database alone (an artist's tax numbers and date of birth, and the details of a
+// change waiting for its email link): sealed with AES-256-GCM. The key is SEALED_DATA_KEY (32 random bytes, base64),
+// set where the site runs, never in the database or its backups. A live site must have it: on Netlify there's no disk
+// of its own to keep a key on. On a computer running the site for development, one is made the first time and kept in
+// data/keys/sealed.key when it isn't set. Lose the key and what it sealed can't be read again: artists would give their
+// tax details again.
 
 let key: Buffer | null = null;
 
@@ -19,6 +21,7 @@ function sealKey(): Buffer {
     if (k.length !== 32) throw new Error("SEALED_DATA_KEY must be 32 random bytes, base64-encoded.");
     return (key = k);
   }
+  if (process.env.NODE_ENV === "production") throw new Error("SEALED_DATA_KEY isn't set: a live site needs it to seal tax details and change requests.");
   const dir = join(DATA_DIR, "keys");
   const file = join(dir, "sealed.key");
   mkdirSync(dir, { recursive: true, mode: 0o700 });

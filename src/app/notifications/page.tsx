@@ -74,6 +74,7 @@ async function Notifications() {
   // Someone who learns and teaches sees the notices of the portal they're in; the other portal's wait there for them.
   const side = await currentSide(user);
   const isArtist = side === "artist";
+  const pushKey = vapidKeys()?.publicKey;
   // The other person: the artist for a new match; for a booking, whoever isn't reading. A notice about one of the
   // artist's own videos has no other person, only the look. A photo shows only for the artist in it, from their top finished
   // look: face profile photos stay private, learners' and artists' alike.
@@ -113,9 +114,11 @@ async function Notifications() {
     <div className="container-page max-w-[760px] pt-8 md:pt-14">
       <h1 className="display display-2 text-ink">Notifications</h1>
 
-      <section className="mt-8 border-y border-line py-5" aria-label="Notifications on this device">
-        <PushToggle publicKey={vapidKeys().publicKey} />
-      </section>
+      {pushKey && (
+        <section className="mt-8 border-y border-line py-5" aria-label="Notifications on this device">
+          <PushToggle publicKey={pushKey} />
+        </section>
+      )}
 
       {rows.length === 0 ? (
         <p className="mt-10 text-body text-ink-2">

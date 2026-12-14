@@ -15,8 +15,9 @@ import { SUPABASE_ROOT_CA } from "./supabase-ca";
  * (placeholders, LIKE, IS ?, where NULLs sort), and the schema has strftime() and instr() as SQLite had them.
  */
 
-// Files that stay on the server's disk rather than in the database: encryption keys (lib/sealed.ts) and the web push
-// keys (lib/notifications.ts). MMU_DATA_DIR on a host, data/ in the project otherwise.
+// Where a computer running the site for development keeps the keys it makes for itself when they aren't set: the sealing
+// key (lib/sealed.ts) and the web push keys (lib/notifications.ts). A live site takes both from its settings instead.
+// MMU_DATA_DIR if set, data/ in the project otherwise.
 export const DATA_DIR = process.env.MMU_DATA_DIR || join(process.cwd(), "data");
 
 // Whole numbers come back as numbers, as they did from SQLite: COUNT() and SUM() give bigint and numeric, which the
@@ -31,7 +32,22 @@ declare global {
   var __mmuPool: pg.Pool | undefined;
 }
 
+// On Netlify the site runs in functions that are paused between requests, sometimes for hours. A connection kept from
+// before such a pause may have been dropped on the way without either end being told, and a query sent on it would
+// wait until the request timed out. So after two minutes without a query, the next one starts on fresh connections,
+// and the old ones are closed in the background. A transaction keeps its own connection throughout. Timed with
+// performance.now(): Next.js doesn't let pages being made in advance read the clock (Date.now()).
+const FRESH_AFTER_MS = 2 * 60_000;
+let lastQueryAt = 0;
+
 function pool(): pg.Pool {
+  const old = globalThis.__mmuPool;
+  const now = performance.now();
+  if (old && now - lastQueryAt > FRESH_AFTER_MS) {
+    globalThis.__mmuPool = undefined;
+    void old.end().catch(() => {});
+  }
+  lastQueryAt = now;
   if (globalThis.__mmuPool) return globalThis.__mmuPool;
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL isn't set: the site needs it to reach its database (see .env.example).");

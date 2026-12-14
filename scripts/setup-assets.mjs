@@ -9,6 +9,10 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+// --strict (the Netlify build, netlify.toml): stop with an error if a file couldn't be fetched, so a site without its
+// face scan or transcript drafting is never published. Without it (npm install), a warning says to run this again.
+const strict = process.argv.includes("--strict");
+let missing = 0;
 const wasmSrc = join(root, "node_modules/@mediapipe/tasks-vision/wasm");
 const wasmDest = join(root, "public/mediapipe/wasm");
 const modelDest = join(root, "public/mediapipe/face_landmarker.task");
@@ -28,6 +32,7 @@ if (!existsSync(modelDest)) {
     writeFileSync(modelDest, Buffer.from(await res.arrayBuffer()));
     console.log("✓ Face landmark model downloaded");
   } catch (err) {
+    missing++;
     console.warn(`! Could not download the face model (${err.message}). Run "npm run setup" again when online.`);
   }
 } else {
@@ -70,8 +75,18 @@ for (const file of SPEECH_FILES) {
     fetched++;
   } catch (err) {
     rmSync(part, { force: true });
+    missing++;
     console.warn(`! Could not download ${file} (${err.message}). Run "npm run setup" again when online.`);
     break;
   }
 }
 console.log(fetched ? `✓ Speech-to-text files downloaded (${fetched})` : "✓ Speech-to-text files already present");
+
+if (strict) {
+  const needed = [join(wasmDest, "vision_wasm_internal.wasm"), modelDest, ...["ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"].map((f) => join(ortDest, f)), ...SPEECH_FILES.map((f) => join(speechDest, f))];
+  const absent = needed.filter((f) => !existsSync(f));
+  if (missing || absent.length) {
+    console.error(`✗ ${absent.length || missing} file(s) the face scan or transcript drafting need are missing${absent.length ? `: ${absent.map((f) => f.slice(root.length + 1)).join(", ")}` : ""}.`);
+    process.exit(1);
+  }
+}

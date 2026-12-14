@@ -37,4 +37,4 @@ Every photo was then cropped to 4:5 at 640 × 800, with the face at the same wid
 
 ## Replacing them
 
-Keep the file names and run `npm run reset-db`. Real photos need the person's consent to be shown, and their face profile and looks should match the person in them.
+Keep the file names, delete `data/makemeup.db` and run `npm run seed` again (README.md, "Run it"). Real photos need the person's consent to be shown, and their face profile and looks should match the person in them.

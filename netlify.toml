@@ -1,0 +1,17 @@
+# How Netlify builds and runs Blurbule. Netlify adds its Next.js runtime by itself; the site's settings (the database,
+# file storage, Stripe, Wise, email…) are set in Netlify's dashboard, never here: this file is in git.
+
+[build]
+  # Fetches the face-scan and speech-to-text files into public/ first, and stops if one couldn't be fetched, so a site
+  # without them is never published (scripts/setup-assets.mjs).
+  command = "node scripts/setup-assets.mjs --strict && npm run build"
+  publish = ".next"
+
+[build.environment]
+  # The site and its timer run on Node 22, as on the computer it was built on (package.json "engines").
+  NODE_VERSION = "22"
+  # No usage reports to Next.js from Netlify's build servers.
+  NEXT_TELEMETRY_DISABLED = "1"
+
+# The timer that runs the site's scheduled jobs every 5 minutes (netlify/functions/scheduled-jobs.mts) is found in
+# netlify/functions by itself. It runs for the published site only, never for previews.

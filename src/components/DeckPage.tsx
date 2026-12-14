@@ -128,6 +128,7 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
   // No one matches yet, which is most likely while Blurbule is new. Each artist is checked against this face when
   // they publish their first tutorial (notifyNewMatch), and a match lands on the Notifications page and as an alert.
   const hasPosts = everyone.length === 0 && (await livePosts()).length > 0;
+  const pushKey = vapidKeys()?.publicKey;
   const end =
     everyone.length === 0 && mode === "all" ? (
       <DeckEnd
@@ -135,7 +136,7 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
         title="Hang tight, we’re brand new here"
         body="No artists are teaching on Blurbule just yet. Keep an eye on your notifications: the moment an artist who matches you starts teaching, you’ll be the first to know."
       >
-        <PushToggle publicKey={vapidKeys().publicKey} variant="prompt" />
+        {pushKey && <PushToggle publicKey={pushKey} variant="prompt" />}
       </DeckEnd>
     ) : everyone.length === 0 ? (
       <DeckEnd
@@ -144,7 +145,7 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
         body="We’re so new that we don’t have a close match for your face just yet. Every time an artist starts teaching, we check them against your features. Keep an eye on your notifications: the moment a close match rolls in, you’ll be the first to know."
       >
         <div className="flex w-full flex-col items-center gap-3">
-          <PushToggle publicKey={vapidKeys().publicKey} variant="prompt" />
+          {pushKey && <PushToggle publicKey={pushKey} variant="prompt" />}
           {hasPosts && (
             <p className="mt-3 max-w-[30rem] text-small text-pretty text-ink-2">
               While you wait,{" "}
