@@ -1,54 +1,47 @@
 import "server-only";
-import { mkdirSync, renameSync, rmSync, statfsSync } from "node:fs";
 import { all, one, run, newId, nowIso, tx } from "./db";
-import { STORAGE_DIR, absolutePath, deleteFile, getFile } from "./files";
-import { RECORDING_PLAN, encodeVideo, ffmpegAvailable, probeVideo } from "./video-encode";
-import { LENGTH_GRACE_SECONDS, VIDEO_LIMITS } from "./video-limits";
-import { stripVideoMetadata } from "./video-metadata";
+import { deleteFile, removeStored } from "./files";
+import { HLS_MIME } from "./storage-keys";
 import { reviewAgain } from "./studio";
 import { notifyLookVideo } from "./notifications";
 import { bindUploadTick } from "./checklists";
+import { getSetting, setSetting } from "./settings";
+import { mailTeamAlert } from "./mails";
+import { timeUp } from "./job-runs";
 
 // ---------------------------------------------------------------------------------------------
-// The queue of tutorial videos waiting to be compressed (video-encode.ts), one at a time, on this server. A look keeps the
-// video it has until its new one is ready; then the new one takes its place and the old one and the upload are
-// deleted. Whatever was running when the server stopped starts again when it's back (instrumentation.ts).
-// Session recordings our team has checked are made smaller in the same queue, after any tutorial videos waiting.
+// The queue of tutorial videos waiting to be made ready to watch. The site itself doesn't touch the video: our video
+// worker, a program on a computer of its own with ffmpeg (worker/video-worker.ts), takes each new upload from this
+// queue, compresses it (500 MB or less) into 6-second pieces for streaming, and puts them in storage. Then it marks the
+// job "encoded" (or "rejected", saying why) and tells the site, which finishes it here: the look gets its new video,
+// the old one and the upload are deleted, and the artist is told. Session recordings are made ready by the same
+// worker, which needs nothing from the site for them.
 // ---------------------------------------------------------------------------------------------
 
-/** Where a video is compressed before it's moved into place. Emptied when the queue restarts. */
-export const WORK_DIR = `${STORAGE_DIR}/.work`;
-/** Free disk space always kept back while videos are compressed. */
-const SPARE_BYTES = 2 * 1024 ** 3;
-/** How long a job waits before trying again when the disk is too full to work. */
-const WAIT_MS = 15 * 60_000;
 const GENERIC_ERROR = "We couldn’t process that video. Export it again as an MP4 or MOV file and upload it.";
-
-declare global {
-  var __mmuVideoWorker: Promise<void> | undefined;
-  var __mmuVideoCurrent: { kind: "look" | "recording"; jobId: string; lookId: string; stop: AbortController } | undefined;
-  var __mmuVideoResumed: boolean | undefined;
-}
+/** The worker says it's alive this often while it works on a job; a job silent for longer than this is taken again. */
+const SILENT_MS = 10 * 60_000;
+/** Where the worker records when it last looked for work (worker/video-worker.ts). */
+export const WORKER_SEEN = "video_worker_seen_at";
 
 export type VideoJob = {
   id: string;
   look_id: string;
   source_file: string | null;
-  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  status: "queued" | "running" | "encoded" | "rejected" | "done" | "failed" | "cancelled";
   attempts: number;
   progress: number | null;
   error: string | null;
   seconds_hint: number | null;
+  in_bytes: number | null;
+  out_bytes: number | null;
+  out_seconds: number | null;
+  output_file: string | null;
+  output_path: string | null;
+  heartbeat_at: string | null;
   created_at: string;
   finished_at: string | null;
 };
-
-/** Free space on the disk that holds the uploads, in bytes. */
-export function freeBytes() {
-  mkdirSync(STORAGE_DIR, { recursive: true });
-  const disk = statfsSync(STORAGE_DIR);
-  return Number(disk.bavail) * Number(disk.bsize);
-}
 
 /** The latest processing of a look's video, if there's been one: what the look's page shows its artist. */
 export async function latestVideoJob(lookId: string) {
@@ -61,269 +54,138 @@ export async function latestVideoJob(lookId: string) {
  */
 export async function videoJobState(lookId: string): Promise<{ processing: { progress: number | null } | null; failed: string | null }> {
   const job = await latestVideoJob(lookId);
-  if (job?.status === "queued" || job?.status === "running") {
-    return { processing: { progress: job.status === "running" ? job.progress : null }, failed: null };
+  if (job?.status === "queued" || job?.status === "running" || job?.status === "encoded") {
+    return { processing: { progress: job.status === "running" ? job.progress : job.status === "encoded" ? 1 : null }, failed: null };
   }
   const recent = job?.finished_at && Date.now() - Date.parse(job.finished_at) < 14 * 86_400_000;
-  return { processing: null, failed: job?.status === "failed" && recent ? job.error || GENERIC_ERROR : null };
+  const failed = job?.status === "failed" || job?.status === "rejected";
+  return { processing: null, failed: failed && recent ? job.error || GENERIC_ERROR : null };
 }
 
-/** A new upload for a look takes its turn. One still waiting, or being processed, for the same look gives way to it. */
+/**
+ * A new upload for a look takes its turn. One still waiting, or being processed, for the same look gives way to it:
+ * the worker notices within seconds and stops.
+ */
 export async function queueVideo(lookId: string, sourceFileId: string, secondsHint: number | null) {
-  for (const j of await all<{ id: string; source_file: string | null }>("SELECT id, source_file FROM video_jobs WHERE look_id = ? AND status = 'queued'", lookId)) {
-    await run("UPDATE video_jobs SET status = 'cancelled', finished_at = ? WHERE id = ?", nowIso(), j.id);
+  for (const j of await all<{ id: string; source_file: string | null }>(
+    "SELECT id, source_file FROM video_jobs WHERE look_id = ? AND status IN ('queued','running')",
+    lookId,
+  )) {
+    await run("UPDATE video_jobs SET status = 'cancelled', finished_at = ? WHERE id = ? AND status IN ('queued','running')", nowIso(), j.id);
     await deleteFile(j.source_file);
   }
-  // A recording being made smaller gives way too, and starts again once the new upload is done: artists are waiting.
-  const current = globalThis.__mmuVideoCurrent;
-  if (current && (current.lookId === lookId || current.kind === "recording")) current.stop.abort();
   await run(
     "INSERT INTO video_jobs (id, look_id, source_file, seconds_hint) VALUES (?, ?, ?, ?)",
     newId(), lookId, sourceFileId, secondsHint && secondsHint > 0 ? Math.round(secondsHint) : null,
   );
-  kickVideoJobs();
 }
-
-const nextJob = async () =>
-  await one<VideoJob>(
-    "SELECT * FROM video_jobs WHERE status = 'queued' AND (run_after IS NULL OR run_after <= ?) ORDER BY created_at, seq LIMIT 1",
-    nowIso(),
-  );
 
 /**
- * Starts working through the queue, unless that's already happening. The first time on each server, it starts by
- * picking up after a restart: a job that was being processed when the server stopped goes back in the queue (ffmpeg
- * stopped with it), unless it has been tried three times already, and half-made files are cleared away.
+ * Finishes what the worker has done (the worker asks for this as soon as it's done, through /api/video-jobs, and the
+ * scheduled jobs do it every 5 minutes too): ready videos go to their looks, unusable ones are explained to their
+ * artists. A job the worker went silent on (its computer stopped, say) goes back in the queue, or fails after three
+ * tries. Our team is emailed when videos are waiting and the worker hasn't been seen for half an hour.
+ *
+ * With `only`, just that look's finished job (its artist's page asking, api/looks/[id]/video), and nothing else.
  */
-export function kickVideoJobs() {
-  if (globalThis.__mmuVideoWorker) return;
-  let stalled = false;
-  globalThis.__mmuVideoWorker = (async () => {
-    if (!globalThis.__mmuVideoResumed) {
-      globalThis.__mmuVideoResumed = true;
-      for (const job of await all<VideoJob>("SELECT * FROM video_jobs WHERE status = 'running' AND attempts >= 3")) await fail(job, GENERIC_ERROR);
-      await run("UPDATE video_jobs SET status = 'queued', progress = NULL WHERE status = 'running'");
-      rmSync(WORK_DIR, { recursive: true, force: true });
+export async function settleVideoJobs(only?: { lookId: string }): Promise<{ done: number; failed: number }> {
+  let done = 0;
+  let failed = 0;
+  const finished = only
+    ? await all<VideoJob>("SELECT * FROM video_jobs WHERE status IN ('encoded','rejected') AND look_id = ? ORDER BY created_at, seq", only.lookId)
+    : await all<VideoJob>("SELECT * FROM video_jobs WHERE status IN ('encoded','rejected') ORDER BY created_at, seq");
+  for (const job of finished) {
+    if (timeUp()) break;
+    try {
+      if (job.status === "encoded") {
+        if (await finish(job)) done++;
+      } else if (await fail(job, job.error || GENERIC_ERROR)) failed++;
+    } catch (err) {
+      console.error(`[video] Couldn't finish video job ${job.id}.`, err);
     }
-    for (;;) {
-      const job = await nextJob();
-      if (job) {
-        try {
-          await processJob(job);
-        } catch (err) {
-          console.error(`[video] Processing job ${job.id} went wrong.`, err);
-          await fail(job, GENERIC_ERROR);
-        }
-        continue;
-      }
-      const recording = await nextRecording();
-      if (!recording) break;
-      try {
-        if (!(await shrinkRecording(recording))) {
-          // No ffmpeg here: recordings stay as they are until there is.
-          stalled = true;
-          break;
-        }
-      } catch (err) {
-        console.error(`[video] Making recording ${recording.file_id} smaller went wrong.`, err);
-        await run("UPDATE recordings SET shrink_attempts = shrink_attempts + 1 WHERE file_id = ?", recording.file_id);
-      }
+  }
+  if (only) return { done, failed };
+  const silent = new Date(Date.now() - SILENT_MS).toISOString();
+  for (const job of await all<VideoJob>("SELECT * FROM video_jobs WHERE status = 'running' AND COALESCE(heartbeat_at, started_at) < ?", silent)) {
+    if (job.attempts >= 3) {
+      if (await fail(job, GENERIC_ERROR, "running")) failed++;
+    } else {
+      await run("UPDATE video_jobs SET status = 'queued', progress = NULL WHERE id = ? AND status = 'running' AND COALESCE(heartbeat_at, started_at) < ?", job.id, silent);
     }
-  })().finally(async () => {
-    globalThis.__mmuVideoWorker = undefined;
-    // A job, or a checked recording, that arrived just as the queue emptied.
-    if (await nextJob() || (!stalled && await nextRecording())) kickVideoJobs();
-  });
+  }
+  await alertIfWorkerAway().catch((err) => console.error("[video] Couldn't check on the video worker.", err));
+  return { done, failed };
 }
 
-async function processJob(job: VideoJob) {
-  const look = await one<{ id: string; expert_id: string }>("SELECT id, expert_id FROM looks WHERE id = ?", job.look_id);
-  const source = await getFile(job.source_file);
-  if (!look || !source) {
-    await run("UPDATE video_jobs SET status = 'cancelled', finished_at = ? WHERE id = ?", nowIso(), job.id);
-    await deleteFile(job.source_file);
-    return;
+/**
+ * The new video takes its look's place; the one it replaces and the upload are deleted, and our team checks the look
+ * again. False if another call finished it first.
+ */
+async function finish(job: VideoJob): Promise<boolean> {
+  const look = await one<{ video_file: string | null; expert_id: string }>("SELECT video_file, expert_id FROM looks WHERE id = ?", job.look_id);
+  if (!look || !job.output_file || !job.output_path) {
+    // The look was deleted while its video was being processed (or the worker left out where it put it).
+    const claimed = await run("UPDATE video_jobs SET status = 'cancelled', finished_at = ? WHERE id = ? AND status = 'encoded'", nowIso(), job.id);
+    if (claimed.changes && job.output_path) await removeStored({ id: job.output_file ?? "", kind: "video", path: job.output_path, mime: HLS_MIME });
+    if (claimed.changes) await deleteFile(job.source_file);
+    return false;
   }
-  // Room to work in: the compressed copy is at most 500 MB, with some spare. Otherwise it waits and tries again.
-  if (freeBytes() < VIDEO_LIMITS.storedBytes + SPARE_BYTES) {
-    console.error("[video] Not enough free disk space to process a video. It will try again in 15 minutes.");
-    await run("UPDATE video_jobs SET run_after = ? WHERE id = ?", new Date(Date.now() + WAIT_MS).toISOString(), job.id);
-    setTimeout(kickVideoJobs, WAIT_MS + 1000).unref();
-    return;
-  }
-  // Claimed, so no other worker takes it too.
-  const claimed = await run(
-    "UPDATE video_jobs SET status = 'running', attempts = attempts + 1, started_at = ?, progress = 0, run_after = NULL WHERE id = ? AND status = 'queued'",
-    nowIso(), job.id,
-  );
-  if (!Number(claimed.changes)) return;
-  const input = absolutePath(source);
-
-  if (!(await ffmpegAvailable())) {
-    // No ffmpeg here (FFMPEG_PATH set wrong, say): an upload small enough is kept as it came, less where and on what
-    // it was filmed. A bigger one can't be kept.
-    console.error("[video] ffmpeg isn't available, so videos can't be compressed. Check FFMPEG_PATH or the ffmpeg-static install.");
-    if (source.size > VIDEO_LIMITS.storedBytes) {
-      return fail(job, "Videos over 500 MB can’t be processed just now. Please try again later, or upload a smaller file.");
-    }
-    stripVideoMetadata(input);
-    return finish(job, source.id, job.seconds_hint);
-  }
-
-  const probe = await probeVideo(input);
-  if (!probe) return fail(job, "That file doesn’t have a video we can read. Export it as an MP4 or MOV file and upload it again.");
-  if (probe.seconds > VIDEO_LIMITS.seconds + LENGTH_GRACE_SECONDS) {
-    return fail(job, `That video is ${Math.round(probe.seconds / 60)} minutes long. Tutorials can be up to 45 minutes, so trim it and upload it again.`);
-  }
-
-  mkdirSync(WORK_DIR, { recursive: true });
-  const output = `${WORK_DIR}/${job.id}.mp4`;
-  const stop = new AbortController();
-  globalThis.__mmuVideoCurrent = { kind: "look", jobId: job.id, lookId: look.id, stop };
-  try {
-    let saved = 0;
-    const onProgress = (share: number) => {
-      if (Date.now() - saved < 2000) return;
-      saved = Date.now();
-      // Only a progress bar: the next one is two seconds away, so a failed write is just logged.
-      run("UPDATE video_jobs SET progress = ? WHERE id = ?", Math.min(0.99, share), job.id).catch((err) =>
-        console.error(`[video] Couldn't save job ${job.id}'s progress.`, err),
-      );
-    };
-    let made = await encodeVideo(input, output, probe, { signal: stop.signal, onProgress });
-    // Very rarely one comes out over 500 MB anyway: once more, a little smaller.
-    if (made.ok && made.bytes > VIDEO_LIMITS.storedBytes) made = await encodeVideo(input, output, probe, { squeeze: 0.8, signal: stop.signal, onProgress });
-    if (!made.ok || made.bytes > VIDEO_LIMITS.storedBytes) {
-      rmSync(output, { force: true });
-      if (!made.ok && made.aborted) {
-        // A newer upload for the same look took over.
-        await run("UPDATE video_jobs SET status = 'cancelled', finished_at = ? WHERE id = ?", nowIso(), job.id);
-        await deleteFile(source.id);
-        return;
-      }
-      if (!made.ok) console.error(`[video] ffmpeg couldn't process job ${job.id}:\n${made.detail}`);
-      return fail(job, made.ok ? "That video couldn’t be made small enough. Try a shorter video." : GENERIC_ERROR);
-    }
-    const id = newId();
-    const rel = `${look.expert_id}/video/${id}.mp4`;
-    mkdirSync(`${STORAGE_DIR}/${look.expert_id}/video`, { recursive: true });
-    renameSync(output, `${STORAGE_DIR}/${rel}`);
-    await run("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, 'video', ?, 'video/mp4', ?)", id, look.expert_id, rel, made.bytes);
-    await run("UPDATE video_jobs SET in_bytes = ?, out_bytes = ? WHERE id = ?", source.size, made.bytes, job.id);
-    await finish(job, id, Math.round(probe.seconds));
-    await deleteFile(source.id);
-  } finally {
-    if (globalThis.__mmuVideoCurrent?.jobId === job.id) globalThis.__mmuVideoCurrent = undefined;
-  }
-}
-
-/** The new video takes its look's place; the one it replaces is deleted, and our team checks the look again. */
-async function finish(job: VideoJob, fileId: string, seconds: number | null) {
-  const look = await one<{ video_file: string | null }>("SELECT video_file FROM looks WHERE id = ?", job.look_id);
-  if (!look) {
-    // The look was deleted while its video was being processed.
-    await deleteFile(fileId);
-    return;
-  }
-  await tx(async () => {
-    await run("UPDATE looks SET video_file = ?, video_seconds = ? WHERE id = ?", fileId, seconds && seconds > 0 ? seconds : null, job.look_id);
-    await run("UPDATE video_jobs SET status = 'done', progress = 1, finished_at = ? WHERE id = ?", nowIso(), job.id);
+  const outputFile = job.output_file;
+  const finished = await tx(async () => {
+    const claimed = await run("UPDATE video_jobs SET status = 'done', progress = 1, finished_at = ? WHERE id = ? AND status = 'encoded'", nowIso(), job.id);
+    if (!claimed.changes) return false;
+    await run(
+      "INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, 'video', ?, ?, ?)",
+      outputFile, look.expert_id, job.output_path, HLS_MIME, job.out_bytes ?? 0,
+    );
+    const seconds = job.out_seconds ?? job.seconds_hint;
+    await run("UPDATE looks SET video_file = ?, video_seconds = ? WHERE id = ?", outputFile, seconds && seconds > 0 ? seconds : null, job.look_id);
     // The checklist ticked before the upload (a look on sale) goes with the video it was ticked for.
-    await bindUploadTick(job.look_id, fileId, job.created_at);
+    await bindUploadTick(job.look_id, outputFile, job.created_at);
+    return true;
   });
-  if (look.video_file && look.video_file !== fileId) await deleteFile(look.video_file);
+  if (!finished) return false;
+  if (look.video_file && look.video_file !== outputFile) await deleteFile(look.video_file);
+  await deleteFile(job.source_file);
   await reviewAgain(job.look_id);
   await notifyLookVideo(job.look_id, "ready").catch((err) => console.error("[video] Couldn't tell the artist their video is ready.", err));
+  return true;
 }
-
-/** The video can't be used: the artist is told why, the upload is deleted and the look keeps the video it had. */
-async function fail(job: VideoJob, message: string) {
-  await run("UPDATE video_jobs SET status = 'failed', error = ?, finished_at = ? WHERE id = ?", message, nowIso(), job.id);
-  await deleteFile(job.source_file);
-  await notifyLookVideo(job.look_id, "failed", message).catch((err) => console.error("[video] Couldn't tell the artist their video failed.", err));
-}
-
-type CheckedRecording = { file_id: string; booking_id: string };
-
-/** The next part of a checked session recording still to be made smaller, oldest check first. */
-const nextRecording = async () =>
-  await one<CheckedRecording>(
-    `SELECT r.file_id, r.booking_id
-       FROM recordings r JOIN bookings b ON b.id = r.booking_id
-      WHERE b.recording_checked_at IS NOT NULL AND r.shrunk_at IS NULL AND r.shrink_attempts < 3
-        AND (r.shrink_after IS NULL OR r.shrink_after <= ?)
-      ORDER BY b.recording_checked_at, r.created_at LIMIT 1`,
-    nowIso(),
-  );
 
 /**
- * Makes one part of a session recording smaller, once our team has checked it (bookings.releaseSessionPay; the user,
- * 2026-12-12): an MP4 about half the size, which every browser plays, Safari included, and can skip through. It takes
- * the old file's place under a new id, so nobody's player gets a mix of the two, and the old file is deleted. One that
- * wouldn't get much smaller stays as it is. False when there's no ffmpeg here, so recordings wait as they are.
+ * The video can't be used: the artist is told why, the upload is deleted and the look keeps the video it had. False if
+ * another call dealt with it first.
  */
-async function shrinkRecording(rec: CheckedRecording): Promise<boolean> {
-  if (!(await ffmpegAvailable())) return false;
-  const file = await getFile(rec.file_id);
-  const giveUp = async () => await run("UPDATE recordings SET shrink_attempts = 3 WHERE file_id = ?", rec.file_id);
-  if (!file || !file.size) {
-    await giveUp();
-    return true;
-  }
-  if (freeBytes() < file.size + SPARE_BYTES) {
-    await run("UPDATE recordings SET shrink_after = ? WHERE file_id = ?", new Date(Date.now() + WAIT_MS).toISOString(), rec.file_id);
-    setTimeout(kickVideoJobs, WAIT_MS + 1000).unref();
-    return true;
-  }
-  const input = absolutePath(file);
-  const probe = await probeVideo(input);
-  if (!probe) {
-    console.error(`[video] Recording ${rec.file_id} has no video ffmpeg can read, so it stays as it is.`);
-    await giveUp();
-    return true;
-  }
+async function fail(job: VideoJob, message: string, from: "rejected" | "running" = "rejected"): Promise<boolean> {
+  const claimed = await run(
+    "UPDATE video_jobs SET status = 'failed', error = ?, finished_at = ? WHERE id = ? AND status = ?",
+    message, nowIso(), job.id, from,
+  );
+  if (!claimed.changes) return false;
+  await deleteFile(job.source_file);
+  await notifyLookVideo(job.look_id, "failed", message).catch((err) => console.error("[video] Couldn't tell the artist their video failed.", err));
+  return true;
+}
 
-  mkdirSync(WORK_DIR, { recursive: true });
-  const output = `${WORK_DIR}/recording-${rec.file_id}.mp4`;
-  const stop = new AbortController();
-  globalThis.__mmuVideoCurrent = { kind: "recording", jobId: rec.file_id, lookId: "", stop };
-  try {
-    const made = await encodeVideo(input, output, probe, { plan: RECORDING_PLAN, signal: stop.signal });
-    if (!made.ok) {
-      rmSync(output, { force: true });
-      // An artist's upload went first (queueVideo); this one starts again after it.
-      if (made.aborted) return true;
-      console.error(`[video] ffmpeg couldn't make recording ${rec.file_id} smaller:\n${made.detail}`);
-      await run("UPDATE recordings SET shrink_attempts = shrink_attempts + 1 WHERE file_id = ?", rec.file_id);
-      return true;
-    }
-    if (made.bytes > file.size * 0.85) {
-      rmSync(output, { force: true });
-      await run("UPDATE recordings SET shrunk_at = ? WHERE file_id = ?", nowIso(), rec.file_id);
-      return true;
-    }
-    const id = newId();
-    const dir = `${file.owner_id}/recording`;
-    const rel = `${dir}/${rec.booking_id}-${id}.mp4`;
-    mkdirSync(`${STORAGE_DIR}/${dir}`, { recursive: true });
-    renameSync(output, `${STORAGE_DIR}/${rel}`);
-    const swapped = await tx(async () => {
-      // Still there as it was? Its learner may have deleted their account meanwhile.
-      if (!await one("SELECT 1 FROM recordings r JOIN files f ON f.id = r.file_id WHERE r.file_id = ? AND f.size = ?", rec.file_id, file.size)) return false;
-      await run("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, 'recording', ?, 'video/mp4', ?)", id, file.owner_id, rel, made.bytes);
-      await run("UPDATE recordings SET file_id = ?, shrunk_at = ?, original_size = ? WHERE file_id = ?", id, nowIso(), file.size, rec.file_id);
-      await run("UPDATE bookings SET recording_file = ? WHERE recording_file = ?", id, rec.file_id);
-      return true;
-    });
-    if (!swapped) {
-      rmSync(`${STORAGE_DIR}/${rel}`, { force: true });
-      return true;
-    }
-    await deleteFile(rec.file_id);
-    return true;
-  } finally {
-    if (globalThis.__mmuVideoCurrent?.jobId === rec.file_id) globalThis.__mmuVideoCurrent = undefined;
-  }
+/** When the worker last looked for work, if it ever has. */
+export async function workerSeenAt(): Promise<string | null> {
+  return await getSetting(WORKER_SEEN);
+}
+
+/** Emails our team, at most twice a day, when videos have waited half an hour and the worker hasn't been seen meanwhile. */
+async function alertIfWorkerAway() {
+  const halfHourAgo = new Date(Date.now() - 30 * 60_000).toISOString();
+  const waiting = await one<{ n: number }>("SELECT COUNT(*) AS n FROM video_jobs WHERE status = 'queued' AND created_at < ?", halfHourAgo);
+  if (!waiting?.n) return;
+  const seen = await workerSeenAt();
+  if (seen && seen > halfHourAgo) return;
+  const last = await getSetting("video_worker_alert_at");
+  if (last && Date.now() - Date.parse(last) < 12 * 3_600_000) return;
+  await setSetting("video_worker_alert_at", nowIso());
+  await mailTeamAlert("Tutorial videos are waiting for the video worker", [
+    `${waiting.n === 1 ? "A tutorial video has" : `${waiting.n} tutorial videos have`} waited more than half an hour to be made ready, and the video worker ${seen ? "hasn’t been seen since " + new Date(seen).toUTCString() : "has never run"}.`,
+    "Videos wait safely until it’s back. Start the video worker again on its computer (see worker/README.md).",
+  ]);
 }
 
 /** Old finished entries: what was processed is kept for 90 days (the admin page counts them), then forgotten. */

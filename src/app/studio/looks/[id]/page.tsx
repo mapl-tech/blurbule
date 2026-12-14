@@ -11,6 +11,7 @@ import { videoJobState } from "@/lib/video-jobs";
 import { tutorialChecked } from "@/lib/checklists";
 import { verifyStoredProduct, staleProductIds } from "@/lib/affiliate";
 import { mediaUrl } from "@/lib/media";
+import { videoSource } from "@/lib/files";
 import { deleteProduct, recheckProduct, unpublishLook, deleteLook } from "@/app/actions/studio";
 import { LookDetailsForm, LookPhotos, VideoUploader, ProductForm, PublishForm } from "@/components/StudioForms";
 import { ChapterEditor } from "@/components/ChapterEditor";
@@ -80,7 +81,7 @@ async function Editor({ params }: { params: PageProps<"/studio/looks/[id]">["par
   const chapters = await getChapters(id);
   const products = await getProducts(id);
   const transcript = parseJson<{ video?: string; lines?: TranscriptLine[] } | null>(look.transcript, null);
-  const videoUrl = mediaUrl(look.video_file);
+  const stored = await videoSource(look.video_file);
   const problems = await publishProblems(id);
   const video = await videoJobState(id);
   const sold = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM purchases WHERE look_id = ?", id))!.n;
@@ -194,8 +195,8 @@ async function Editor({ params }: { params: PageProps<"/studio/looks/[id]">["par
           title="Video tutorial"
           hint="The full application, from bare skin to the finished look, spoken in English. Film it with a good camera so the picture is sharp, and make sure your voice is clear and easy to hear. This is what learners pay to unlock."
         >
-          {videoUrl ? (
-            <ChapterEditor key={look.video_file} lookId={id} videoUrl={videoUrl} chapters={chapters} videoSeconds={look.video_seconds}>
+          {stored ? (
+            <ChapterEditor key={look.video_file} lookId={id} videoUrl={stored.url} hls={stored.hls} chapters={chapters} videoSeconds={look.video_seconds}>
               <VideoUploader lookId={id} hasVideo tickFirst={tickFirst} {...video} />
             </ChapterEditor>
           ) : (
@@ -223,7 +224,8 @@ async function Editor({ params }: { params: PageProps<"/studio/looks/[id]">["par
             key={look.video_file ?? "none"}
             lookId={id}
             videoId={look.video_file}
-            videoUrl={videoUrl}
+            soundUrl={stored?.soundUrl ?? null}
+            soundOnly={!!stored?.soundOnly}
             saved={transcript?.lines?.length ? transcript.lines : null}
             savedForOldVideo={!!transcript?.lines?.length && transcript.video !== look.video_file}
           />

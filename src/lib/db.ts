@@ -69,9 +69,24 @@ type Param = string | number | bigint | boolean | null | undefined | Buffer | Ui
 const norm = (params: Param[]) =>
   params.map((p) => (p === undefined ? null : typeof p === "boolean" ? (p ? 1 : 0) : typeof p === "bigint" ? p.toString() : p));
 
-// The transaction being run, if any (see tx): its connection, whether it's still open, and transactions inside it.
-type TxState = { client: pg.PoolClient; open: boolean; joined: Set<Promise<unknown>> };
+// The transaction being run, if any (see tx): its connection, whether it's still open, transactions inside it, and
+// work to do once it has committed (afterCommit).
+type TxState = { client: pg.PoolClient; open: boolean; joined: Set<Promise<unknown>>; after: (() => Promise<unknown>)[] };
 const current = new AsyncLocalStorage<TxState>();
+
+/**
+ * Work outside the database that must follow a change to it, such as deleting a file from storage once its row is
+ * gone: inside a transaction it runs once the transaction has committed, and not at all if it rolls back; outside one,
+ * it runs now. Either way it's waited for, and a failure is logged rather than thrown (the change itself is made).
+ */
+export async function afterCommit(work: () => Promise<unknown>) {
+  const t = current.getStore();
+  if (t?.open) {
+    t.after.push(work);
+    return;
+  }
+  await work().catch((err) => console.error("[db] Work after a change failed.", err));
+}
 
 async function query(sql: string, params: Param[]) {
   const { text, order } = translate(sql, await notNullColumns());
@@ -125,14 +140,14 @@ export async function tx<T>(fn: () => T | Promise<T>): Promise<T> {
     }
   }
   const client = await pool().connect();
-  const state: TxState = { client, open: true, joined: new Set() };
+  const state: TxState = { client, open: true, joined: new Set(), after: [] };
+  let result: T;
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock($1)", [TX_LOCK]);
-    const result = await current.run(state, fn);
+    result = await current.run(state, fn);
     while (state.joined.size) await Promise.allSettled([...state.joined]);
     await client.query("COMMIT");
-    return result;
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
@@ -140,6 +155,9 @@ export async function tx<T>(fn: () => T | Promise<T>): Promise<T> {
     state.open = false;
     client.release();
   }
+  // Committed, and the connection (and the lock) given back first: this work can be slow, such as storage calls.
+  for (const work of state.after) await work().catch((err) => console.error("[db] Work after a change failed.", err));
+  return result;
 }
 
 export const newId = () => randomUUID();

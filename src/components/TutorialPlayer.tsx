@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { spokenTime, videoTime } from "@/lib/video";
+import { StoredVideo } from "./StoredVideo";
 
 type Chapter = { id: string; start: number; title: string; products: string[] };
 
@@ -19,6 +20,7 @@ function indexAt<T extends { start: number }>(items: T[], t: number) {
  */
 export function TutorialPlayer({
   videoUrl,
+  hls,
   poster,
   captionsUrl,
   duration,
@@ -28,6 +30,8 @@ export function TutorialPlayer({
   /** Where to say how far a buyer has watched (started, then each quarter), once each; none for anyone else. */
   watchedUrl?: string | null;
   videoUrl: string | null;
+  /** The video is ready to watch as short pieces (StoredVideo). */
+  hls: boolean;
   poster: string | null;
   captionsUrl: string | null;
   duration: number | null;
@@ -71,12 +75,12 @@ export function TutorialPlayer({
           Video tutorial
         </h2>
         {videoUrl ? (
-          <video
-            ref={video}
+          <StoredVideo
+            videoRef={video}
+            hls={hls}
             controls
-            controlsList="nodownload"
-            // No "Save video as" either: a tutorial is watched here, never downloaded (the terms, "What learners get").
-            onContextMenu={(e) => e.preventDefault()}
+            // A tutorial is watched here, never downloaded (the terms, "What learners get").
+            watchOnly
             preload="metadata"
             poster={poster ?? undefined}
             className="aspect-video w-full rounded-[14px] bg-ink"
@@ -91,7 +95,7 @@ export function TutorialPlayer({
             onLoadedMetadata={(e) => Number.isFinite(e.currentTarget.duration) && setLength(e.currentTarget.duration)}
           >
             {captionsUrl && <track kind="captions" src={captionsUrl} srcLang="en" label="English" />}
-          </video>
+          </StoredVideo>
         ) : (
           <div className="flex aspect-video w-full flex-col items-center justify-center gap-1.5 rounded-[14px] bg-blush-100 p-6 text-center">
             <p className="font-semibold text-ink">The video isn&apos;t here yet</p>

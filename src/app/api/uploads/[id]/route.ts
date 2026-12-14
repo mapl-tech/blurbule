@@ -1,5 +1,6 @@
+import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
-import { MAX_CHUNK_BYTES, addChunk, getUpload, removeUpload, type Upload } from "@/lib/uploads";
+import { finishUpload, getUpload, partLinks, removeUpload, uploadProgress, type Upload } from "@/lib/uploads";
 
 const signedOut = () => Response.json({ error: "Please log in again, then choose the same video to carry on." }, { status: 401 });
 const gone = () => Response.json({ error: "That upload has expired. Choose the video again." }, { status: 404 });
@@ -12,43 +13,47 @@ async function ownUpload(ctx: RouteContext<"/api/uploads/[id]">): Promise<Upload
   return upload && upload.owner_id === user.id ? upload : gone();
 }
 
-/** Where an upload has got to, to carry on from there. */
+/** Which pieces storage has, to carry on with the rest. */
 export async function GET(_req: Request, ctx: RouteContext<"/api/uploads/[id]">) {
   const upload = await ownUpload(ctx);
   if (upload instanceof Response) return upload;
-  return Response.json({ received: upload.received, size: upload.size });
+  const progress = await uploadProgress(upload);
+  if (!progress) {
+    await removeUpload(upload);
+    return gone();
+  }
+  return Response.json({ ...progress, size: upload.size });
+}
+
+const linksSchema = z.object({ parts: z.array(z.number().int().positive()).min(1).max(20) });
+
+/** Links to send the next pieces to, straight to storage: { parts: [3, 4, 5] } → { links: { 3: "https://…", … } }. */
+export async function POST(req: Request, ctx: RouteContext<"/api/uploads/[id]">) {
+  const upload = await ownUpload(ctx);
+  if (upload instanceof Response) return upload;
+  const parsed = linksSchema.safeParse(await req.json().catch(() => null));
+  const links = parsed.success ? await partLinks(upload, parsed.data.parts) : null;
+  if (!links) return Response.json({ error: "Choose the video again." }, { status: 400 });
+  return Response.json({ links });
 }
 
 /**
- * The next piece of an upload, sent as the request body, with "Upload-Offset" saying where it starts. A piece that
- * doesn't start where the upload has got to is turned away with where that is, so the browser can carry on from there.
+ * Every piece is sent: the video is joined up and queued to be made ready. Pieces storage doesn't have are named
+ * ({ missing: [...] }, 409), to send again.
  */
-export async function PUT(req: Request, ctx: RouteContext<"/api/uploads/[id]">) {
+export async function PATCH(_req: Request, ctx: RouteContext<"/api/uploads/[id]">) {
   const upload = await ownUpload(ctx);
   if (upload instanceof Response) return upload;
-  const at = req.headers.get("upload-offset") ?? "";
-  const offset = /^\d{1,15}$/.test(at) ? Number(at) : NaN;
-  if (!Number.isSafeInteger(offset)) return Response.json({ error: "Missing Upload-Offset" }, { status: 400 });
-  const length = Number(req.headers.get("content-length"));
-  if (!length) return Response.json({ error: "Missing Content-Length" }, { status: 411 });
-  if (length > MAX_CHUNK_BYTES) return Response.json({ error: "Piece too large" }, { status: 413 });
-  let chunk: Uint8Array;
-  try {
-    chunk = new Uint8Array(await req.arrayBuffer());
-  } catch {
-    // The connection dropped part-way through the piece: none of it is kept, and the browser sends it again.
-    return Response.json({ received: upload.received }, { status: 409 });
-  }
-  if (chunk.length !== length) return Response.json({ received: upload.received }, { status: 409 });
-  const added = await addChunk(upload, offset, chunk);
-  if ("conflict" in added) return Response.json({ received: added.conflict }, { status: 409 });
-  if ("error" in added) return Response.json({ error: added.error }, { status: added.status });
-  return Response.json(added);
+  const result = await finishUpload(upload);
+  if ("error" in result) return Response.json({ error: result.error }, { status: result.status });
+  if ("missing" in result) return Response.json(result, { status: 409 });
+  if ("busy" in result) return Response.json(result, { status: 409 });
+  return Response.json(result);
 }
 
 /** Stops an upload and throws away what arrived. */
 export async function DELETE(_req: Request, ctx: RouteContext<"/api/uploads/[id]">) {
   const upload = await ownUpload(ctx);
-  if (!(upload instanceof Response)) await removeUpload(upload.id);
+  if (!(upload instanceof Response)) await removeUpload(upload);
   return Response.json({ ok: true });
 }

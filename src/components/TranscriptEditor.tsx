@@ -34,13 +34,17 @@ const REASONS: Record<SpeechAudioError["reason"], string> = {
 export function TranscriptEditor({
   lookId,
   videoId,
-  videoUrl,
+  soundUrl,
+  soundOnly,
   saved,
   savedForOldVideo,
 }: {
   lookId: string;
   videoId: string | null;
-  videoUrl: string | null;
+  /** Where the video's sound is read from: the video's sound on its own once it's ready to watch, else the video file. */
+  soundUrl: string | null;
+  /** soundUrl is the sound on its own (an MP3), not a video file. */
+  soundOnly: boolean;
   saved: { start: number; end: number; text: string }[] | null;
   /** A transcript exists, but of a video the artist has since replaced. */
   savedForOldVideo: boolean;
@@ -126,7 +130,7 @@ export function TranscriptEditor({
   }, []);
 
   async function draft() {
-    if (!videoUrl) return;
+    if (!soundUrl) return;
     setConfirmRedraft(false);
     setError("");
     setLines([]);
@@ -138,7 +142,7 @@ export function TranscriptEditor({
     setPhase({ name: "reading", fraction: 0 });
     let sound: Float32Array;
     try {
-      sound = await readSpeechAudio(videoUrl, (fraction) => setPhase({ name: "reading", fraction }), controller.signal);
+      sound = await readSpeechAudio(soundUrl, (fraction) => setPhase({ name: "reading", fraction }), controller.signal, { soundOnly });
     } catch (err) {
       if (controller.signal.aborted) return;
       setError(err instanceof SpeechAudioError ? REASONS[err.reason] : REASONS.unreadable);
@@ -199,7 +203,7 @@ export function TranscriptEditor({
     setError("");
   }
 
-  if (!videoUrl) return <p className="text-small text-ink-2">Upload your video first. The captions are drafted from its sound.</p>;
+  if (!soundUrl) return <p className="text-small text-ink-2">Upload your video first. The captions are drafted from its sound.</p>;
 
   const percent =
     phase.name === "reading" ? phase.fraction : phase.name === "loading" ? phase.loaded / phase.total : phase.name === "writing" ? phase.done / Math.max(phase.total, 1) : 0;
@@ -217,7 +221,7 @@ export function TranscriptEditor({
       {/* Plays one line's sound at a time, so the artist can check the words against what they said. */}
       <audio
         ref={audio}
-        src={videoUrl}
+        src={soundUrl}
         preload="none"
         className="hidden"
         onTimeUpdate={(e) => {

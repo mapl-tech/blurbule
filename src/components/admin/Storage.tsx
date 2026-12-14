@@ -1,16 +1,17 @@
 import { setHostingPrices } from "@/app/actions/admin";
 import { formatUsd } from "@/lib/money";
-import { diskFilling, diskLow, sizeText, storageReport } from "@/lib/storage-report";
+import { sizeText, storageReport } from "@/lib/storage-report";
+import { formatInZone } from "@/lib/zones";
 
 const dollars = (n: number) => (n > 0 && n < 0.01 ? "under $0.01" : formatUsd(Math.round(n * 100)));
 const price = (n: number) => `$${n.toLocaleString("en-US", { maximumFractionDigits: 4 })}`;
 
-/** What the server keeps and sends, what it costs, and how video processing is going (lib/storage-report.ts). */
-export async function Storage({ saved }: { saved: boolean }) {
+const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+/** What storage keeps and what's sent, what it costs, and how the video worker is getting on (lib/storage-report.ts). */
+export async function Storage({ saved, zone }: { saved: boolean; zone: string }) {
   const r = await storageReport();
-  const used = r.disk.total - r.disk.free;
-  const low = diskLow(r.disk);
-  const filling = diskFilling(r.disk);
+  const when = (iso: string) => formatInZone(iso, zone, { weekday: "short", day: "numeric", month: "long", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
   const anyPrice = r.prices.storage !== null || r.prices.traffic !== null;
   const total = (r.cost.storage ?? 0) + (r.cost.traffic ?? 0);
   return (
@@ -19,29 +20,14 @@ export async function Storage({ saved }: { saved: boolean }) {
         Storage and traffic
       </h2>
       <p className="mt-2 max-w-[44rem] text-small text-ink-2">
-        What the server keeps of people’s photos and videos, and what it sends when they’re viewed. Videos are compressed
-        to 500 MB or less as they come in, and photos to 2,400 pixels across.
+        What storage keeps of people’s photos and videos, and what’s sent when they’re viewed. Videos are compressed to 500
+        MB or less as they come in, and photos to 2,400 pixels across.
       </p>
 
-      {filling && (
-        <p className={`notice ${low ? "notice-error" : "notice-warn"} mt-5 max-w-[44rem]`} role={low ? "alert" : "status"}>
-          {low ? "The disk is nearly full" : "The disk is filling up"}: {sizeText(r.disk.free)} free. New videos are turned away when there isn’t room for them. Add
-          space, or move videos to other storage.
-        </p>
-      )}
-
-      <div className="mt-6 max-w-[44rem]">
-        <p className="text-small text-ink">
-          <span className="font-semibold">Server disk:</span> {sizeText(used)} used of {sizeText(r.disk.total)}, {sizeText(r.disk.free)} free
-        </p>
-        <div className="mt-2 h-2 overflow-hidden rounded-full bg-blush-100" aria-hidden>
-          <div className={`h-full ${low ? "bg-danger" : filling ? "bg-amber" : "bg-rose-700"}`} style={{ width: `${Math.min(100, (used / r.disk.total) * 100)}%` }} />
-        </div>
-      </div>
-
       <div className="mt-8 grid gap-10 lg:grid-cols-2 lg:gap-16">
-        <table className="w-full self-start text-small">
-          <caption className="mb-2 text-left text-body font-semibold text-ink">Kept on the server</caption>
+        <div className="self-start">
+        <table className="w-full text-small">
+          <caption className="mb-2 text-left text-body font-semibold text-ink">Kept in storage</caption>
           <thead>
             <tr className="border-b border-line text-left text-label text-ink-2">
               <th scope="col" className="py-2 pr-4 font-normal">What</th>
@@ -64,6 +50,18 @@ export async function Storage({ saved }: { saved: boolean }) {
             </tr>
           </tbody>
         </table>
+        <p className="mt-3 text-small text-ink-2">
+          {r.walk ? (
+            <>
+              Storage itself held {count(r.walk.all.objects, "file")}, {sizeText(r.walk.all.bytes)} in all, when the clean-up last counted ({when(r.walk.at)}).
+              {r.walk.removed.objects > 0 && ` It removed ${count(r.walk.removed.objects, "file")} no account owned any more (${sizeText(r.walk.removed.bytes)}).`}
+              {r.walk.unknown.objects > 0 && ` ${count(r.walk.unknown.objects, "file")} (${sizeText(r.walk.unknown.bytes)}) didn’t follow the site’s naming, so they were left alone: worth a look in the storage dashboard.`}
+            </>
+          ) : (
+            "Smaller copies of photos are counted by the clean-up, which runs every 6 hours."
+          )}
+        </p>
+        </div>
 
         <table className="w-full self-start text-small">
           <caption className="mb-2 text-left text-body font-semibold text-ink">Sent to people’s screens</caption>
@@ -125,7 +123,7 @@ export async function Storage({ saved }: { saved: boolean }) {
                 <label htmlFor="price-storage" className="field-label">
                   Storage, $ a GB a month
                 </label>
-                <input id="price-storage" name="storage" inputMode="decimal" defaultValue={r.prices.storage ?? ""} placeholder="e.g. 0.02" className="input" aria-describedby="prices-hint" />
+                <input id="price-storage" name="storage" inputMode="decimal" defaultValue={r.prices.storage ?? ""} placeholder="e.g. 0.015" className="input" aria-describedby="prices-hint" />
               </div>
               <div>
                 <label htmlFor="price-traffic" className="field-label">
@@ -150,24 +148,29 @@ export async function Storage({ saved }: { saved: boolean }) {
 
         <div>
           <h3 className="text-title font-semibold text-ink">Video processing</h3>
-          {r.videos.ffmpeg ? (
-            <p className="mt-2 text-small text-ink-2">
-              Tutorial videos are compressed on this server, one at a time. Once our team has checked a session recording, it’s
-              made about half the size too.
+          <p className="mt-2 text-small text-ink-2">
+            The video worker, a program on a computer of its own, makes each new tutorial video ready: compressed to 500 MB
+            or less, in short pieces that stream smoothly. Session recordings are made ready the same way once the session is
+            over, at about half the size.
+          </p>
+          {r.worker.active ? (
+            <p className="mt-3 text-small text-ink">
+              <span className="font-semibold">The video worker is running.</span> It last checked for work {when(r.worker.seenAt!)}.
             </p>
           ) : (
-            <p className="notice notice-warn mt-3 text-small">
-              ffmpeg isn’t installed, so videos up to 500 MB are kept as they were uploaded, bigger ones are turned away, and
-              session recordings stay full size. Run npm install, or set FFMPEG_PATH to where ffmpeg is.
+            <p className="notice notice-warn mt-3 text-small" role="status">
+              {r.worker.seenAt
+                ? `The video worker hasn’t checked for work since ${when(r.worker.seenAt)}. New videos and recordings wait safely until it’s back: start it again on its computer.`
+                : "The video worker hasn’t run yet, so new tutorial videos wait to be made ready. Set it up on a computer of its own (worker/README.md in the site’s code)."}
             </p>
           )}
           <dl className="mt-4 border-t border-line text-small">
             <div className="flex justify-between gap-4 border-b border-line py-2.5">
-              <dt className="text-ink-2">Being compressed</dt>
+              <dt className="text-ink-2">Being made ready</dt>
               <dd className="text-right text-ink">
                 {r.videos.running
                   ? `“${r.videos.running.title}”${r.videos.running.progress ? `, ${Math.round(r.videos.running.progress * 100)}%` : ""}`
-                  : r.recordings.running
+                  : r.recordings.preparing
                     ? "A session recording"
                     : "Nothing right now"}
               </dd>
@@ -185,11 +188,11 @@ export async function Storage({ saved }: { saved: boolean }) {
               <dd className={`tabular-nums ${r.videos.failed ? "font-semibold text-danger" : "text-ink"}`}>{r.videos.failed}</dd>
             </div>
             <div className="flex justify-between gap-4 border-b border-line py-2.5">
-              <dt className="text-ink-2">Checked recordings waiting</dt>
+              <dt className="text-ink-2">Session recordings waiting</dt>
               <dd className="tabular-nums text-ink">{r.recordings.waiting}</dd>
             </div>
             <div className="flex justify-between gap-4 border-b border-line py-2.5">
-              <dt className="text-ink-2">Recordings made smaller</dt>
+              <dt className="text-ink-2">Recordings made ready</dt>
               <dd className="text-right tabular-nums text-ink">
                 {r.recordings.shrunk}
                 {r.recordings.saved > 0 && <span className="text-ink-2">, saving {sizeText(r.recordings.saved)}</span>}

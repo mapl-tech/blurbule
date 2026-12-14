@@ -1912,6 +1912,11 @@
   {
    "name": "original_size",
    "type": "bigint"
+  },
+  {
+   "name": "preparing_until",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "refunds": [
@@ -2295,6 +2300,26 @@
   {
    "name": "updated_at",
    "type": "text"
+  },
+  {
+   "name": "storage_upload_id",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "storage_key",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "file_id",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "finishing_at",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "users": [
@@ -2448,6 +2473,26 @@
   {
    "name": "finished_at",
    "type": "text"
+  },
+  {
+   "name": "heartbeat_at",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "output_file",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "output_path",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "out_seconds",
+   "type": "bigint",
+   "new_in_postgres": true
   }
  ]
 }

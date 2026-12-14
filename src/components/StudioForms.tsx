@@ -489,28 +489,26 @@ const backOnline = (signal: AbortSignal) =>
     });
   });
 
-/** Sends one piece of a video, reporting how much of it has gone. */
-function sendPiece(id: string, offset: number, piece: Blob, onSent: (bytes: number) => void, signal: AbortSignal) {
-  return new Promise<{ status: number; body: { received?: number; done?: boolean; error?: string } }>((resolve, reject) => {
+/** Sends one piece of a video straight to storage, at the link the site gave for it, reporting how much has gone. */
+function sendPart(link: string, piece: Blob, onSent: (bytes: number) => void, signal: AbortSignal) {
+  return new Promise<number>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", `/api/uploads/${id}`);
-    xhr.setRequestHeader("Upload-Offset", String(offset));
-    xhr.setRequestHeader("Content-Type", "application/octet-stream");
-    xhr.timeout = 120_000;
+    xhr.open("PUT", link);
+    xhr.timeout = 180_000;
     xhr.upload.onprogress = (e) => onSent(e.loaded);
-    xhr.onload = () => {
-      let body = {};
-      try {
-        body = JSON.parse(xhr.responseText);
-      } catch {}
-      resolve({ status: xhr.status, body });
-    };
+    xhr.onload = () => resolve(xhr.status);
     xhr.onerror = xhr.ontimeout = () => reject(new Error("network"));
     xhr.onabort = () => reject(new DOMException("Stopped", "AbortError"));
     signal.addEventListener("abort", () => xhr.abort());
     xhr.send(piece);
   });
 }
+
+/** An upload that can't go on, with what to tell the artist. */
+class UploadStopped extends Error {}
+
+/** How many pieces go up at once: enough to fill a fast connection, few enough not to starve a slow one. */
+const PARTS_AT_ONCE = 3;
 
 type Sending = { sent: number; size: number; offline: boolean; startedAt: number; startBytes: number; rate: number };
 
@@ -571,13 +569,48 @@ export function VideoUploader({
     };
   }, [lookId]);
 
-  // While our server compresses the video, the page checks back every few seconds.
+  // While our video worker makes it ready, the page asks how it's getting on every few seconds (a small request, not
+  // the whole page; none while the tab is out of sight), and is drawn again once it's ready or couldn't be used.
   const isProcessing = !!processing;
+  const [progressNow, setProgressNow] = useState<number | null>(null);
   useEffect(() => {
     if (!isProcessing) return;
-    const t = setInterval(() => router.refresh(), 4000);
-    return () => clearInterval(t);
-  }, [isProcessing, router]);
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const later = () => {
+      clearTimeout(timer);
+      if (!stopped && document.visibilityState === "visible") timer = setTimeout(check, 4000);
+    };
+    async function check() {
+      try {
+        const res = await fetch(`/api/looks/${lookId}/video`, { cache: "no-store" });
+        if (res.ok) {
+          const state = (await res.json()) as { processing: { progress: number | null } | null };
+          if (stopped) return;
+          if (state.processing) setProgressNow(state.processing.progress);
+          else router.refresh();
+        }
+      } catch {
+        // Offline for a moment: it asks again shortly.
+      }
+      later();
+    }
+    const onShow = () => {
+      if (document.visibilityState !== "visible") return;
+      clearTimeout(timer);
+      void check();
+    };
+    document.addEventListener("visibilitychange", onShow);
+    later();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onShow);
+      setProgressNow(null);
+    };
+  }, [isProcessing, lookId, router]);
+  // How far it's got: the latest answer, or what the page was drawn with if that's further on.
+  const progress = processing ? Math.max(progressNow ?? 0, processing.progress ?? 0) || null : null;
 
   // Leaving mid-upload asks first. It can be carried on later, but it's easy to close a tab by accident.
   useEffect(() => {
@@ -604,58 +637,132 @@ export function VideoUploader({
         body: JSON.stringify({ lookId, name: file.name, size: file.size, type: file.type, seconds, ...(tickFirst ? { checklist: [...ticked] } : {}) }),
         signal,
       });
-      const start = (await res.json().catch(() => ({}))) as { id?: string; received?: number; chunkBytes?: number; error?: string };
-      if (!res.ok || !start.id) return setError(start.error ?? "The upload couldn't start. Try again.");
-      stopRef.current.id = start.id;
+      const start = (await res.json().catch(() => ({}))) as { id?: string; partBytes?: number; parts?: { part: number; size: number }[]; error?: string };
+      if (!res.ok || !start.id || !start.partBytes) return setError(start.error ?? "The upload couldn't start. Try again.");
+      const id = start.id;
+      const partBytes = start.partBytes;
+      stopRef.current.id = id;
       setAsking(false);
-      localStorage.setItem(unfinishedKey(lookId), JSON.stringify({ id: start.id, name: file.name, size: file.size }));
+      localStorage.setItem(unfinishedKey(lookId), JSON.stringify({ id, name: file.name, size: file.size }));
       setUnfinished(null);
-      let offset = start.received ?? 0;
-      const piece = start.chunkBytes ?? 8 * 1024 ** 2;
-      setSending({ sent: offset, size: file.size, offline: false, startedAt: Date.now(), startBytes: offset, rate: 0 });
+
+      // The pieces storage already has (when carrying on) count as sent; the rest go up a few at a time.
+      const count = Math.ceil(file.size / partBytes);
+      const sizeOf = (n: number) => Math.min(partBytes, file.size - (n - 1) * partBytes);
+      const done = new Set((start.parts ?? []).filter((p) => p.size === sizeOf(p.part)).map((p) => p.part));
+      let doneBytes = [...done].reduce((s, n) => s + sizeOf(n), 0);
+      const going = new Map<number, number>();
+      const report = () => {
+        const now = Date.now();
+        const sent = doneBytes + [...going.values()].reduce((a, b) => a + b, 0);
+        setSending((s) => s && progressed(s, sent, now));
+      };
+      setSending({ sent: doneBytes, size: file.size, offline: false, startedAt: Date.now(), startBytes: doneBytes, rate: 0 });
+
+      const links = new Map<number, string>();
+      let fetching: Promise<void> | null = null;
       let failures = 0;
-      while (offset < file.size) {
-        if (!navigator.onLine) {
-          setSending((s) => s && { ...s, offline: true });
-          await backOnline(signal);
-          setSending((s) => s && { ...s, offline: false });
-        }
+      /** Links for `first` and the next pieces still waiting, one request for up to 10, shared by every sender. */
+      const getLinks = async (first: number, waiting: number[]) => {
+        while (fetching) await fetching;
+        if (links.has(first)) return;
+        fetching = (async () => {
+          const want = [first, ...waiting.filter((n) => n !== first && !links.has(n)).slice(0, 9)];
+          const r = await fetch(`/api/uploads/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ parts: want }), signal });
+          const body = (await r.json().catch(() => ({}))) as { links?: Record<string, string>; error?: string };
+          if (r.status === 401 || r.status === 404) {
+            if (r.status === 404) localStorage.removeItem(unfinishedKey(lookId));
+            throw new UploadStopped(body.error ?? "The upload stopped. Choose the video again.");
+          }
+          if (!r.ok || !body.links) throw new Error("links");
+          for (const [n, link] of Object.entries(body.links)) links.set(Number(n), link);
+        })();
         try {
-          const from = offset;
-          const onSent = (n: number) => {
-            const now = Date.now();
-            setSending((s) => s && progressed(s, from + n, now));
-          };
-          const sent = await sendPiece(start.id, from, file.slice(from, from + piece), onSent, signal);
-          if (sent.status === 409 && typeof sent.body.received === "number") {
-            offset = sent.body.received;
-            continue;
-          }
-          if (sent.status >= 500) throw new Error("server");
-          if (sent.status >= 400) {
-            if (sent.status === 404) localStorage.removeItem(unfinishedKey(lookId));
-            return setError(sent.body.error ?? "The upload stopped. Choose the video again.");
-          }
-          offset = sent.body.received ?? from + piece;
-          failures = 0;
-          setSending((s) => s && { ...s, sent: offset, offline: false });
-        } catch (err) {
-          if (signal.aborted) throw err;
-          if (++failures > 8) {
-            return setError("The upload stopped. Check your connection, then choose the same video to carry on where it left off.");
-          }
-          setSending((s) => s && { ...s, offline: true });
-          await pause(Math.min(30_000, 1000 * 2 ** (failures - 1)), signal);
-          // The piece may have arrived even though the answer didn't: ask where the upload has got to.
-          const at = await fetch(`/api/uploads/${start.id}`, { signal }).catch(() => null);
-          if (at?.ok) offset = ((await at.json()) as { received: number }).received;
-          setSending((s) => s && { ...s, offline: false });
+          await fetching;
+        } finally {
+          fetching = null;
         }
+      };
+      /** Sends every piece in `todo`, PARTS_AT_ONCE at a time, trying a piece again after a dropped connection. */
+      const sendAll = async (todo: number[]) => {
+        const waiting = [...todo];
+        const sender = async () => {
+          for (let n = waiting.shift(); n !== undefined; n = waiting.shift()) {
+            let refused = 0;
+            for (;;) {
+              if (!navigator.onLine) {
+                setSending((s) => s && { ...s, offline: true });
+                await backOnline(signal);
+                setSending((s) => s && { ...s, offline: false });
+              }
+              try {
+                if (!links.has(n)) await getLinks(n, waiting);
+                const from = (n - 1) * partBytes;
+                const part = n;
+                const status = await sendPart(links.get(n)!, file.slice(from, from + sizeOf(n)), (b) => {
+                  going.set(part, b);
+                  report();
+                }, signal);
+                going.delete(n);
+                if (status >= 200 && status < 300) {
+                  done.add(n);
+                  doneBytes += sizeOf(n);
+                  failures = 0;
+                  report();
+                  break;
+                }
+                // A link that's stopped working (an hour has passed): a new one, once.
+                if (status === 403 && ++refused === 1) {
+                  links.delete(n);
+                  continue;
+                }
+                throw new Error(`storage ${status}`);
+              } catch (err) {
+                going.delete(n);
+                if (signal.aborted || err instanceof UploadStopped) throw err;
+                if (++failures > 8) throw new UploadStopped("The upload stopped. Check your connection, then choose the same video to carry on where it left off.");
+                links.delete(n);
+                setSending((s) => s && { ...s, offline: true });
+                await pause(Math.min(30_000, 1000 * 2 ** (failures - 1)), signal);
+                setSending((s) => s && { ...s, offline: false });
+              }
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: PARTS_AT_ONCE }, sender));
+      };
+
+      await sendAll(Array.from({ length: count }, (_, i) => i + 1).filter((n) => !done.has(n)));
+      // Every piece is in: the site has storage join them, and queues the video to be made ready.
+      let asked = false;
+      for (let tries = 0; ; tries++) {
+        let fin: Response;
+        try {
+          fin = await fetch(`/api/uploads/${id}`, { method: "PATCH", signal });
+        } catch (err) {
+          if (signal.aborted || tries >= 4) throw err;
+          asked = true;
+          await pause(2000 * (tries + 1), signal);
+          continue;
+        }
+        const body = (await fin.json().catch(() => ({}))) as { missing?: number[]; busy?: boolean; error?: string };
+        if (fin.ok || body.busy) break;
+        // Asked before and the answer was lost: it finished then.
+        if (fin.status === 404 && asked) break;
+        if (fin.status === 409 && body.missing?.length && tries < 3) {
+          for (const n of body.missing) if (done.delete(n)) doneBytes -= sizeOf(n);
+          report();
+          await sendAll(body.missing.filter((n) => n >= 1 && n <= count));
+          continue;
+        }
+        if (fin.status === 404) localStorage.removeItem(unfinishedKey(lookId));
+        throw new UploadStopped(body.error ?? "The upload stopped. Choose the same video to carry on where it left off.");
       }
       localStorage.removeItem(unfinishedKey(lookId));
       router.refresh();
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === "AbortError")) setError("The upload stopped. Choose the same video to carry on where it left off.");
+      if (err instanceof UploadStopped) setError(err.message);
+      else if (!(err instanceof DOMException && err.name === "AbortError")) setError("The upload stopped. Choose the same video to carry on where it left off.");
     } finally {
       setSending(null);
       stopRef.current = null;
@@ -692,10 +799,10 @@ export function VideoUploader({
       {processing && !busy && (
         <div className="flex max-w-[560px] flex-col gap-2" role="status">
           <p className="text-body font-semibold text-ink">
-            {processing.progress ? `Getting your video ready… ${Math.round(processing.progress * 100)}%` : "Getting your video ready…"}
+            {progress ? `Getting your video ready… ${Math.round(progress * 100)}%` : "Getting your video ready…"}
           </p>
           <div className="h-2 overflow-hidden rounded-full bg-blush-100" aria-hidden>
-            <div className="h-full bg-rose-700 transition-[width] duration-700" style={{ width: `${Math.max(3, (processing.progress ?? 0) * 100)}%` }} />
+            <div className="h-full bg-rose-700 transition-[width] duration-700" style={{ width: `${Math.max(3, (progress ?? 0) * 100)}%` }} />
           </div>
           <p className="field-hint">
             We’re compressing it so it plays smoothly for learners. Long videos can take a while, and you can leave this page: we’ll let you know when it’s ready.

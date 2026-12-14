@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useActionForm } from "./useActionForm";
 import { noteVideoLength, saveChapters, type FormState } from "@/app/actions/studio";
 import { CHAPTER_TITLE_MAX, MIN_CHAPTER_GAP, parseVideoTime, videoTime } from "@/lib/video";
+import { StoredVideo } from "./StoredVideo";
 
 type Saved = { id: string; start_sec: number; title: string };
 type Row = { key: number; id?: string; start: number; time: string; title: string };
@@ -23,12 +24,15 @@ const sig = (list: { start: number; title: string }[]) => JSON.stringify(list.ma
 export function ChapterEditor({
   lookId,
   videoUrl,
+  hls,
   chapters,
   videoSeconds,
   children,
 }: {
   lookId: string;
   videoUrl: string;
+  /** The video is ready to watch as short pieces (StoredVideo). */
+  hls: boolean;
   chapters: Saved[];
   videoSeconds: number | null;
   /** The upload button, shown under the player. */
@@ -139,8 +143,9 @@ export function ChapterEditor({
   return (
     <div className="flex flex-col gap-8">
       <div className="flex flex-col gap-4">
-        <video
-          ref={video}
+        <StoredVideo
+          videoRef={video}
+          hls={hls}
           controls
           preload="metadata"
           src={videoUrl}

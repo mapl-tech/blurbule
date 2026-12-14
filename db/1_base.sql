@@ -618,7 +618,8 @@ CREATE TABLE IF NOT EXISTS recordings (
   shrunk_at text COLLATE "C",
   shrink_attempts bigint NOT NULL DEFAULT 0,
   shrink_after text COLLATE "C",
-  original_size bigint
+  original_size bigint,
+  preparing_until text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS refunds (
@@ -745,7 +746,11 @@ CREATE TABLE IF NOT EXISTS uploads (
   seconds bigint,
   received bigint NOT NULL DEFAULT 0,
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  updated_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  updated_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  storage_upload_id text COLLATE "C",
+  storage_key text COLLATE "C",
+  file_id text COLLATE "C",
+  finishing_at text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -778,7 +783,7 @@ CREATE TABLE IF NOT EXISTS video_jobs (
   id text COLLATE "C" PRIMARY KEY,
   look_id text COLLATE "C" NOT NULL,
   source_file text COLLATE "C",
-  status text COLLATE "C" NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','done','failed','cancelled')),
+  status text COLLATE "C" NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','encoded','rejected','done','failed','cancelled')),
   attempts bigint NOT NULL DEFAULT 0,
   progress double precision,
   error text COLLATE "C",
@@ -788,5 +793,9 @@ CREATE TABLE IF NOT EXISTS video_jobs (
   run_after text COLLATE "C",
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   started_at text COLLATE "C",
-  finished_at text COLLATE "C"
+  finished_at text COLLATE "C",
+  heartbeat_at text COLLATE "C",
+  output_file text COLLATE "C",
+  output_path text COLLATE "C",
+  out_seconds bigint
 );

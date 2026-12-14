@@ -13,7 +13,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect, schemaOf } from "./db.ts";
 
-type Column = { name: string; type: string; from_rowid?: boolean };
+// new_in_postgres: a column added since the move, which a snapshot of the old database doesn't have: it starts empty.
+type Column = { name: string; type: string; from_rowid?: boolean; new_in_postgres?: boolean };
 const root = join(import.meta.dirname, "..");
 const fail = (message: string) => {
   console.error(message);
@@ -68,7 +69,8 @@ try {
     const fromRowid = cols.some((c) => c.from_rowid);
     const rows = lite.prepare(`SELECT ${fromRowid ? "rowid AS seq, " : ""}* FROM "${table}"`).all() as Record<string, unknown>[];
     counts[table] = rows.length;
-    const names = cols.map((c) => c.name);
+    const has = new Set((lite.prepare(`SELECT name FROM pragma_table_info('${table.replace(/'/g, "''")}')`).all() as { name: string }[]).map((c) => c.name));
+    const names = cols.filter((c) => !c.new_in_postgres || has.has(c.name)).map((c) => c.name);
     const per = Math.max(1, Math.floor(30000 / names.length));
     for (let i = 0; i < rows.length; i += per) {
       const params: unknown[] = [];

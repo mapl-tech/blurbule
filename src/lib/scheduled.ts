@@ -79,8 +79,8 @@ async function mailSteps(now: Date) {
 
 /**
  * The booking and money steps (the user, 2026-12-12): sessions someone didn't join in time and sessions that are over,
- * reminders, tutorials not fixed in time (lib/fixes.ts), then the artists' payments that are due. Each step goes ahead
- * if one before it fails. Imported when run: these modules lead back to the log-in code that runs housekeeping.
+ * reminders, tutorials not fixed in time (lib/fixes.ts), then the artists' payments that are due, and tutorial videos
+ * the video worker has finished with. Each step goes ahead if one before it fails. Imported when run: these modules lead back to the log-in code that runs housekeeping.
  */
 async function moneySteps() {
   const steps: [string, () => Promise<unknown>][] = [
@@ -92,6 +92,8 @@ async function moneySteps() {
     ["payouts", async () => (await import("./payouts")).releaseDuePayouts()],
     ["disputes waiting on a payout", async () => (await import("./disputes")).finishDisputeRecoveries()],
     ["payment details", async () => (await import("./payment-issues")).checkPaymentDetails()],
+    // Tutorial videos the video worker has made ready, or couldn't use (it asks the site straight away too).
+    ["tutorial videos", async () => (await import("./video-jobs")).settleVideoJobs()],
   ];
   for (const [name, step] of steps) {
     try {

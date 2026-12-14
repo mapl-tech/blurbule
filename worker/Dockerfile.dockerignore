@@ -1,0 +1,11 @@
+# Only what the worker's image needs (worker/Dockerfile). Everything else, .env, data/ and storage/ included, stays out.
+*
+!worker/package.json
+!worker/package-lock.json
+!worker/encode.ts
+!worker/playlist.ts
+!worker/video-worker.ts
+!src/lib/storage.ts
+!src/lib/storage-keys.ts
+!src/lib/video-limits.ts
+!src/lib/supabase-ca.ts

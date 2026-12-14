@@ -18,6 +18,7 @@ import {
 } from "@/lib/queries";
 import { knownUndertone, lidPhrase, matchScore, shadesName, toShades, type PartialFeatureSet } from "@/lib/face";
 import { mediaUrl } from "@/lib/media";
+import { videoSource, type VideoSource } from "@/lib/files";
 import { aPercent, cap } from "@/lib/text";
 import { formatUsd, splitFees } from "@/lib/money";
 import { buyLook } from "@/app/actions/commerce";
@@ -106,6 +107,7 @@ async function LookDetail({
   const fees = splitFees(look.price_cents);
   // Taught as a video tutorial, live, or both (the user, 2026-12-12). A tutorial needs its video to be sold.
   const tutorialOn = !!look.sell_tutorial && !!look.video_file;
+  const tutorialVideo = tutorialOn && unlocked ? await videoSource(look.video_file) : null;
   // Bookable live now: on sale live, with its artist taking live sessions (bookings.liveLook).
   const live = look.status === "published" && !hidden ? await liveLook(look.id) : undefined;
   const canBook = !!live && !isOwner && (!viewer || viewer.learns);
@@ -368,7 +370,7 @@ async function LookDetail({
       ) : unlocked ? (
         <Tutorial
           lookId={look.id}
-          videoId={look.video_file}
+          video={tutorialVideo}
           poster={mediaUrl(look.photo_front)}
           duration={look.video_seconds}
           chapters={chapters}
@@ -526,7 +528,7 @@ function LiveProducts({ products }: { products: LookProduct[] }) {
 
 function Tutorial({
   lookId,
-  videoId,
+  video,
   poster,
   duration,
   chapters,
@@ -540,7 +542,7 @@ function Tutorial({
   /** The buyer's checklist for it, while they can tick it: by when (lib/learner-checks.ts). It follows the tutorial. */
   check: { by: string } | null;
   lookId: string;
-  videoId: string | null;
+  video: VideoSource | null;
   poster: string | null;
   duration: number | null;
   chapters: LookChapter[];
@@ -554,7 +556,8 @@ function Tutorial({
   return (
     <div id="tutorial" className="mt-16 grid scroll-mt-24 gap-12 md:mt-24 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:gap-16">
       <TutorialPlayer
-        videoUrl={mediaUrl(videoId)}
+        videoUrl={video?.url ?? null}
+        hls={!!video?.hls}
         watchedUrl={track ? `/api/looks/${lookId}/watched` : null}
         poster={poster}
         captionsUrl={lines ? `/api/looks/${lookId}/captions` : null}

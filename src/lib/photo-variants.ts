@@ -1,9 +1,10 @@
 import "server-only";
-import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import sharp from "sharp";
 import { PHOTO_WIDTHS } from "./media";
-import { VARIANTS_DIR, absolutePath, type StoredFile } from "./files";
+import { one } from "./db";
+import type { StoredFile } from "./files";
+import { deleteObject, getBytes, putObject } from "./storage";
+import { variantKey } from "./storage-keys";
 
 export type PhotoFormat = "avif" | "webp" | "jpeg";
 
@@ -19,15 +20,19 @@ export function isPhotoWidth(w: number): boolean {
 }
 
 /**
- * The photo at `width` in `format`, made on the first request and kept in storage/.variants under the file's id, so
- * deleteFile can find and remove every copy of a face. Never enlarged; turned upright from its EXIF; and, like every
- * sharp output, stripped of metadata such as the location a phone photo was taken at.
+ * The photo at `width` in `format`, made on the first request and kept in storage under the file's id
+ * (.variants/<id>-<width>.<format>), so deleting the photo finds and removes every copy of a face. Never enlarged;
+ * turned upright from its EXIF; and, like every sharp output, stripped of metadata such as the location a phone photo
+ * was taken at. Null when the photo itself isn't in storage.
  * Quality is set high on purpose: these photos exist to show makeup, and banding on a blended shadow is a lie.
+ * A photo is never changed once kept (a new one gets a new id), so a copy, once made, stays right.
  */
-export async function photoVariant(file: StoredFile, width: number, format: PhotoFormat): Promise<string> {
-  const source = absolutePath(file);
-  const out = join(VARIANTS_DIR, `${file.id}-${width}.${format}`);
-  if (existsSync(out) && statSync(out).mtimeMs >= statSync(source).mtimeMs) return out;
+export async function photoVariant(file: StoredFile, width: number, format: PhotoFormat): Promise<Buffer | null> {
+  const key = variantKey(file.id, width, format);
+  const kept = await getBytes(key);
+  if (kept) return kept;
+  const source = await getBytes(file.path);
+  if (!source) return null;
   const resized = sharp(source).rotate().resize({ width, withoutEnlargement: true });
   const encoded =
     format === "avif"
@@ -36,10 +41,13 @@ export async function photoVariant(file: StoredFile, width: number, format: Phot
         ? resized.webp({ quality: 82 })
         : resized.jpeg({ quality: 84, mozjpeg: true });
   const bytes = await encoded.toBuffer();
-  mkdirSync(VARIANTS_DIR, { recursive: true });
-  // Written aside and renamed into place, so a request that arrives mid-write never reads half a photo.
-  const temp = `${out}.${process.pid}-${Date.now()}.tmp`;
-  writeFileSync(temp, bytes);
-  renameSync(temp, out);
-  return out;
+  // Kept for next time. If that fails, this one is still answered, and the copy is made again on the next request.
+  try {
+    await putObject(key, bytes, `image/${format}`);
+    // Deleted while the copy was being made: the copy goes too, rather than waiting for the clean-up.
+    if (!(await one("SELECT 1 FROM files WHERE id = ?", file.id))) await deleteObject(key);
+  } catch (err) {
+    console.error(`[photos] Couldn't keep a smaller copy of ${file.id}.`, err);
+  }
+  return bytes;
 }

@@ -44,6 +44,8 @@ import { learnerCheck } from "@/lib/learner-checks";
 import { afterChecklistDue, readyToTeach, sessionChecklist, type SentChecklist } from "@/lib/checklists";
 import { SESSION_BEFORE_CHECKLIST } from "@/lib/checklist-items";
 import { mediaUrl } from "@/lib/media";
+import { isPlaylist } from "@/lib/storage-keys";
+import { StoredVideo } from "@/components/StoredVideo";
 import { AnswerForms, CancelSessionForm, CantMakeItForm, MoveSessionForm, NotFreeForm, PickTimeForm } from "@/components/CancelSessionForm";
 import { TroubleJoining } from "@/components/TroubleJoining";
 import { SessionAfterForm, SessionReadyForm } from "@/components/Checklists";
@@ -140,7 +142,10 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
   const rebook =
     viewer === "learner" && notBooked && !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1 AND hidden_at IS NULL", b.expert_id);
   const total = payment ? formatUsd(payment.total_cents) : "";
-  const segments = await all<{ file_id: string }>("SELECT file_id FROM recordings WHERE booking_id = ? ORDER BY created_at", b.id);
+  const segments = await all<{ file_id: string; path: string }>(
+    "SELECT r.file_id, f.path FROM recordings r JOIN files f ON f.id = r.file_id WHERE r.booking_id = ? ORDER BY r.created_at",
+    b.id,
+  );
   // The fees, as they'd be: cancelling more than 24 hours before, and an artist's no-show (lib/booking-rules.ts).
   const priced = payment ?? { price_cents: 0, total_cents: 0 };
   // The artist's checklists (lib/checklists.ts): they say they're ready before joining, and tick off the session after.
@@ -518,7 +523,14 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
             {segments.map((s, i) => (
               <div key={s.file_id}>
                 {segments.length > 1 && <p className="mb-2 text-small font-semibold">Part {i + 1}</p>}
-                <video controls controlsList="nodownload" preload="metadata" className="aspect-video w-full rounded-[14px] bg-ink" src={mediaUrl(s.file_id)!} />
+                <StoredVideo
+                  controls
+                  watchOnly
+                  preload="metadata"
+                  className="aspect-video w-full rounded-[14px] bg-ink"
+                  src={mediaUrl(s.file_id)!}
+                  hls={isPlaylist(s.path)}
+                />
               </div>
             ))}
           </section>

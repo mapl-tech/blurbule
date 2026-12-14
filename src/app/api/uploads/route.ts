@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
 import { getLook } from "@/lib/queries";
-import { CHUNK_BYTES, startUpload } from "@/lib/uploads";
+import { PART_BYTES, startUpload } from "@/lib/uploads";
 import { tickBeforeUpload, tickForUpload } from "@/lib/checklists";
 
 const startSchema = z.object({
@@ -16,7 +16,7 @@ const startSchema = z.object({
 
 /**
  * Starts uploading a tutorial video for one of the artist's looks, or finds the upload they began with the same file
- * to carry on. Answers where it has got to and how big each piece should be (lib/uploads.ts).
+ * to carry on. Answers how big each piece is and which pieces storage already has (lib/uploads.ts).
  */
 export async function POST(req: Request) {
   const user = await getCurrentUser();
@@ -37,5 +37,5 @@ export async function POST(req: Request) {
   }
   const started = await startUpload(user.id, look.id, parsed.data);
   if ("error" in started) return Response.json({ error: started.error }, { status: 400 });
-  return Response.json({ id: started.upload.id, received: started.upload.received, chunkBytes: CHUNK_BYTES });
+  return Response.json({ id: started.upload.id, size: started.upload.size, partBytes: PART_BYTES, parts: started.parts, received: started.received });
 }

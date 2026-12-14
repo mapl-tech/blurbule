@@ -4,6 +4,9 @@
 // audio frame is, so only the audio's bytes are fetched, in ranges. A 2 GB video costs a few dozen megabytes and never
 // sits in memory whole. The AAC frames are wrapped as an ADTS stream, a minute at a time, which every browser's
 // decodeAudioData reads. Any other file (WebM, or an MP4 with unusual audio) is fetched whole and decoded by the browser.
+//
+// A tutorial video that's ready to watch is stored as short pieces (HLS), which no browser can decode as sound, so its
+// sound is also kept on its own, as a small MP3 (lib/storage-keys.ts SPEECH): that's fetched whole.
 
 export const SPEECH_RATE = 16_000;
 
@@ -27,7 +30,17 @@ const BATCH_SECONDS = 60;
 const MERGE_GAP = 64 * 1024;
 const CONCURRENT_FETCHES = 6;
 
-export async function readSpeechAudio(url: string, onProgress: (fraction: number) => void, signal: AbortSignal): Promise<Float32Array> {
+/**
+ * The sound at `url`: a video file as it was uploaded, or with `soundOnly`, a ready video's sound on its own (fetched
+ * whole, where there being none means the video has no sound).
+ */
+export async function readSpeechAudio(
+  url: string,
+  onProgress: (fraction: number) => void,
+  signal: AbortSignal,
+  { soundOnly = false }: { soundOnly?: boolean } = {},
+): Promise<Float32Array> {
+  if (soundOnly) return readWholeFile(url, onProgress, signal, true);
   try {
     return await readMp4Audio(url, onProgress, signal);
   } catch (err) {
@@ -326,8 +339,9 @@ async function readMp4Audio(url: string, onProgress: (f: number) => void, signal
   return out;
 }
 
-async function readWholeFile(url: string, onProgress: (f: number) => void, signal: AbortSignal) {
+async function readWholeFile(url: string, onProgress: (f: number) => void, signal: AbortSignal, soundOnly = false) {
   const res = await fetch(url, { signal });
+  if (soundOnly && res.status === 404) throw new SpeechAudioError("no-sound");
   if (!res.ok || !res.body) throw new SpeechAudioError("unreadable");
   const size = Number(res.headers.get("Content-Length")) || 0;
   if (size > WHOLE_FILE_MAX) throw new SpeechAudioError("too-large");

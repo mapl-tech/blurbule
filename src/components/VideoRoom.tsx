@@ -451,18 +451,25 @@ function recordCall(bookingId: string, local: MediaStream, remote: MediaStream |
 
   let first = true;
   let queue = Promise.resolve();
+  // Each piece is sent in order, and sent again (up to three times, a little later each time) if it didn't arrive, so a
+  // moment's drop in the connection leaves no gap in the recording.
+  const send = async (data: Blob, start: boolean) => {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 1500 * attempt));
+      const ok = await fetch(`/api/rooms/${bookingId}/recording`, {
+        method: "POST",
+        headers: { "Content-Type": rec.mimeType || "video/webm", ...(start ? { "x-recording-start": "1" } : {}) },
+        body: data,
+        keepalive: data.size < 60_000,
+      }).then((r) => r.ok || (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429), () => false);
+      if (ok) return;
+    }
+  };
   rec.ondataavailable = (e) => {
     if (!e.data.size) return;
     const start = first;
     first = false;
-    queue = queue.then(() =>
-      fetch(`/api/rooms/${bookingId}/recording`, {
-        method: "POST",
-        headers: { "Content-Type": rec.mimeType || "video/webm", ...(start ? { "x-recording-start": "1" } : {}) },
-        body: e.data,
-        keepalive: e.data.size < 60_000,
-      }).then(() => undefined, () => undefined),
-    );
+    queue = queue.then(() => send(e.data, start));
   };
   rec.start(4000);
 

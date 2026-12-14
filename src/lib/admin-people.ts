@@ -269,7 +269,7 @@ export async function learnerSide(id: string) {
 
 export type ArtistLook = {
   id: string; title: string; status: "draft" | "published"; created_at: string; published_at: string | null; price_cents: number;
-  video_file: string | null; video_seconds: number | null; video_uploaded_at: string | null; review_status: string; review_note: string | null;
+  video_file: string | null; video_seconds: number | null; video_uploaded_at: string | null; video_path: string | null; review_status: string; review_note: string | null;
   removed_at: string | null; removed_note: string | null; held_at: string | null; hidden_at: string | null; hidden_note: string | null;
   left_at: string | null; kind: string; sold: number; sold_cents: number;
   photo_before: string | null; photo_front: string | null;
@@ -291,8 +291,8 @@ export async function facePhotos(id: string, side: "learner" | "artist") {
 /** Recordings of the live sessions they took (user_id) or gave (expert_id): watch only (the user, 2026-12-12). */
 async function recordingsFor(id: string, who: "user_id" | "expert_id") {
   const other = who === "user_id" ? "expert_id" : "user_id";
-  return await all<{ file_id: string; created_at: string; booking_id: string; starts_at: string; other: string; other_id: string; size: number | null }>(
-    `SELECT r.file_id, r.created_at, b.id AS booking_id, b.starts_at, o.name AS other, o.id AS other_id, f.size
+  return await all<{ file_id: string; created_at: string; booking_id: string; starts_at: string; other: string; other_id: string; size: number | null; path: string | null }>(
+    `SELECT r.file_id, r.created_at, b.id AS booking_id, b.starts_at, o.name AS other, o.id AS other_id, f.size, f.path
        FROM recordings r JOIN bookings b ON b.id = r.booking_id JOIN users o ON o.id = b.${other} LEFT JOIN files f ON f.id = r.file_id
       WHERE b.${who} = ? ORDER BY b.starts_at DESC`,
     id,
@@ -319,6 +319,7 @@ export async function artistSide(id: string) {
             l.removed_at, l.removed_note, l.held_at, l.hidden_at, l.hidden_note, l.left_at, l.kind,
             l.photo_before, l.photo_front, l.sell_tutorial, l.sell_live, l.live_minutes, l.live_price_cents,
             (SELECT x.created_at FROM files x WHERE x.id = l.video_file) AS video_uploaded_at,
+            (SELECT x.path FROM files x WHERE x.id = l.video_file) AS video_path,
             (SELECT COUNT(*) FROM payments p WHERE ${SOLD_VIDEO} AND p.ref_id = l.id) AS sold,
             (SELECT COALESCE(SUM(p.price_cents), 0) FROM payments p WHERE ${SOLD_VIDEO} AND p.ref_id = l.id) AS sold_cents
        FROM looks l WHERE l.expert_id = ? ORDER BY l.created_at DESC`,

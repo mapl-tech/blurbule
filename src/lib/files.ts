@@ -1,47 +1,32 @@
 import "server-only";
-import { mkdirSync, createWriteStream, statSync, unlinkSync, existsSync, readdirSync, writeFileSync } from "node:fs";
-import { join, dirname } from "node:path";
 import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import sharp from "sharp";
-import { one, run, newId } from "./db";
+import { afterCommit, one, run, newId } from "./db";
 import type { User } from "./auth";
-
-export const STORAGE_DIR = join(process.cwd(), "storage");
-/** Resized copies of photos, named <file id>-<width>.<format> (see photo-variants.ts). */
-export const VARIANTS_DIR = join(process.cwd(), "storage", ".variants");
+import { deleteObject, deletePrefix, putObject } from "./storage";
+import { SPEECH, folderOf, isPlaylist, variantsPrefix } from "./storage-keys";
+import { mediaUrl } from "./media";
 
 export type FileKind = "bare_photo" | "look_photo" | "video" | "recording";
 export type StoredFile = {
   id: string;
   owner_id: string;
   kind: FileKind;
+  /** Its key in storage (lib/storage-keys.ts). */
   path: string;
   mime: string;
   size: number;
 };
 
-// The most each kind of upload can be (the user, 2026-12-11: photos 10 MB; videos are compressed to 500 MB or less once
-// they're in, see video-encode.ts, so an upload itself can be up to 4 GB).
-const LIMITS: Record<FileKind, { maxBytes: number; mimes: string[] }> = {
-  bare_photo: { maxBytes: 10 * 1024 ** 2, mimes: ["image/jpeg", "image/png", "image/webp"] },
-  look_photo: { maxBytes: 10 * 1024 ** 2, mimes: ["image/jpeg", "image/png", "image/webp"] },
-  video: { maxBytes: 4 * 1024 ** 3, mimes: ["video/mp4", "video/webm", "video/quicktime"] },
-  recording: { maxBytes: 4 * 1024 ** 3, mimes: ["video/webm", "video/mp4"] },
-};
-
-const EXT: Record<string, string> = {
-  "image/jpeg": "jpg",
-  "image/png": "png",
-  "image/webp": "webp",
-  "video/mp4": "mp4",
-  "video/webm": "webm",
-  "video/quicktime": "mov",
-};
+/**
+ * The most a photo can be when it arrives. Our pages make every photo a JPEG of 1600 pixels or less before sending it
+ * (PhotoSlot's prepareImage), usually well under 2 MB, whatever was chosen (the user, 2026-12-11: photos up to 10 MB).
+ * Netlify takes requests of about 4.5 MB at most, so this is the most that can arrive anyway.
+ */
+const PHOTO_MAX_BYTES = 4 * 1024 ** 2;
+const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 export class UploadError extends Error {}
-
-const tooLarge = (maxBytes: number) => `That file is too large (max ${Math.round(maxBytes / 1024 ** 2)} MB).`;
 
 /** Photos are kept at most this many pixels on their longer side. */
 const PHOTO_MAX_SIDE = 2400;
@@ -52,11 +37,13 @@ async function readUpTo(file: File, maxBytes: number) {
   let total = 0;
   for await (const part of Readable.fromWeb(file.stream() as import("node:stream/web").ReadableStream)) {
     total += (part as Buffer).length;
-    if (total > maxBytes) throw new UploadError(tooLarge(maxBytes));
+    if (total > maxBytes) throw new UploadError(tooLarge());
     parts.push(part as Buffer);
   }
   return Buffer.concat(parts);
 }
+
+const tooLarge = () => `That photo is too large (max ${PHOTO_MAX_BYTES / 1024 ** 2} MB). Try taking it again.`;
 
 /**
  * Every photo is checked and re-saved before it's kept (the user, 2026-12-11: automatic compression). It has to really
@@ -83,39 +70,19 @@ async function preparePhoto(input: Buffer): Promise<Buffer> {
 }
 
 /**
- * Keeps an uploaded file. Videos stream straight to disk (they can be large, so they're never held in memory); photos,
- * 10 MB at most, are read, checked and re-saved first (preparePhoto).
+ * Keeps a photo: checked and re-saved (preparePhoto), then put in storage. Tutorial videos don't come through here:
+ * they go straight from the artist's browser to storage, in pieces (lib/uploads.ts).
  */
-export async function saveUpload(owner: User, kind: FileKind, file: File): Promise<StoredFile> {
-  const limit = LIMITS[kind];
+export async function saveUpload(owner: User, kind: "bare_photo" | "look_photo", file: File): Promise<StoredFile> {
   const mime = file.type.split(";")[0];
-  if (!limit.mimes.includes(mime)) {
-    throw new UploadError(`That file type isn't supported. Use ${limit.mimes.map((m) => EXT[m].toUpperCase()).join(", ")}.`);
-  }
-  if (file.size > limit.maxBytes) throw new UploadError(tooLarge(limit.maxBytes));
+  if (!PHOTO_TYPES.includes(mime)) throw new UploadError("That file type isn't supported. Use JPG, PNG or WEBP.");
+  if (file.size > PHOTO_MAX_BYTES) throw new UploadError(tooLarge());
+  const photo = await preparePhoto(await readUpTo(file, PHOTO_MAX_BYTES));
   const id = newId();
-  if (kind === "bare_photo" || kind === "look_photo") {
-    const photo = await preparePhoto(await readUpTo(file, limit.maxBytes));
-    const rel = `${owner.id}/${kind}/${id}.jpg`;
-    const abs = join(STORAGE_DIR, rel);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, photo);
-    await run("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, ?, ?, 'image/jpeg', ?)", id, owner.id, kind, rel, photo.length);
-    return { id, owner_id: owner.id, kind, path: rel, mime: "image/jpeg", size: photo.length };
-  }
-  // A plain string rather than join(): a join() over request values made Turbopack trace the whole project into the
-  // server output. The absolute path below is still built under STORAGE_DIR.
-  const rel = `${owner.id}/${kind}/${id}.${EXT[mime]}`;
-  const abs = join(STORAGE_DIR, rel);
-  mkdirSync(dirname(abs), { recursive: true });
-  await pipeline(Readable.fromWeb(file.stream() as import("node:stream/web").ReadableStream), createWriteStream(abs));
-  const size = statSync(abs).size;
-  if (size > limit.maxBytes || size === 0) {
-    unlinkSync(abs);
-    throw new UploadError(size === 0 ? "That file is empty." : tooLarge(limit.maxBytes));
-  }
-  await run("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, ?, ?, ?, ?)", id, owner.id, kind, rel, mime, size);
-  return { id, owner_id: owner.id, kind, path: rel, mime, size };
+  const path = `${owner.id}/${kind}/${id}.jpg`;
+  await putObject(path, photo, "image/jpeg");
+  await run("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, ?, ?, 'image/jpeg', ?)", id, owner.id, kind, path, photo.length);
+  return { id, owner_id: owner.id, kind, path, mime: "image/jpeg", size: photo.length };
 }
 
 export async function getFile(id: string | null | undefined): Promise<StoredFile | undefined> {
@@ -123,23 +90,55 @@ export async function getFile(id: string | null | undefined): Promise<StoredFile
   return await one<StoredFile>("SELECT id, owner_id, kind, path, mime, size FROM files WHERE id = ?", id);
 }
 
-export function absolutePath(file: StoredFile) {
-  return join(STORAGE_DIR, file.path);
+/** Whether a file is a video ready to watch: a playlist of short pieces (lib/storage-keys.ts). */
+export const isReadyVideo = (file: Pick<StoredFile, "path">) => isPlaylist(file.path);
+
+/**
+ * What a page needs to play a stored video (components/StoredVideo.tsx): its address, and whether it's a playlist of
+ * pieces. For a tutorial, also where its captions are drafted from: its sound on its own once it's ready to watch
+ * (SPEECH), else the video file itself.
+ */
+export type VideoSource = { url: string; hls: boolean; soundUrl: string; soundOnly: boolean };
+
+export async function videoSource(id: string | null | undefined): Promise<VideoSource | null> {
+  const file = await getFile(id);
+  if (!file) return null;
+  const url = mediaUrl(file.id)!;
+  const hls = isReadyVideo(file);
+  return { url, hls, soundUrl: hls ? `${url}/${SPEECH}` : url, soundOnly: hls };
 }
 
+/**
+ * Removes what a file keeps in storage: the photo and every smaller copy of it, an upload, or a video's or recording's
+ * whole folder of pieces. A failure is logged, and the clean-up removes what's left (lib/cleanup.ts).
+ */
+export async function removeStored(file: Pick<StoredFile, "id" | "kind" | "path" | "mime">) {
+  try {
+    if (isPlaylist(file.path)) await deletePrefix(folderOf(file.path));
+    // A recording still in the pieces it arrived in: its key is their folder.
+    else if (file.kind === "recording") await deletePrefix(`${file.path}/`);
+    else {
+      await deleteObject(file.path);
+      // Every resized copy goes too: deleting a face has to delete all of it.
+      if (file.kind === "bare_photo" || file.kind === "look_photo") await deletePrefix(variantsPrefix(file.id));
+    }
+  } catch (err) {
+    console.error(`[files] Couldn't remove file ${file.id} from storage. The clean-up will.`, err);
+  }
+}
+
+/**
+ * Deletes a file: its row first, so nothing serves it from then on, then what it keeps in storage, once the change is
+ * committed if this is part of a transaction (afterCommit).
+ */
 export async function deleteFile(id: string | null | undefined) {
   const file = await getFile(id);
   if (!file) return;
-  const abs = absolutePath(file);
-  if (existsSync(abs)) unlinkSync(abs);
-  // Every resized copy goes too: deleting a face has to delete all of it.
-  if (existsSync(VARIANTS_DIR)) {
-    for (const name of readdirSync(VARIANTS_DIR)) if (name.startsWith(`${file.id}-`)) unlinkSync(join(VARIANTS_DIR, name));
-  }
-  await run("DELETE FROM files WHERE id = ?", id!);
+  await run("DELETE FROM files WHERE id = ?", file.id);
+  await afterCommit(() => removeStored(file));
 }
 
-export { mediaUrl } from "./media";
+export { mediaUrl };
 
 /**
  * Who may see a file:
@@ -152,7 +151,7 @@ export { mediaUrl } from "./media";
  * Admins can see everything, to help people and look into problems.
  */
 export async function canAccessFile(file: StoredFile, viewer: User | null): Promise<boolean> {
-  if (viewer?.id === file.owner_id) return true;
+  if (viewer && viewer.id === file.owner_id) return true;
   if (viewer?.role === "admin") return true;
   switch (file.kind) {
     case "bare_photo":

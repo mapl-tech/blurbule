@@ -9,9 +9,9 @@
 // schema. It deletes the samples' looks, photos, videos, availability, bookings, payments and notices, and anything real
 // people have with them: a real learner's booking with a sample artist, or a sample tutorial they unlocked. Real
 // accounts themselves are never deleted.
-import { existsSync, readdirSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
 import { connect, schemaOf } from "./db.ts";
+import { deleteObject, deletePrefix, storageReady } from "../src/lib/storage.ts";
+import { folderOf, isPlaylist, variantsPrefix } from "../src/lib/storage-keys.ts";
 
 const SAMPLE = "%@makemeup.test";
 const apply = process.argv.includes("--apply");
@@ -77,7 +77,7 @@ if (!apply && !rehearse) {
 }
 
 // The stored files, found before their rows go.
-const files = (await db.query<{ id: string; path: string }>(`SELECT id, path FROM files WHERE owner_id IN ${samples}`)).rows;
+const files = (await db.query<{ id: string; kind: string; path: string }>(`SELECT id, kind, path FROM files WHERE owner_id IN ${samples}`)).rows;
 
 await db.query("BEGIN");
 try {
@@ -113,28 +113,31 @@ try {
   fail(`Nothing was deleted: ${(err as Error).message}`);
 }
 
-// Files kept on this machine (a copy of the site run locally); files in cloud storage are removed by the site's own
-// clean-up once their rows are gone.
+// Their photos and videos go from storage now, as the site deletes a file (lib/files.ts removeStored): a ready video's
+// whole folder, a recording still in pieces, a photo with its smaller copies. Anything missed (storage out of reach
+// for a moment, say) the site's clean-up removes within about a day (lib/storage-sweep.ts), since nothing owns it now.
 let removed = 0;
-const storage = join(process.cwd(), "storage");
-const variants = join(storage, ".variants");
-const variantNames = existsSync(variants) ? readdirSync(variants) : [];
-for (const f of files) {
-  const abs = join(storage, f.path);
-  if (existsSync(abs)) {
-    unlinkSync(abs);
-    removed++;
-  }
-  for (const name of variantNames) {
-    if (name.startsWith(`${f.id}-`)) {
-      unlinkSync(join(variants, name));
+let missed = 0;
+if (storageReady()) {
+  for (const f of files) {
+    try {
+      if (isPlaylist(f.path)) await deletePrefix(folderOf(f.path));
+      else if (f.kind === "recording") await deletePrefix(`${f.path}/`);
+      else {
+        await deleteObject(f.path);
+        if (f.kind === "bare_photo" || f.kind === "look_photo") await deletePrefix(variantsPrefix(f.id));
+      }
       removed++;
+    } catch {
+      missed++;
     }
   }
 }
 
 const left = await count(`SELECT COUNT(*) AS n FROM users WHERE email LIKE '${SAMPLE}'`);
-console.log(`Done: ${left} sample accounts left${removed ? `, ${removed} files removed from this machine` : ""}.`);
+console.log(`Done: ${left} sample accounts left, ${removed} of their ${files.length} files removed from storage.`);
+if (!storageReady()) console.log("Storage isn't set up here (STORAGE_* in .env), so the site's clean-up removes their files instead, within about a day.");
+else if (missed) console.log(`${missed} couldn't be removed just now: the site's clean-up removes them within about a day.`);
 if ((await count("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'")) === 0) {
   console.log("There's no admin account now. Sign up with your own email, confirm it, then run: npm run make-admin -- you@yourdomain.com");
 }

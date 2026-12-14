@@ -7,14 +7,15 @@ import { CONFIRM_DAYS } from "./newsletter";
 import { timeUp } from "./job-runs";
 import { sweepUploads } from "./uploads";
 import { pruneVideoJobs } from "./video-jobs";
-import { alertIfDiskLow } from "./storage-report";
+import { sweepStorage } from "./storage-sweep";
 
 /**
  * Clears out what has served its purpose, every 6 hours (lib/scheduled.ts): expired log-ins, old email links, old
  * attempt records, newsletter sign-ups never confirmed, the connection details of live sessions that ended over a day
  * ago (they hold IP addresses), and the face data of anyone who hasn't been here for FACE_DATA_YEARS (their account
  * stays; matching starts again when they add new photos), video uploads nobody has carried on for a day, and old
- * entries from the video processing queue. Our team is emailed if the disk is nearly full.
+ * entries from the video processing queue. Then a walk through storage removes what no file owns any more and adds up
+ * what's kept, for the admin page (lib/storage-sweep.ts).
  */
 export async function cleanUp() {
   const now = new Date();
@@ -47,5 +48,6 @@ export async function cleanUp() {
   } catch (err) {
     console.error("[clean-up] Clearing old uploads failed.", err);
   }
-  await alertIfDiskLow().catch((err) => console.error("[clean-up] Couldn't check the disk.", err));
+  if (timeUp()) return;
+  await sweepStorage().catch((err) => console.error("[clean-up] The walk through storage failed.", err));
 }

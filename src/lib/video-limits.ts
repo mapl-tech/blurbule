@@ -4,7 +4,7 @@ export const VIDEO_LIMITS = {
   uploadBytes: 4 * 1024 ** 3,
   /** The longest a tutorial can be. */
   seconds: 45 * 60,
-  /** The most the copy we keep can be: every upload is compressed to this or less (video-encode.ts). */
+  /** The most the copy we keep can be: every upload is compressed to this or less (worker/encode.ts). */
   storedBytes: 500 * 1024 ** 2,
 } as const;
 

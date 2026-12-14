@@ -17,6 +17,8 @@ import { adminZone, formatInZone, zoneLabel } from "@/lib/zones";
 import { showArtist } from "@/app/actions/admin";
 import { BackLink, PageSkeleton, allInCents } from "@/components/ui";
 import { mediaUrl } from "@/lib/media";
+import { isPlaylist } from "@/lib/storage-keys";
+import { StoredVideo } from "@/components/StoredVideo";
 import { BadgeForm, FacePhotoForm, ListingForm, SuspendForm, type ListingChoice } from "@/components/admin/PersonActions";
 import { Segmented, Stats } from "@/components/admin/Dash";
 import { CheckChip, CheckList } from "@/components/admin/CheckChip";
@@ -75,10 +77,10 @@ function Photo({ id, label, alt }: { id: string | null; label: string; alt: stri
 }
 
 /** A video they uploaded, or a session recording, to watch here. */
-function Clip({ id, label }: { id: string; label: ReactNode }) {
+function Clip({ id, path, label }: { id: string; path: string | null; label: ReactNode }) {
   return (
     <figure className="flex flex-col gap-1.5">
-      <video controls preload="metadata" src={mediaUrl(id)!} className="aspect-video w-full rounded-[14px] bg-cocoa" />
+      <StoredVideo controls preload="metadata" src={mediaUrl(id)!} hls={!!path && isPlaylist(path)} className="aspect-video w-full rounded-[14px] bg-cocoa" />
       <figcaption className="text-tag text-ink-2">{label}</figcaption>
     </figure>
   );
@@ -87,7 +89,7 @@ function Clip({ id, label }: { id: string; label: ReactNode }) {
 const size = (bytes: number | null) => (bytes ? (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`) : null);
 
 /** Recordings of their live sessions: watch only (the user, 2026-12-12). */
-function Recordings({ rows, tz, other }: { rows: { file_id: string; created_at: string; booking_id: string; starts_at: string; other: string; other_id: string; size: number | null }[]; tz: string; other: "learner" | "artist" }) {
+function Recordings({ rows, tz, other }: { rows: { file_id: string; created_at: string; booking_id: string; starts_at: string; other: string; other_id: string; size: number | null; path: string | null }[]; tz: string; other: "learner" | "artist" }) {
   return (
     <Block id="recordings" title="Session recordings" note="Watch only: kept while the learner’s account is open">
       {rows.length ? (
@@ -96,6 +98,7 @@ function Recordings({ rows, tz, other }: { rows: { file_id: string; created_at: 
             <li key={r.file_id}>
               <Clip
                 id={r.file_id}
+                path={r.path}
                 label={
                   <>
                     Session on {when(r.starts_at, tz)} with <PersonLink id={r.other_id} name={r.other} deleted={0} side={other} />
@@ -613,6 +616,7 @@ async function TutorialRow({ l, tz }: { l: ArtistLook; tz: string }) {
           {l.video_file ? (
             <Clip
               id={l.video_file}
+              path={l.video_path}
               label={`Video uploaded ${day(l.video_uploaded_at ?? l.created_at, tz)}${l.video_seconds ? `, ${videoLength(l.video_seconds)}` : ""}`}
             />
           ) : (
