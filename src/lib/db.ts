@@ -9,7 +9,7 @@ import { SUPABASE_ROOT_CA } from "./supabase-ca";
 /**
  * Blurbule's database: PostgreSQL on Supabase (the user, 2026-12-14), reached through DATABASE_URL. The site logs in as
  * its own role, whose search_path is its own schema (blurbule for the real site), so the SQL names tables plainly.
- * Tables, keys and indexes are in db/*.sql; scripts/sqlite-to-postgres.mjs copied the SQLite database across.
+ * Tables, keys and indexes are in db/*.sql; scripts/sqlite-to-postgres.ts copied the SQLite database across.
  *
  * Statements are still written as they were for SQLite where the two agree; lib/sql-dialect.ts translates the rest
  * (placeholders, LIKE, IS ?, where NULLs sort), and the schema has strftime() and instr() as SQLite had them.

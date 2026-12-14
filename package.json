@@ -11,9 +11,9 @@
     "setup": "node scripts/setup-assets.mjs",
     "postinstall": "node scripts/setup-assets.mjs",
     "seed": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/seed.ts",
-    "reset-db": "rm -rf data storage && node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/seed.ts",
-    "make-admin": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/make-admin.ts",
-    "remove-samples": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/remove-samples.ts"
+    "make-admin": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/make-admin.ts",
+    "remove-samples": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/remove-samples.ts",
+    "copy-sqlite": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/sqlite-to-postgres.ts"
   },
   "dependencies": {
     "@gsap/react": "^2.1.2",
