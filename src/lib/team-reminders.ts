@@ -8,6 +8,7 @@ import { adminZone, formatInZone } from "./zones";
 import { HELD_WORDS, STOPPED_WORDS } from "./payouts";
 import { FIX_HOURS } from "./booking-rules";
 import { REPORT_REASONS } from "./report-reasons";
+import { timeUp } from "./job-runs";
 
 // ---------------------------------------------------------------------------------------------
 // Reminders for our team (the user, 2026-12-13: "the site should not make decisions by itself - anything urgent we
@@ -76,6 +77,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
        LEFT JOIN fix_requests f ON f.id = (SELECT id FROM fix_requests WHERE report_id = r.id ORDER BY asked_at DESC LIMIT 1)
       WHERE r.status = 'open' AND ${real("p.user_id")}`,
   )) {
+    if (timeUp()) break;
     const what = await about(r.payment_id);
     const path = `/admin/reports?open=problem-${r.id}#problem-${r.id}`;
     if (r.fix_id && !r.fix_closed && !r.fix_ready) continue; // the artist is fixing it: nothing to do yet
@@ -127,6 +129,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
     `SELECT f.id, f.payment_id, f.dispute_id, f.ready_at FROM fix_requests f JOIN payments p ON p.id = f.payment_id
       WHERE f.dispute_id IS NOT NULL AND f.closed_at IS NULL AND f.ready_at IS NOT NULL AND ${real("p.user_id")}`,
   )) {
+    if (timeUp()) break;
     const n = dayOf(f.ready_at, now);
     if (
       await remind({
@@ -151,6 +154,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
        FROM disputes d LEFT JOIN payments p ON p.id = d.payment_id
       WHERE d.provider = 'stripe' AND d.ruling IS NULL AND d.status != 'warning_closed' AND (p.id IS NULL OR ${real("p.user_id")})`,
   )) {
+    if (timeUp()) break;
     const what = d.payment_id ? await about(d.payment_id) : "a payment";
     const path = d.payment_id ? `/admin/cases/${d.payment_id}` : "/admin/cases?tab=disputes";
     const refId = d.payment_id ?? d.id;
@@ -202,6 +206,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
     HELD_WORDS,
     STOPPED_WORDS,
   )) {
+    if (timeUp()) break;
     const n = dayOf(po.created_at, now);
     if (
       await remind({
@@ -221,6 +226,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
        FROM reports r LEFT JOIN looks l ON l.id = r.look_id LEFT JOIN users a ON a.id = r.artist_id
       WHERE r.status = 'open' AND ${real("r.artist_id")}`,
   )) {
+    if (timeUp()) break;
     const n = dayOf(r.created_at, now);
     if (n < 1) continue;
     const label = REPORT_REASONS[r.reason as keyof typeof REPORT_REASONS]?.label ?? r.reason;

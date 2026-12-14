@@ -1,14 +1,71 @@
 import "server-only";
 import { draftMonthlyRoundup } from "./blog";
 import { mailAdmins, newsletterTick } from "./newsletter";
+import { getSetting, setSetting } from "./settings";
+import { runJob, withTimeLimit } from "./job-runs";
+
+/** Who's running the scheduled jobs: the timer (Netlify opens /api/cron every 5 minutes), or visits standing in for it. */
+export type JobCaller = "timer" | "visits";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+/** How long one run keeps starting new work (job-runs.timeUp): well inside the 30 seconds Netlify's timer waits for it. */
+const TIME_LIMIT_MS = 20_000;
+
+/** A timer is set up (CRON_SECRET, which /api/cron asks for). Without one, visits run the jobs. */
+const hasTimer = () => !!process.env.CRON_SECRET;
+/** When the timer last opened /api/cron. */
+const TIMER_SEEN = "timer_seen_at";
+/** A timer silent for this long has stopped: visits stand in for it until it's back. */
+const TIMER_SILENT_MS = 30 * MINUTE;
 
 /**
- * What runs on a timer: the monthly round-up draft for the blog, then the newsletter's step (this month's issue, and
- * the next batch of sends). Called by /api/cron, which a scheduler should open hourly, and by housekeeping as a
- * fallback, so nothing stalls if the scheduler isn't set up.
+ * How long each job waits between runs. The timer runs the booking and money steps and the mail steps each time it
+ * comes (every 5 minutes), and the clean-up every 6 hours. Visits run the money steps every 10 minutes, the mail
+ * steps hourly and the clean-up every 6 hours.
  */
-export async function runScheduledJobs(now = new Date()) {
-  await runMoneyJobs();
+const GAP = {
+  money: { timer: MINUTE, visits: 10 * MINUTE },
+  mail: { timer: MINUTE, visits: HOUR },
+  cleanup: { timer: 6 * HOUR, visits: 6 * HOUR },
+} as const;
+
+/** How long a claim on each job holds if its copy of the site stops half way (job-runs.claimJob). */
+const HOLD = { money: 10 * MINUTE, mail: 10 * MINUTE, cleanup: 30 * MINUTE } as const;
+
+/** For our team's pages: whether a timer is set up, when it last came, and whether it's still coming. */
+export async function timerState(now = Date.now()) {
+  const seenAt = await getSetting(TIMER_SEEN);
+  return { set: hasTimer(), seenAt, running: hasTimer() && !!seenAt && Date.parse(seenAt) > now - TIMER_SILENT_MS };
+}
+
+/**
+ * Everything that runs on a timer: the booking and money steps, the clean-up (lib/cleanup.ts), then the mail steps (the
+ * blog's monthly round-up draft, and the newsletter's step). Opened every 5 minutes by Netlify's timer through
+ * /api/cron (netlify/functions/scheduled-jobs.mts). Visits run it too (housekeeping), but only where there's no timer,
+ * or the timer has gone silent, so nothing stalls if it isn't set up or stops. Each job runs on one copy of the site
+ * at a time, when it's due (lib/job-runs.ts).
+ */
+export async function runScheduledJobs(from: JobCaller, now = new Date()) {
+  if (from === "timer") await setSetting(TIMER_SEEN, now.toISOString());
+  else if (hasTimer()) {
+    const seen = await getSetting(TIMER_SEEN);
+    if (seen && Date.parse(seen) > now.getTime() - TIMER_SILENT_MS) return { by: "timer" as const };
+  }
+  return withTimeLimit(TIME_LIMIT_MS, async () => {
+    const money = await runJob("money", GAP.money[from], HOLD.money, moneySteps);
+    const cleanup = await runJob("cleanup", GAP.cleanup[from], HOLD.cleanup, async () => (await import("./cleanup")).cleanUp());
+    let made: Awaited<ReturnType<typeof mailSteps>> | null = null;
+    const mail = await runJob("mail", GAP.mail[from], HOLD.mail, async () => {
+      made = await mailSteps(now);
+    });
+    return { money, cleanup, mail, ...(made ?? {}) };
+  });
+}
+
+/** The monthly round-up draft for the blog, then the newsletter's step (this month's issue, and the next batch of sends). */
+async function mailSteps(now: Date) {
   const roundup = await draftMonthlyRoundup(now);
   if (roundup) {
     await mailAdmins(
@@ -22,23 +79,9 @@ export async function runScheduledJobs(now = new Date()) {
 
 /**
  * The booking and money steps (the user, 2026-12-12): sessions someone didn't join in time and sessions that are over,
- * reminders, tutorials not fixed in time (lib/fixes.ts), then the artists' payments that are due. Each step
- * goes ahead if one before it fails. Run with the scheduled jobs, and every 10 minutes by housekeeping, so nothing waits
- * long if no scheduler is set up. Imported when run: these modules lead back to the log-in code that calls this.
+ * reminders, tutorials not fixed in time (lib/fixes.ts), then the artists' payments that are due. Each step goes ahead
+ * if one before it fails. Imported when run: these modules lead back to the log-in code that runs housekeeping.
  */
-export function runMoneyJobs(): Promise<void> {
-  // One run at a time: housekeeping, the 6-hourly jobs and /api/cron can start it together, and its steps charge cards
-  // and send money. A second caller waits for the run under way. Kept on globalThis, so it holds even if this module
-  // is loaded more than once.
-  const shared = globalThis as typeof globalThis & { __blurbuleMoneyRun?: Promise<void> };
-  if (shared.__blurbuleMoneyRun) return shared.__blurbuleMoneyRun;
-  const job = moneySteps().finally(() => {
-    shared.__blurbuleMoneyRun = undefined;
-  });
-  shared.__blurbuleMoneyRun = job;
-  return job;
-}
-
 async function moneySteps() {
   const steps: [string, () => Promise<unknown>][] = [
     ["sessions and reminders", async () => (await import("./bookings")).settleBookings()],

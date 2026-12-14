@@ -361,7 +361,7 @@ export type DueRow = { expert_id: string; name: string; email: string; sales: nu
 
 /**
  * Artists' shares whose 72 hours are up with nothing open on them, not sent yet, by artist: they wait for the artist
- * (account details, a tax form), for us (backup withholding), to add up to the smallest payout, or for the next hourly
+ * (account details, a tax form), for us (backup withholding), to add up to the smallest payout, or for the next payout
  * run. In the same order the payout run checks them (lib/payouts.ts, payArtist).
  */
 export async function duePayouts(): Promise<DueRow[]> {
@@ -393,7 +393,7 @@ export async function duePayouts(): Promise<DueRow[]> {
               ? ["The IRS told them they’re subject to backup withholding: payouts wait until we’ve sorted it out with them and our accountant.", false]
               : w.cents - owes <= WISE_FEE_FLOOR_CENTS
                 ? [`Not more than Wise’s ${formatUsd(WISE_FEE_FLOOR_CENTS)} fee after what they owe, so it waits for their next sale.`, false]
-                : ["Goes with the next hourly run.", false];
+                : ["Goes with the next payout run.", false];
     const stage: DueStage = theirMove ? "them" : tax?.backup_withholding ? "us" : w.cents - owes <= WISE_FEE_FLOOR_CENTS ? "small" : "next";
     return { ...w, owes, why: why as string, theirMove: theirMove as boolean, stage };
   }));
@@ -408,7 +408,7 @@ const DUE_CHIP: Record<DueStage, { text: string; tone: string }> = {
   them: { text: "Waiting for the artist", tone: PAYOUT_TONE.held },
   us: { text: "Needs you", tone: PAYOUT_TONE.bad },
   small: { text: "Too small to send yet", tone: PAYOUT_TONE.off },
-  next: { text: "Next hourly run", tone: PAYOUT_TONE.wait },
+  next: { text: "Next payout run", tone: PAYOUT_TONE.wait },
 };
 
 // The two lists as tables, like the Reports tab's (the user, 2026-12-13), once they have room.

@@ -9,6 +9,7 @@ import { PROBLEM_REASONS, problemReasonLabel } from "./problem-reasons";
 import { logAdmin } from "./admin-log";
 import { closeFix, fixForReport, lapsedFixes, requestFix, tidyNote } from "./fixes";
 import { logEvent } from "./events";
+import { timeUp } from "./job-runs";
 
 // ---------------------------------------------------------------------------------------------
 // Problem reports (the user, 2026-12-12): a learner has REPORT_HOURS after buying a tutorial, or after a live session, to
@@ -292,6 +293,7 @@ export async function decideReport(reportId: string, adminId: string | null, d: 
  */
 export async function expireReportFixes() {
   for (const f of await lapsedFixes()) {
+    if (timeUp()) break;
     if (!f.report_id) continue;
     if (await closeFix(f.id, "missed")) await logEvent("payment", f.payment_id, "report_fix_missed", null, { report: f.report_id, due: f.due_at });
   }

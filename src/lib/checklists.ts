@@ -12,6 +12,7 @@ import {
 import { mailTeamAlert } from "./mails";
 import { notifyPayout } from "./notifications";
 import { claimReminder, forgetUnsent } from "./reminders";
+import { timeUp } from "./job-runs";
 
 // ---------------------------------------------------------------------------------------------
 // Artists' checklists (the user, 2026-12-12; the items are in checklist-items.ts).
@@ -170,6 +171,7 @@ export async function remindAfterChecklists() {
     nowIso(),
   );
   for (const b of due) {
+    if (timeUp()) break;
     if (!Number((await run("UPDATE bookings SET checklist_reminded_at = ? WHERE id = ? AND checklist_reminded_at IS NULL", nowIso(), b.id)).changes)) continue;
     const reminder = await claimReminder({ kind: "after_checklist", refId: b.id, userId: b.expert_id, step: "once" });
     await notifyPayout(b.expert_id, {

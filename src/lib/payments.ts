@@ -63,7 +63,9 @@ export type Payment = {
 
 /** How cards are paid: Stripe when it's set up, else the test form. */
 export const PAYMENT_PROVIDER: "test" | "stripe" = process.env.STRIPE_SECRET_KEY ? "stripe" : "test";
-const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
+// Stripe's own limit is 80 seconds a request: ours is 15, so a slow answer is an error we can show, inside the 60 seconds
+// Netlify gives a function even with Stripe's two tries again (same idempotency key, so nothing happens twice).
+const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY, { timeout: 15_000, maxNetworkRetries: 2 }) : null;
 /** The key Stripe's form opens with (public by design). Null in test mode. */
 export const STRIPE_PUBLISHABLE_KEY = stripe ? process.env.STRIPE_PUBLISHABLE_KEY?.trim() || null : null;
 

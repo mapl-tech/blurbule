@@ -7,6 +7,7 @@ import { accountProblem, accountWords, inSentence, payoutAccount } from "./payou
 import { cardName } from "./artist-card";
 import { taxProfile } from "./tax";
 import { claimReminder, forgetUnsent } from "./reminders";
+import { timeUp } from "./job-runs";
 
 // ---------------------------------------------------------------------------------------------
 // When an artist's payment details need them (the user, 2026-12-12: "once an account needs verification or is not valid
@@ -189,6 +190,7 @@ export async function checkPaymentDetails(now = new Date()) {
   for (const c of await all<{ user_id: string; card_brand: string | null; card_last4: string | null; card_exp: string | null; card_warned: string | null }>(
     "SELECT user_id, card_brand, card_last4, card_exp, card_warned FROM expert_profiles WHERE card_pm_id IS NOT NULL AND card_exp IS NOT NULL AND left_at IS NULL",
   )) {
+    if (timeUp()) break;
     const stage = cardExpiry(c.card_exp, now);
     if (!stage) continue;
     // Once per card and stage: a new card (other digits or date) starts again.
@@ -225,6 +227,7 @@ export async function checkPaymentDetails(now = new Date()) {
         AND (e.account_nudged_at IS NULL OR e.account_nudged_at < ?)`,
     now.toISOString(), weekAgo,
   )) {
+    if (timeUp()) break;
     const cents = await unsentShares(a.expert_id);
     if (cents <= 0) continue;
     const account = !!await payoutAccount(a.expert_id);

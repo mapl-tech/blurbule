@@ -9,6 +9,7 @@ import { stopPayoutFor } from "./payouts";
 import { logAdmin } from "./admin-log";
 import { FIX_HOURS } from "./booking-rules";
 import { closeFix, fixForDispute, lapsedFixes, requestFix, tidyNote } from "./fixes";
+import { timeUp } from "./job-runs";
 
 // ---------------------------------------------------------------------------------------------
 // Bank disputes (chargebacks; the user, 2026-12-12). A learner's bank takes the money back through Stripe, with a $15
@@ -234,10 +235,10 @@ export async function ruleDispute(disputeId: string, adminId: string | null, rul
  *      chase it from the admin page (Money owed to Blurbule).
  * The artist is told once, in words that say which of those happened; our team sees it on the dispute and the case.
  * Each step happens once, so it's safe to run again. Waits (false) while a payout with the sale in it is being sent
- * this minute: the hourly jobs finish it (finishDisputeRecoveries).
+ * this minute: the scheduled jobs finish it (finishDisputeRecoveries).
  */
 async function recoverFromArtist(d: Dispute, p: Payment, why: string): Promise<boolean> {
-  // One at a time: our team's ruling and the hourly jobs can reach a dispute together, and this charges a card and
+  // One at a time: our team's ruling and the scheduled jobs can reach a dispute together, and this charges a card and
   // tells the artist. Held in the database, so it holds across requests; one that crashed is let go after a while.
   const since = new Date(Date.now() - RECOVERY_HOLD_MINUTES * 60_000).toISOString();
   const mine =
@@ -356,9 +357,10 @@ function teamCardWords(c: CardCharge, thisOne: number) {
   }
 }
 
-/** Recoveries that waited for a payout being sent (recoverFromArtist): finished by the hourly jobs. */
+/** Recoveries that waited for a payout being sent (recoverFromArtist): finished by the scheduled jobs. */
 export async function finishDisputeRecoveries() {
   for (const d of await all<Dispute>("SELECT * FROM disputes WHERE ruling = 'artist' AND recovered_at IS NULL AND payment_id IS NOT NULL ORDER BY ruled_at")) {
+    if (timeUp()) break;
     const p = await getPayment(d.payment_id!);
     if (!p) continue;
     try {
@@ -420,6 +422,7 @@ export async function checkDisputeFix(disputeId: string, adminId: string, fixed:
  */
 export async function expireDisputeFixes() {
   for (const f of await lapsedFixes()) {
+    if (timeUp()) break;
     if (!f.dispute_id || !await closeFix(f.id, "missed")) continue;
     const d = await one<Dispute>("SELECT * FROM disputes WHERE id = ?", f.dispute_id);
     const p = await getPayment(f.payment_id);

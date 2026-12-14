@@ -5,6 +5,7 @@ import { all, newId, nowIso, one, parseJson, run, tx } from "./db";
 import { emailProvider, sendEmail, type Message } from "./email";
 import { SITE_URL } from "./site-url";
 import { TEAM_ZONE, zoneAbbr } from "./zones";
+import { timeUp } from "./job-runs";
 
 // The monthly newsletter. Someone subscribes with their email address and confirms from the email we send (double
 // opt-in), and every newsletter carries an Unsubscribe button that takes them off the list in one step. We keep the
@@ -192,7 +193,7 @@ export async function mailAdmins(subject: string, paragraphs: string[], action: 
 let ticking = false;
 
 /**
- * The newsletter's regular step, run by the scheduled job (and, failing that, by housekeeping): make this month's
+ * The newsletter's regular step, run by the scheduled jobs (lib/scheduled.ts): make this month's
  * issue if it's due, start sending any whose review time has passed, then send the next batch.
  */
 export async function newsletterTick(now = new Date()): Promise<{ built: string | null; sent: number }> {
@@ -232,6 +233,7 @@ async function sendBatch(now: Date): Promise<number> {
   let room = DAILY_LIMIT - lastDay;
   let sent = 0;
   for (const issue of await all<IssueRow>("SELECT * FROM newsletter_issues WHERE status = 'sending' ORDER BY send_at")) {
+    if (timeUp()) break;
     if (room <= 0) break;
     const waiting = `d.issue_id = ? AND (d.status = 'queued' OR (d.status = 'failed' AND d.attempts < ${MAX_ATTEMPTS}))`;
     const batch = await all<{ subscriber_id: string; email: string; token: string }>(
@@ -240,6 +242,7 @@ async function sendBatch(now: Date): Promise<number> {
       issue.id, room,
     );
     for (const d of batch) {
+      if (timeUp()) break;
       const ok = await sendEmail(issueMessage(issue, d.email, d.token));
       await run(
         "UPDATE newsletter_deliveries SET status = ?, attempts = attempts + 1, sent_at = ? WHERE issue_id = ? AND subscriber_id = ?",

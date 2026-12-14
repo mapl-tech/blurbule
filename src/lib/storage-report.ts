@@ -178,7 +178,7 @@ export async function storageReport() {
   };
 }
 
-/** Emails our team when the disk is nearly full (diskLow), at most once a day. Run by housekeeping. */
+/** Emails our team when the disk is nearly full (diskLow), at most once a day. Run by the clean-up (lib/cleanup.ts). */
 export async function alertIfDiskLow() {
   const d = diskSpace();
   if (!diskLow(d)) return;

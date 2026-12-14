@@ -9,6 +9,7 @@ import { accountProblem, accountWords, inSentence, payoutAccount } from "./payou
 import { taxReady } from "./tax";
 import { cancelTransfer, isPaidOut, isReturned, sendPayout, transferStatus, WiseError, TEST_WISE_FEE_CENTS, WISE_LIVE, WISE_SANDBOX } from "./wise";
 import { AFTER_FORM_MISSING_SQL, remindAfterChecklists } from "./checklists";
+import { runJob, timeUp } from "./job-runs";
 
 // ---------------------------------------------------------------------------------------------
 // Paying artists (the user, 2026-12-12). Each sale or session is its own payout, sent by Wise from Blurbule's balance
@@ -84,7 +85,7 @@ const PAYABLE_SQL = WISE_LIVE && !WISE_SANDBOX ? "p.provider <> 'test'" : "1 = 1
 let running = false;
 
 /**
- * Sends every share that's due (or only `expertId`'s): run hourly by the scheduled jobs, and when an artist saves their
+ * Sends every share that's due (or only `expertId`'s): run by the scheduled jobs, and when an artist saves their
  * account details. Safe to run twice at once: a payout is claimed in the database before Wise is asked.
  */
 export async function releaseDuePayouts(expertId?: string) {
@@ -106,14 +107,18 @@ export async function releaseDuePayouts(expertId?: string) {
     const byArtist = new Map<string, string[]>();
     for (const d of due) byArtist.set(d.expert_id, [...(byArtist.get(d.expert_id) ?? []), d.id]);
     for (const [artist, ids] of byArtist) {
+      if (timeUp()) break;
       try {
         sent += await payArtist(artist, ids);
       } catch (err) {
         console.error(`[payouts] Paying artist ${artist} failed.`, err);
       }
     }
-    await retryFailed();
-    await followSent();
+    // Failed sends tried again, and sent ones followed up at Wise: hourly, however often the jobs run (lib/job-runs.ts).
+    await runJob("payout-checks", 60 * 60_000, 10 * 60_000, async () => {
+      await retryFailed();
+      await followSent();
+    });
     await remindAfterChecklists();
   } finally {
     running = false;
@@ -135,6 +140,7 @@ async function payArtist(expertId: string, ids: string[]) {
   let group: string[] = [];
   let made = 0;
   for (const id of ids) {
+    if (timeUp()) break;
     group.push(id);
     const claimed = await tx(async () => {
       // Claimed: still not sent, each one (another run may have sent it meanwhile).
@@ -284,7 +290,10 @@ async function retryFailed() {
         AND NOT ${PAYOUT_HELD_SQL} ORDER BY po.created_at LIMIT 20`,
     new Date(Date.now() - 50 * 60_000).toISOString(),
   );
-  for (const f of failed) await send(f.id);
+  for (const f of failed) {
+    if (timeUp()) break;
+    await send(f.id);
+  }
 }
 
 /**
@@ -296,7 +305,7 @@ async function retryFailed() {
  *               undone, its transfer cancelled at Wise, and any other sales in it go out with the next run.
  *   "sent"    – it's left Blurbule's balance, or went to something they owed. Wise can cancel a transfer only before
  *               it's paid for, and ours are paid for as they're made; none can be pulled back from their bank.
- *   "pending" – it's being sent this minute, or Wise couldn't be reached: tried again by the hourly jobs.
+ *   "pending" – it's being sent this minute, or Wise couldn't be reached: tried again by the scheduled jobs.
  */
 export async function stopPayoutFor(paymentId: string): Promise<"unsent" | "stopped" | "sent" | "pending"> {
   const pay = await one<{ transfer_ref: string | null; payout_id: string | null }>("SELECT transfer_ref, payout_id FROM payments WHERE id = ?", paymentId);
@@ -353,6 +362,7 @@ async function followSent() {
   // A bank can send a payout back a few days after Wise has paid it out, so paid ones are followed for a week.
   const week = new Date(Date.now() - 7 * 86_400_000).toISOString();
   for (const p of await all<Payout>("SELECT * FROM payouts WHERE wise_transfer_id IS NOT NULL AND (status = 'sent' OR (status = 'paid' AND settled_at > ?)) ORDER BY created_at LIMIT 50", week)) {
+    if (timeUp()) break;
     let state: string;
     try {
       state = await transferStatus(p.wise_transfer_id!);

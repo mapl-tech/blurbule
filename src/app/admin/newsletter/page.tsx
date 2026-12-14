@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/auth";
 import { all, nowIso, one, parseJson } from "@/lib/db";
 import { emailProvider } from "@/lib/email";
 import { DAILY_LIMIT, type IssueItem, type IssueRow } from "@/lib/newsletter";
+import { timerState } from "@/lib/scheduled";
 import { approveIssue, withdrawIssue } from "@/app/actions/newsletter";
 import { BuildIssueButton, DeleteSubscriber } from "@/components/AdminBlogForms";
 import { PageIntro, Pills, SearchBox, Stats } from "@/components/admin/Dash";
@@ -75,7 +76,7 @@ async function AdminNewsletter({ searchParams }: { searchParams: PageProps<"/adm
     q,
   );
   const mail = emailProvider();
-  const cron = !!process.env.CRON_SECRET;
+  const timer = await timerState();
   const href = (o: { list?: string; q?: string }) => {
     const p = new URLSearchParams();
     const l = o.list ?? list;
@@ -299,9 +300,11 @@ async function AdminNewsletter({ searchParams }: { searchParams: PageProps<"/adm
                 : "No email service yet, so nothing is sent: approved issues wait until one is set up (EMAIL_PROVIDER, its key and EMAIL_FROM)."}
           </li>
           <li>
-            {cron
-              ? "Scheduled jobs are switched on: have your host open /api/cron every hour."
-              : "Scheduled jobs run every few hours while people use the site. For reliable timing, set CRON_SECRET and have your host open /api/cron every hour with that secret."}
+            {timer.running
+              ? `Scheduled jobs are on: Netlify’s timer runs them every 5 minutes. Last run: ${when(timer.seenAt!)}.`
+              : timer.set
+                ? `Netlify’s timer ${timer.seenAt ? `hasn’t run the scheduled jobs since ${when(timer.seenAt)}` : "hasn’t run the scheduled jobs yet"}, so visits to the site run them until it does. Check the scheduled-jobs function in Netlify.`
+                : "Scheduled jobs run while people use the site. For reliable timing, set CRON_SECRET in Netlify: its timer then runs them every 5 minutes."}
           </li>
         </ul>
       </section>

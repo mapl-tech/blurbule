@@ -17,6 +17,7 @@ import { formatUsd } from "./money";
 import { cap } from "./text";
 import { logEvent } from "./events";
 import { claimReminder, forgetUnsent } from "./reminders";
+import { timeUp } from "./job-runs";
 
 // Live session rules (decided by the business):
 // - Each expert offers one session length at one flat price.
@@ -760,11 +761,15 @@ export async function settleBookings() {
 
   // Requests the artist didn't answer in CONFIRM_HOURS: declined for them, the hold let go, the learner asked to choose again.
   const answerBy = new Date(Date.now() - CONFIRM_HOURS * 3_600_000).toISOString();
-  for (const b of await all<Booking>("SELECT * FROM bookings WHERE status='requested' AND requested_at <= ?", answerBy)) await refuseRequest(b);
+  for (const b of await all<Booking>("SELECT * FROM bookings WHERE status='requested' AND requested_at <= ?", answerBy)) {
+    if (timeUp()) break;
+    await refuseRequest(b);
+  }
 
   // Moves under way (the artist can't make it). No free times from the learner in time: the session stays as booked
   // (lapseMove). Times sent, but the artist didn't pick one in time: it counts as the artist cancelling (endMovedSession).
   for (const b of await all<Booking>("SELECT * FROM bookings WHERE status='confirmed' AND move_asked_at IS NOT NULL")) {
+    if (timeUp()) break;
     if (!b.free_times_at && Date.parse(freeTimesDeadline(b)!) <= Date.now()) await lapseMove(b, true);
     else if (b.free_times_at && Date.parse(pickDeadline(b)!) <= Date.now()) await endMovedSession(b);
   }
@@ -775,10 +780,12 @@ export async function settleBookings() {
   // the booked time is off: those wait for the learner instead.
   const graceOver = new Date(Date.now() - JOIN_GRACE_MINUTES * 60_000).toISOString();
   for (const b of await all<Booking>("SELECT * FROM bookings WHERE status='confirmed' AND move_asked_at IS NULL AND starts_at <= ? AND expert_joined_at IS NULL", graceOver)) {
+    if (timeUp()) break;
     await markNoShow(b);
   }
   // Sessions now over: both were there (completed), or the artist recorded it for a learner who wasn't ('no_show_user').
   for (const b of await all<Booking>("SELECT * FROM bookings WHERE status='confirmed' AND move_asked_at IS NULL AND ends_at <= ?", now)) {
+    if (timeUp()) break;
     if (!b.expert_joined_at) {
       await markNoShow(b);
       continue;
@@ -820,6 +827,7 @@ export async function settleBookings() {
       WHERE b.status IN ('completed','no_show_user') AND b.recording_checked_at IS NULL`,
     SESSION_HOLD,
   )) {
+    if (timeUp()) break;
     await startReportWindow(b);
   }
   await sendReminders();
@@ -905,6 +913,7 @@ async function sendReminders() {
     iso(now), iso(now + second * 86_400_000),
   );
   for (const b of due) {
+    if (timeUp()) break;
     const column = b.which === "first" ? "reminded_3d_at" : "reminded_1d_at";
     // Claimed first, so two page loads at once send one reminder.
     if (!Number((await run(`UPDATE bookings SET ${column} = ? WHERE id = ? AND ${column} IS NULL`, nowIso(), b.id)).changes)) continue;
@@ -922,7 +931,7 @@ async function sendReminders() {
 
 /**
  * The next reminder a session will get, by the rules sendReminders follows, for our team's pages: how many days before
- * it is and when it goes (with the jobs, every 10 minutes). None for a session that isn't on (cancelled, not confirmed
+ * it is and when it goes (with the scheduled jobs, every 5 minutes). None for a session that isn't on (cancelled, not confirmed
  * yet, or waiting for a new time) or that has had both.
  */
 export function nextSessionReminder(
