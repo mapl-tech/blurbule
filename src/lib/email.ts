@@ -1,0 +1,220 @@
+import "server-only";
+import { ORDERS_EMAIL } from "./contact";
+import { SITE_URL } from "./site-url";
+import { newId, run } from "./db";
+
+// Email. The service that sends it is chosen in the environment, so it can be decided later:
+//   EMAIL_PROVIDER=resend    with RESEND_API_KEY
+//   EMAIL_PROVIDER=postmark  with POSTMARK_SERVER_TOKEN
+//   EMAIL_PROVIDER=log       writes each message to the server log, links and all, instead of sending it
+// A key on its own is enough: RESEND_API_KEY (or POSTMARK_SERVER_TOKEN) with no EMAIL_PROVIDER uses that service.
+// EMAIL_FROM is the sender, on a domain the service has verified. Until there is one, Resend's own test address sends,
+// which Resend delivers only to the address its account was made with. With no service set, development logs each message,
+// so every flow can be followed while testing, and a live site sends nothing and logs only the subject: a server log
+// must never hold a working password-reset link.
+
+export type Message = {
+  to: string;
+  subject: string;
+  /** Short paragraphs. The plain-text and HTML versions are both made from them. */
+  paragraphs: string[];
+  /** The one thing to do: a button in the HTML version, a line of its own in the plain text. */
+  action?: { label: string; url: string };
+  /** Things to read, after the paragraphs: each a linked title with a line about it (the newsletter's contents). */
+  items?: { title: string; text?: string; url: string }[];
+  /** Small print under the message, such as why it was sent. */
+  footnote?: string;
+  replyTo?: string;
+  /** About an order, a payment, a booking or a refund: sent from ORDERS_EMAIL (see sender). */
+  orders?: boolean;
+  /**
+   * For mail someone signed up to: the page that unsubscribes them, linked under the message, and the address a mail
+   * app's own Unsubscribe button posts to (List-Unsubscribe, one click, RFC 8058).
+   */
+  unsubscribe?: { page: string; oneClick: string };
+  /**
+   * The sale or session it's about (a payment's or a booking's id), so its case file lists it. Without one, it's taken
+   * from the button's link when that opens a session or a payment.
+   */
+  ref?: string;
+  /** The reminder it is (lib/reminders.ts), kept with its copy as evidence. */
+  reminder?: string;
+};
+
+const REF_IN_LINK = /\/(?:sessions|payments|checkout)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+
+export function emailProvider(): "resend" | "postmark" | "log" | null {
+  const p = process.env.EMAIL_PROVIDER?.trim().toLowerCase();
+  if ((p === "resend" || !p) && process.env.RESEND_API_KEY) return "resend";
+  if ((p === "postmark" || !p) && process.env.POSTMARK_SERVER_TOKEN) return "postmark";
+  if (p === "log" || process.env.NODE_ENV !== "production") return "log";
+  return null;
+}
+
+/**
+ * Addresses no email can reach: the sample accounts (@makemeup.test) and the other names kept for examples and tests
+ * (.test, .example, .invalid, .localhost, example.com, .net and .org). Emails to them go to the server log, never to the
+ * email service: it would count each one as a bounce, and too many bounces get a sending account suspended.
+ */
+const NOWHERE = /@(?:[^@\s]+\.)?(?:test|example|invalid|localhost)$|@example\.(?:com|net|org)$/i;
+export const unreachable = (to: string) => NOWHERE.test(to.trim());
+
+/** The service an email to `to` goes through: the server log for an address no email can reach. */
+const providerFor = (to: string) => (unreachable(to) ? "log" : emailProvider());
+
+/**
+ * Who emails come from: EMAIL_FROM, or before a domain is set up, Resend's test sender. Emails about an order, a payment,
+ * a booking or a refund come from ORDERS_EMAIL under the same name, when it's on EMAIL_FROM's domain, so the domain
+ * the email service has verified covers it too.
+ */
+function sender(provider: "resend" | "postmark", orders = false) {
+  const from = process.env.EMAIL_FROM?.trim();
+  const domain = (address: string) => address.match(/@([^>\s]+)/)?.[1]?.toLowerCase();
+  if (orders && from && domain(from) && domain(from) === domain(ORDERS_EMAIL)) {
+    const name = from.includes("<") ? from.slice(0, from.indexOf("<")).trim() : "";
+    return `${name || "Blurbule"} <${ORDERS_EMAIL}>`;
+  }
+  return from || (provider === "resend" ? "Blurbule <onboarding@resend.dev>" : "Blurbule <hello@blurbule.example>");
+}
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+function toText(m: Message) {
+  const parts = [...m.paragraphs];
+  for (const i of m.items ?? []) parts.push([i.title, i.text, i.url].filter(Boolean).join("\n"));
+  if (m.action) parts.push(`${m.action.label}: ${m.action.url}`);
+  if (m.footnote) parts.push(m.footnote);
+  if (m.unsubscribe) parts.push(`Unsubscribe: ${m.unsubscribe.page}`);
+  return `${parts.join("\n\n")}\n\nBlurbule\n`;
+}
+
+/** The mail headers that let a mail app offer its own one-click Unsubscribe. */
+function listHeaders(m: Message): Record<string, string> | undefined {
+  if (!m.unsubscribe) return undefined;
+  return { "List-Unsubscribe": `<${m.unsubscribe.oneClick}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
+}
+
+const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif";
+
+/** A plain, single-column message in the site's colours that reads well in any mail app, with or without images. */
+export function renderEmailHtml(m: Message) {
+  const paragraphs = m.paragraphs
+    .map((t) => `<p style="margin:0 0 16px;font-size:16px;line-height:1.55;color:#3a1d19">${esc(t)}</p>`)
+    .join("");
+  const items = (m.items ?? [])
+    .map(
+      (i) =>
+        `<div style="margin:0 0 20px;padding:0 0 20px;border-bottom:1px solid #fbdccf">` +
+        `<a href="${esc(i.url)}" style="font-size:18px;line-height:1.35;font-weight:700;color:#b4321b;text-decoration:none">${esc(i.title)}</a>` +
+        (i.text ? `<p style="margin:6px 0 0;font-size:15px;line-height:1.55;color:#3a1d19">${esc(i.text)}</p>` : "") +
+        `</div>`,
+    )
+    .join("");
+  const action = m.action
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 24px"><tr><td style="border-radius:999px;background:#b4321b">` +
+      `<a href="${esc(m.action.url)}" style="display:inline-block;padding:14px 24px;font-size:16px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:999px">${esc(m.action.label)}</a>` +
+      `</td></tr></table>` +
+      `<p style="margin:0 0 24px;font-size:13px;line-height:1.5;color:#74514a">If the button doesn’t work, copy this link into your browser:<br>` +
+      `<a href="${esc(m.action.url)}" style="color:#b4321b;word-break:break-all">${esc(m.action.url)}</a></p>`
+    : "";
+  const small = `max-width:560px;margin:16px auto 0;font-family:${FONT};font-size:12px;line-height:1.5;color:#80605a;text-align:left`;
+  const footnote =
+    (m.footnote ? `<p style="${small}">${esc(m.footnote)}</p>` : "") +
+    // Every newsletter ends with an Unsubscribe button (the user, 2026-12-13), besides the mail app's own (listHeaders).
+    (m.unsubscribe
+      ? `<p style="${small};margin-top:12px"><a href="${esc(m.unsubscribe.page)}" style="display:inline-block;padding:8px 18px;border:1px solid #d9b8ae;border-radius:999px;background:#ffffff;font-size:13px;font-weight:600;line-height:1.4;color:#74514a;text-decoration:none">Unsubscribe</a></p>`
+      : "");
+  return (
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(m.subject)}</title></head>` +
+    `<body style="margin:0;padding:0;background:#fff8f1">` +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fff8f1"><tr><td align="center" style="padding:32px 16px">` +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #fbdccf;border-radius:24px">` +
+    `<tr><td style="padding:32px 32px 8px;font-family:${FONT};text-align:left">` +
+    // The logo, the bee over the name, from the site (mail apps don't show SVG). Where a mail app holds images back,
+    // its alt text shows instead, styled as the name.
+    `<img src="${SITE_URL}/icons/email-logo.png" width="94" height="64" alt="Blurbule" style="display:block;border:0;outline:none;margin:0 0 28px;width:94px;height:64px;font-family:${FONT};font-size:24px;font-weight:700;line-height:64px;color:#3a1d19">` +
+    paragraphs +
+    items +
+    action +
+    `</td></tr></table>${footnote}</td></tr></table></body></html>`
+  );
+}
+
+/**
+ * Sends one email, and keeps a copy of what it said (email_log; the user, 2026-12-12: "so everything is captured"), except
+ * the newsletter: with the email service's own id for it, so it can be looked up there too, and the reminder it is, if it
+ * is one. Returns false when the service turned it down; the reason goes to the server log.
+ */
+export async function sendEmail(m: Message): Promise<boolean> {
+  const { ok, id } = await deliver(m);
+  if (!m.unsubscribe) {
+    try {
+      const provider = providerFor(m.to);
+      run(
+        `INSERT INTO email_log (id, to_email, user_id, subject, body, status, provider, ref_id, reminder_id, provider_id)
+         VALUES (?, ?, (SELECT id FROM users WHERE email = ? COLLATE NOCASE), ?, ?, ?, ?, ?, ?, ?)`,
+        newId(), m.to, m.to, m.subject, toText(m).slice(0, 8000), !provider ? "not_sent" : ok ? "sent" : "failed", provider || null,
+        m.ref ?? REF_IN_LINK.exec(m.action?.url ?? "")?.[1] ?? null, m.reminder ?? null, id ?? null,
+      );
+    } catch (err) {
+      console.error("[email] Couldn't keep a copy of the email.", err);
+    }
+  }
+  return ok;
+}
+
+/** The email service's own id for a message it took (Resend's "id", Postmark's "MessageID"), from its answer. */
+async function serviceId(res: Response): Promise<string | undefined> {
+  try {
+    const body = (await res.json()) as { id?: unknown; MessageID?: unknown };
+    const id = body.id ?? body.MessageID;
+    return typeof id === "string" ? id.slice(0, 200) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function deliver(m: Message): Promise<{ ok: boolean; id?: string }> {
+  const text = toText(m);
+  const provider = providerFor(m.to);
+  if (provider === "log") {
+    const why = unreachable(m.to) ? "Not sent: no email can reach this address (a sample account, say)." : "No email service is set up yet (EMAIL_PROVIDER), so this wasn't sent.";
+    console.info(`\n[email] ${why}\nTo: ${m.to}\nSubject: ${m.subject}\n\n${text}`);
+    return { ok: true };
+  }
+  if (!provider) {
+    console.warn(`[email] Not sent, as no email service is set up (EMAIL_PROVIDER): "${m.subject}"`);
+    return { ok: false };
+  }
+  try {
+    const res =
+      provider === "resend"
+        ? await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ from: sender(provider, m.orders), to: [m.to], subject: m.subject, text, html: renderEmailHtml(m), reply_to: m.replyTo, headers: listHeaders(m) }),
+            signal: AbortSignal.timeout(15_000),
+          })
+        : await fetch("https://api.postmarkapp.com/email", {
+            method: "POST",
+            headers: { "X-Postmark-Server-Token": process.env.POSTMARK_SERVER_TOKEN!, Accept: "application/json", "Content-Type": "application/json" },
+            body: JSON.stringify({
+              From: sender(provider, m.orders),
+              To: m.to,
+              Subject: m.subject,
+              TextBody: text,
+              HtmlBody: renderEmailHtml(m),
+              ReplyTo: m.replyTo,
+              Headers: Object.entries(listHeaders(m) ?? {}).map(([Name, Value]) => ({ Name, Value })),
+              // Newsletters go on Postmark's broadcast stream, as its terms require; everything else is transactional.
+              MessageStream: m.unsubscribe ? process.env.POSTMARK_BROADCAST_STREAM || "broadcast" : "outbound",
+            }),
+            signal: AbortSignal.timeout(15_000),
+          });
+    if (res.ok) return { ok: true, id: await serviceId(res) };
+    console.error(`[email] ${provider} didn't send "${m.subject}": ${res.status} ${(await res.text()).slice(0, 300)}`);
+  } catch (err) {
+    console.error(`[email] ${provider} didn't send "${m.subject}":`, err);
+  }
+  return { ok: false };
+}

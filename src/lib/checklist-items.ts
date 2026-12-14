@@ -1,0 +1,91 @@
+// What artists tick off (the user, 2026-12-12: "before & after the video session is done or before & after tutorial is
+// put up, there is a completion checklist to ensure that the artist is aware of all the information that must be
+// included and that after the session is done, all the checklist items were addressed"). Drafted from the terms, for
+// the user to change. No imports, so forms can show them. Changing the wording? Raise CHECKLIST_VERSION: what each
+// artist ticked is kept as it was shown to them.
+
+export const CHECKLIST_VERSION = 1;
+
+export type ChecklistItem = { id: string; text: string };
+
+/** A tutorial's video: ticked to publish the look, and again before each new video of a look on sale. */
+export const TUTORIAL_CHECKLIST: readonly ChecklistItem[] = [
+  { id: "english", text: "It’s spoken in English, and my voice is clear and easy to hear." },
+  { id: "camera", text: "It’s filmed with a good camera, so the picture is sharp and well lit." },
+  { id: "complete", text: "It shows the complete look on my own face, from bare skin to finished." },
+  { id: "products", text: "Every product I use in it is in my product list, with its shade." },
+  { id: "own", text: "I made it, and I have the right to use everything in it, music included." },
+  { id: "elsewhere", text: "Nothing in it sends learners elsewhere: no handles, links, watermarks or contact details." },
+  { id: "brands", text: "If a brand paid me or gave me products, I say so in the video." },
+];
+
+/** Before a live session: the artist reads it and says they're ready, and only then can they join. */
+export const SESSION_BEFORE_CHECKLIST: readonly ChecklistItem[] = [
+  { id: "english", text: "Teach in English, from a quiet spot, so you’re clear and easy to hear." },
+  { id: "camera", text: "Use a good camera, with your face well lit and in focus." },
+  { id: "products", text: "Have every product for the look ready, and name each one, with its shade, as you use it." },
+  { id: "complete", text: "Do the complete look on your own face, start to finish, and answer the learner’s questions as you go." },
+  { id: "time", text: "Stay for the whole session." },
+  { id: "here", text: "Keep it on Blurbule: no contact details, social media or payments outside it." },
+];
+
+/** After a live session: the artist ticks what they did and sends it. Their pay for the session waits for it. */
+export const SESSION_AFTER_CHECKLIST: readonly ChecklistItem[] = [
+  { id: "english", text: "I taught in English, with clear sound and a good camera." },
+  { id: "complete", text: "I did the complete look, start to finish." },
+  { id: "products", text: "I named every product and shade I used." },
+  { id: "questions", text: "I answered the learner’s questions." },
+  { id: "time", text: "I stayed for the whole session." },
+  { id: "here", text: "I kept everything on Blurbule: no contact details or payments outside it." },
+];
+
+/**
+ * What a learner checks after buying a tutorial (the user, 2026-12-12: "a checklist should also be sent to the learner
+ * after they purchase and they have 72h to complete and let us know if something is missing"): the artist's own items,
+ * as the learner sees them. Anything not ticked goes to our team as a problem (lib/learner-checks.ts).
+ */
+export const LEARNER_TUTORIAL_CHECKLIST: readonly ChecklistItem[] = [
+  { id: "plays", text: "The video plays all the way through." },
+  { id: "english", text: "It’s in English, and the artist is clear and easy to hear." },
+  { id: "camera", text: "The picture is sharp and well lit." },
+  { id: "complete", text: "It shows the complete look on the artist’s own face, from bare skin to finished." },
+  { id: "matches", text: "It’s the look its page showed." },
+  { id: "products", text: "Every product used is in its shopping list, with its shade." },
+  { id: "elsewhere", text: "Nothing in it sends me elsewhere: no handles, links, watermarks or contact details." },
+  { id: "else", text: "Nothing else was wrong." },
+];
+
+/**
+ * What a learner checks after a live session (the user, 2026-12-12: "the learner should also receive a checklist that
+ * they complete after the session is done and they have 72h to report if something was missing or checklist items not
+ * complete"): what the artist ticks after it, as the learner saw it.
+ */
+export const LEARNER_SESSION_CHECKLIST: readonly ChecklistItem[] = [
+  { id: "time", text: "The artist was on time, and stayed for the whole session." },
+  { id: "english", text: "They taught in English, and I could see and hear them clearly." },
+  { id: "complete", text: "They did the complete look on their own face, start to finish." },
+  { id: "products", text: "They named every product and shade they used." },
+  { id: "questions", text: "They answered my questions." },
+  { id: "here", text: "They kept everything on Blurbule: they didn’t ask for my contact details, or for payment outside it." },
+  { id: "else", text: "Nothing else was wrong." },
+];
+
+/**
+ * A session the learner wasn't at, so the artist recorded it for them (the user, 2026-12-13): the learner checks the
+ * recording, and nobody is asked about the learner's questions.
+ */
+export const LEARNER_RECORDING_CHECKLIST: readonly ChecklistItem[] = [
+  { id: "time", text: "The recording runs to the end of the session." },
+  { id: "english", text: "It’s in English, and I can see and hear the artist clearly." },
+  { id: "complete", text: "They did the complete look on their own face, start to finish." },
+  { id: "products", text: "They named every product and shade they used." },
+  { id: "here", text: "They kept everything on Blurbule: no contact details, and no asking for payment outside it." },
+  { id: "else", text: "Nothing else was wrong." },
+];
+export const SESSION_AFTER_RECORDED_CHECKLIST: readonly ChecklistItem[] = SESSION_AFTER_CHECKLIST.filter((i) => i.id !== "questions");
+
+/** What the publish card says while a look's video isn't ticked off: the studio page links it to the checklist. */
+export const CHECKLIST_PROBLEM = "Tick the checklist for your video.";
+
+/** The longest note an artist can add to their after-session checklist. */
+export const CHECKLIST_NOTE_MAX = 600;

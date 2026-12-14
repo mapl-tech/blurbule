@@ -1,0 +1,401 @@
+import "server-only";
+import { cookies } from "next/headers";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { one, run, tx, nowIso } from "./db";
+import { NO_PASSWORD, currentSessionKey, getCurrentUser, homeFor, startSession, type Role } from "./auth";
+import { clearAttempts, noteAttempt, recentAttempts } from "./limits";
+import { isSampleEmail, sampleAccountsLocked } from "./site-url";
+import { NAME_MAX } from "./names";
+import { sitePathOrNull } from "./paths";
+
+// Signing in with Google (the user, 2026-12-11: Google beside email and password). The person goes to Google and comes
+// back to /api/auth/google/callback with a one-time code, which the server swaps for Google's answer about who they are.
+// That answer comes straight from Google over HTTPS, so checking what it says is enough (OpenID Connect Core 3.1.3.7).
+// Three things can happen with it: signing in (or signing up), connecting Google to the account someone is logged in to,
+// and confirming it's them before a change that would otherwise ask for a password.
+//
+// Setting up: a Google Cloud OAuth client of type "Web application", with SITE_URL + /api/auth/google/callback as an
+// authorised redirect URI, then GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in the environment. Without both, the Google
+// button doesn't show.
+
+export const googleConfigured = () => !!(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
+
+/** The cookie holding a trip's random state while they're at Google, sent back only to /api/auth/google/... */
+export const GOOGLE_STATE_COOKIE = "mmu_google";
+export const GOOGLE_STATE_PATH = "/api/auth/google";
+/** The cookie holding someone new's place while they finish signing up on /signup/google. */
+export const GOOGLE_SIGNUP_COOKIE = "mmu_google_signup";
+const STATE_MINUTES = 10;
+const SIGNUP_MINUTES = 30;
+/** How long a check with Google counts for, before changing the email address or deleting an account without a password. */
+export const CONFIRM_MINUTES = 10;
+
+const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN_URL = "https://oauth2.googleapis.com/token";
+const ISSUERS = ["https://accounts.google.com", "accounts.google.com"];
+
+export type Intent = "signin" | "link" | "confirm";
+export type FromPage = "login" | "signup" | "account";
+export type GoogleProblem =
+  | "cancelled" // they turned back at Google
+  | "expired" // the trip took too long, or started in another tab or browser
+  | "failed" // Google's answer didn't arrive or didn't check out
+  | "unverified" // Google hasn't confirmed the Google account's email address
+  | "off" // Google sign-in isn't set up on this site
+  | "sample" // a sample account on the live site
+  | "taken" // that Google account is connected to another Blurbule account
+  | "other-email" // connecting: the Google account's address isn't the account's
+  | "other-google" // the account is already connected to a different Google account
+  | "wrong-account" // confirming: not the Google account connected to this one
+  | "log-in-first"; // an account already has that address, and Google doesn't run it, so it's connected after logging in
+
+/**
+ * `authoritative`: Google runs the address, so it knows who owns it today: Gmail, and Google Workspace (the hd claim).
+ * Any other address was checked when the Google account was made and may have changed hands since, so Google's advice is
+ * not to let it into an existing account on its own word.
+ */
+export type GoogleProfile = { sub: string; email: string; firstName: string; lastName: string; authoritative: boolean };
+
+type Trip = {
+  intent: Intent;
+  user_id: string | null;
+  code_verifier: string;
+  nonce: string;
+  redirect_uri: string;
+  from_page: FromPage;
+  next: string | null;
+  sides: string | null;
+  shades: string | null;
+};
+
+const token = (bytes = 32) => randomBytes(bytes).toString("base64url");
+const sha256Hex = (value: string) => createHash("sha256").update(value).digest("hex");
+const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+const secure = () => process.env.NODE_ENV === "production";
+
+/** A path on this site, or null (lib/paths.ts). */
+export { sitePathOrNull };
+
+/** The address of the button that starts a trip to Google, carrying where to go after and what they're signing up for. */
+export function googleStartHref(o: {
+  intent?: "link" | "confirm";
+  from?: "login" | "signup";
+  next?: string | null;
+  side?: "learner" | "artist" | null;
+  shades?: number[] | null;
+  section?: "email" | "delete";
+}) {
+  const q = new URLSearchParams();
+  if (o.intent) q.set("intent", o.intent);
+  if (o.from) q.set("from", o.from);
+  const next = sitePathOrNull(o.next);
+  if (next) q.set("next", next);
+  if (o.side) q.set("side", o.side);
+  if (o.section) q.set("section", o.section);
+  for (const d of o.shades ?? []) q.append("depth", String(d));
+  const query = q.toString();
+  return `${GOOGLE_STATE_PATH}${query ? `?${query}` : ""}`;
+}
+
+/**
+ * Starts a trip: remembers it (state, PKCE verifier, nonce and what it's for), sets the cookie that ties it to this
+ * browser, and returns Google's sign-in address to send them to.
+ */
+export async function beginGoogleTrip(t: Omit<Trip, "code_verifier" | "nonce"> & { loginHint?: string }) {
+  const state = token();
+  const verifier = token();
+  const nonce = token(16);
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  // Trips nobody came back from, and sign-ups nobody finished, go as new ones start.
+  run("DELETE FROM oauth_states WHERE expires_at < ?", nowIso());
+  run("DELETE FROM oauth_signups WHERE expires_at < ?", nowIso());
+  run(
+    `INSERT INTO oauth_states (state_hash, provider, intent, user_id, code_verifier, nonce, redirect_uri, from_page, next, sides, shades, expires_at)
+     VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    sha256Hex(state), t.intent, t.user_id, verifier, nonce, t.redirect_uri, t.from_page, t.next, t.sides, t.shades, inMinutes(STATE_MINUTES),
+  );
+  (await cookies()).set(GOOGLE_STATE_COOKIE, state, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: secure(),
+    path: GOOGLE_STATE_PATH,
+    maxAge: STATE_MINUTES * 60,
+  });
+  const q = new URLSearchParams({
+    client_id: process.env.GOOGLE_CLIENT_ID!.trim(),
+    redirect_uri: t.redirect_uri,
+    response_type: "code",
+    scope: "openid email profile",
+    state,
+    nonce,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    prompt: "select_account",
+  });
+  if (t.loginHint) q.set("login_hint", t.loginHint);
+  return `${AUTH_URL}?${q}`;
+}
+
+/**
+ * The trip this answer belongs to, used up: the state Google sent back has to be the one in this browser's cookie, and
+ * a trip still on record. Null if it isn't, or it's over 10 minutes old.
+ */
+export async function takeGoogleTrip(stateParam: string | null): Promise<Trip | null> {
+  const jar = await cookies();
+  const cookieState = jar.get(GOOGLE_STATE_COOKIE)?.value ?? "";
+  jar.set(GOOGLE_STATE_COOKIE, "", { httpOnly: true, sameSite: "lax", secure: secure(), path: GOOGLE_STATE_PATH, maxAge: 0 });
+  const state = stateParam ?? "";
+  if (!state || !cookieState || state.length > 200) return null;
+  const a = Buffer.from(state);
+  const b = Buffer.from(cookieState);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  const hash = sha256Hex(state);
+  return tx(() => {
+    const row = one<Trip & { expires_at: string }>("SELECT * FROM oauth_states WHERE state_hash = ?", hash);
+    if (!row) return null;
+    run("DELETE FROM oauth_states WHERE state_hash = ?", hash);
+    return row.expires_at > nowIso() ? row : null;
+  });
+}
+
+/** What's in an ID token (its middle part), or null when it isn't one. */
+export function decodeIdToken(idToken: unknown): Record<string, unknown> | null {
+  if (typeof idToken !== "string") return null;
+  const parts = idToken.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const claims: unknown = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    return claims && typeof claims === "object" && !Array.isArray(claims) ? (claims as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const cleanName = (v: unknown) => (typeof v === "string" ? v.trim().replace(/\s+/g, " ").slice(0, NAME_MAX) : "");
+
+/**
+ * Checks Google's answer: from Google, for this site, still current, for this trip (the nonce), and about someone whose
+ * email address Google has confirmed. Pure, so it can be tested.
+ */
+export function checkGoogleClaims(
+  c: Record<string, unknown> | null,
+  expect: { clientId: string; nonce: string; now?: number },
+): { ok: true; profile: GoogleProfile } | { ok: false; reason: GoogleProblem } {
+  const now = (expect.now ?? Date.now()) / 1000;
+  const fail = { ok: false as const, reason: "failed" as const };
+  if (!c) return fail;
+  if (typeof c.iss !== "string" || !ISSUERS.includes(c.iss)) return fail;
+  if (c.aud !== expect.clientId) return fail;
+  if (typeof c.exp !== "number" || c.exp + 60 < now) return fail;
+  if (typeof c.iat === "number" && c.iat > now + 300) return fail;
+  if (typeof c.nonce !== "string" || c.nonce !== expect.nonce) return fail;
+  if (typeof c.sub !== "string" || !c.sub || c.sub.length > 255) return fail;
+  if (typeof c.email !== "string" || c.email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(c.email)) return fail;
+  if (c.email_verified !== true && c.email_verified !== "true") return { ok: false, reason: "unverified" };
+  const email = c.email.trim().toLowerCase();
+  const authoritative = /@(gmail|googlemail)\.com$/.test(email) || (typeof c.hd === "string" && c.hd.trim() !== "");
+  return { ok: true, profile: { sub: c.sub, email, firstName: cleanName(c.given_name), lastName: cleanName(c.family_name), authoritative } };
+}
+
+/** Swaps the one-time code for Google's answer, then checks it. */
+export async function googleProfile(code: string, trip: Trip): Promise<{ ok: true; profile: GoogleProfile } | { ok: false; reason: GoogleProblem }> {
+  const clientId = process.env.GOOGLE_CLIENT_ID?.trim() ?? "";
+  let body: { id_token?: unknown } | null = null;
+  try {
+    const res = await fetch(TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: clientId,
+        client_secret: process.env.GOOGLE_CLIENT_SECRET?.trim() ?? "",
+        redirect_uri: trip.redirect_uri,
+        grant_type: "authorization_code",
+        code_verifier: trip.code_verifier,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.ok) body = (await res.json()) as { id_token?: unknown };
+  } catch {
+    body = null;
+  }
+  if (!body) return { ok: false, reason: "failed" };
+  return checkGoogleClaims(decodeIdToken(body.id_token), { clientId, nonce: trip.nonce });
+}
+
+/** The account a Google account is connected to. */
+export const googleUserOf = (sub: string) =>
+  one<{ user_id: string }>("SELECT user_id FROM sign_in_links WHERE provider = 'google' AND subject = ?", sub)?.user_id ?? null;
+
+/** The Google account connected to an account, if there is one. */
+export const googleLinkOf = (userId: string) =>
+  one<{ email: string; subject: string }>("SELECT email, subject FROM sign_in_links WHERE provider = 'google' AND user_id = ?", userId);
+
+export const unlinkGoogle = (userId: string) => run("DELETE FROM sign_in_links WHERE provider = 'google' AND user_id = ?", userId);
+
+/** Where a problem is shown: back on the page the trip started from, with a short message (googleProblemText). */
+export function problemPath(trip: Pick<Trip, "from_page" | "next">, reason: GoogleProblem) {
+  if (trip.from_page === "account") return `/account?google=${reason}#sign-in`;
+  const next = sitePathOrNull(trip.next);
+  return `/${trip.from_page === "signup" ? "signup" : "login"}?google=${reason}${next ? `&next=${encodeURIComponent(next)}` : ""}`;
+}
+
+/** What each problem says, in the site's voice. `email`: the account's address, `google`: the connected Google account's. */
+export function googleProblemText(reason: string | undefined | null, ctx: { email?: string; google?: string } = {}): string | null {
+  switch (reason) {
+    case "cancelled":
+      return "Signing in with Google was cancelled. Try again, or use your email address and password.";
+    case "expired":
+      return "That took too long, or started in another tab. Try again.";
+    case "failed":
+      return "Google didn’t answer just now. Try again in a minute.";
+    case "unverified":
+      return "Google hasn’t confirmed that Google account’s email address yet, so we can’t use it. Confirm it with Google first, or use your email address and password.";
+    case "off":
+      return "Signing in with Google isn’t available right now. Use your email address and password.";
+    case "sample":
+      return "Sample accounts can’t log in on the live site.";
+    case "taken":
+      return "That Google account is already connected to another Blurbule account.";
+    case "other-email":
+      return `That Google account uses a different email address. Choose the one that uses ${ctx.email ?? "the same address as your Blurbule account"}.`;
+    case "other-google":
+      return ctx.google
+        ? "Your account is already connected to a Google account. Disconnect it first to connect another."
+        : "Your Blurbule account is connected to a different Google account. Log in with that one, or with your email address and password.";
+    case "wrong-account":
+      return `That isn’t the Google account connected to Blurbule. Choose ${ctx.google ?? "the one you connected"}.`;
+    case "log-in-first":
+      return "There’s already a Blurbule account with that email address. Log in with your password, then connect Google on your Account page.";
+    default:
+      return null;
+  }
+}
+
+/** Notes that someone just confirmed it's them with Google, on this device only, for CONFIRM_MINUTES. */
+async function noteConfirmed(userId: string) {
+  const key = await currentSessionKey();
+  if (key) noteAttempt(`google-confirmed:${userId}:${key}`);
+}
+
+/** Whether someone confirmed it's them with Google on this device in the last CONFIRM_MINUTES. */
+export async function confirmedWithGoogle(userId: string) {
+  const key = await currentSessionKey();
+  return !!key && recentAttempts(`google-confirmed:${userId}:${key}`, CONFIRM_MINUTES) > 0;
+}
+
+/** Uses up a check with Google, once the change it was for is made. */
+export async function spendConfirmation(userId: string) {
+  const key = await currentSessionKey();
+  if (key) clearAttempts(`google-confirmed:${userId}:${key}`);
+}
+
+/** Someone new: keeps who Google says they are while they finish signing up on /signup/google. */
+async function startSignup(trip: Trip, profile: GoogleProfile) {
+  const signup = token();
+  run(
+    `INSERT INTO oauth_signups (token_hash, provider, subject, email, first_name, last_name, next, sides, shades, expires_at)
+     VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, ?)`,
+    sha256Hex(signup), profile.sub, profile.email, profile.firstName, profile.lastName, trip.next, trip.sides, trip.shades, inMinutes(SIGNUP_MINUTES),
+  );
+  (await cookies()).set(GOOGLE_SIGNUP_COOKIE, signup, { httpOnly: true, sameSite: "lax", secure: secure(), path: "/", maxAge: SIGNUP_MINUTES * 60 });
+  return "/signup/google";
+}
+
+export type PendingSignup = { token_hash: string; subject: string; email: string; first_name: string; last_name: string; next: string | null; sides: string | null; shades: string | null };
+
+/** The sign-up this browser is finishing, while it's current. */
+export async function pendingSignup(): Promise<PendingSignup | undefined> {
+  const value = (await cookies()).get(GOOGLE_SIGNUP_COOKIE)?.value;
+  if (!value || value.length > 100) return undefined;
+  return one<PendingSignup>(
+    "SELECT token_hash, subject, email, first_name, last_name, next, sides, shades FROM oauth_signups WHERE token_hash = ? AND provider = 'google' AND expires_at > ?",
+    sha256Hex(value), nowIso(),
+  );
+}
+
+/** Ends a finished (or abandoned) sign-up. */
+export async function dropPendingSignup(tokenHash: string) {
+  run("DELETE FROM oauth_signups WHERE token_hash = ?", tokenHash);
+  (await cookies()).delete(GOOGLE_SIGNUP_COOKIE);
+}
+
+type Person = { id: string; email: string; role: Role; learns: number; teaches: number; email_verified_at: string | null };
+const person = (id: string) =>
+  one<Person>(
+    "SELECT id, email, role, learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches, email_verified_at FROM users WHERE id = ?",
+    id,
+  );
+
+/** Signs in with Google: the connected account, or the account with that email address, or else a new sign-up. */
+async function signIn(trip: Trip, profile: GoogleProfile): Promise<string> {
+  let userId = googleUserOf(profile.sub);
+  if (!userId) {
+    const existing = one<{ id: string; email_verified_at: string | null }>(
+      "SELECT id, email_verified_at FROM users WHERE email = ? AND password_hash != 'deleted'",
+      profile.email,
+    );
+    if (!existing) return startSignup(trip, profile);
+    if (googleLinkOf(existing.id)) return problemPath(trip, "other-google");
+    // An address Google doesn't run may have changed hands since that Google account was made: its owner logs in first,
+    // with their password, and connects Google on the Account page (link, below).
+    if (!profile.authoritative) return problemPath({ ...trip, from_page: "login" }, "log-in-first");
+    tx(() => {
+      if (!existing.email_verified_at) {
+        // Nobody had proved this address was theirs, so the account could have been made by someone else, waiting for
+        // its owner. Google has now proved it, so whatever password it had stops working, every device is logged out,
+        // and email links not yet used stop working.
+        run("UPDATE users SET password_hash = ? WHERE id = ?", NO_PASSWORD, existing.id);
+        run("DELETE FROM sessions WHERE user_id = ?", existing.id);
+        run("DELETE FROM email_tokens WHERE user_id = ? AND used_at IS NULL", existing.id);
+      }
+      run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", nowIso(), existing.id);
+      run("INSERT INTO sign_in_links (provider, subject, user_id, email) VALUES ('google', ?, ?, ?)", profile.sub, existing.id, profile.email);
+    });
+    userId = existing.id;
+  }
+  const user = person(userId);
+  if (!user) return problemPath(trip, "failed");
+  // The sample accounts' password is public, so on a live site they stay out, however someone tries (lib/site-url.ts).
+  if (isSampleEmail(user.email) && sampleAccountsLocked()) return problemPath(trip, "sample");
+  run("UPDATE sign_in_links SET email = ?, last_used_at = ? WHERE provider = 'google' AND subject = ?", profile.email, nowIso(), profile.sub);
+  // Google has confirmed this address: when it's the account's own, it's confirmed here too.
+  if (!user.email_verified_at && user.email.toLowerCase() === profile.email) {
+    run("UPDATE users SET email_verified_at = ? WHERE id = ?", nowIso(), user.id);
+  }
+  clearAttempts(`login:${user.email.toLowerCase()}`);
+  await startSession(user.id);
+  return sitePathOrNull(trip.next) ?? (await homeFor({ role: user.role, learns: !!user.learns, teaches: !!user.teaches }));
+}
+
+/** Connects Google to the account someone is logged in to: only a Google account with the same email address. */
+async function link(trip: Trip, profile: GoogleProfile): Promise<string> {
+  const current = await getCurrentUser();
+  if (!current || current.id !== trip.user_id) return `/login?next=${encodeURIComponent("/account")}`;
+  const linked = googleUserOf(profile.sub);
+  if (linked && linked !== current.id) return problemPath(trip, "taken");
+  if (linked === current.id) return "/account?google=linked#sign-in";
+  if (profile.email !== current.email.toLowerCase()) return problemPath(trip, "other-email");
+  if (googleLinkOf(current.id)) return problemPath(trip, "other-google");
+  tx(() => {
+    run("INSERT INTO sign_in_links (provider, subject, user_id, email, last_used_at) VALUES ('google', ?, ?, ?, ?)", profile.sub, current.id, profile.email, nowIso());
+    // Google has confirmed the address, and it's the account's own.
+    run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", nowIso(), current.id);
+  });
+  return "/account?google=linked#sign-in";
+}
+
+/** Confirms it's them, with the Google account connected to the one they're logged in to. */
+async function confirm(trip: Trip, profile: GoogleProfile): Promise<string> {
+  const current = await getCurrentUser();
+  if (!current || current.id !== trip.user_id) return `/login?next=${encodeURIComponent("/account")}`;
+  if (googleUserOf(profile.sub) !== current.id) return problemPath(trip, "wrong-account");
+  await noteConfirmed(current.id);
+  run("UPDATE sign_in_links SET email = ?, last_used_at = ? WHERE provider = 'google' AND subject = ?", profile.email, nowIso(), profile.sub);
+  return sitePathOrNull(trip.next) ?? "/account?google=confirmed";
+}
+
+/** What happens once Google's answer has checked out: where to send them next. */
+export function finishGoogleTrip(trip: Trip, profile: GoogleProfile): Promise<string> {
+  return trip.intent === "link" ? link(trip, profile) : trip.intent === "confirm" ? confirm(trip, profile) : signIn(trip, profile);
+}

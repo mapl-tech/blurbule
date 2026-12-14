@@ -1,0 +1,379 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { useActionForm } from "./useActionForm";
+import { Field, NameFields, NewPasswordField } from "./AuthForms";
+import { GoogleButton } from "./GoogleButton";
+import { formatUsd } from "@/lib/money";
+import {
+  changeEmail,
+  changePassword,
+  deleteAccount,
+  disconnectGoogle,
+  requestPasswordReset,
+  resendVerification,
+  resetPassword,
+  saveNames,
+  sendPasswordSetupLink,
+  type AccountState,
+  type ResetRequestState,
+  type ResetState,
+} from "@/app/actions/account";
+
+/** A form's answer: what went wrong, or what happened. */
+function Outcome({ state }: { state: { error?: string; ok?: string } | undefined }) {
+  if (state?.error)
+    return (
+      <p className="notice notice-error" role="alert">
+        {state.error}
+      </p>
+    );
+  if (state?.ok)
+    return (
+      <p className="notice notice-success" role="status">
+        {state.ok}
+      </p>
+    );
+  return null;
+}
+
+/** Sends the email confirmation link again. */
+export function ResendLinkForm({ label = "Send the link again" }: { label?: string }) {
+  const [state, action, pending] = useActionForm<AccountState, FormData>(resendVerification, undefined);
+  return (
+    <form onSubmit={action} className="flex flex-col items-start gap-3">
+      <button className="btn btn-secondary btn-sm" disabled={pending}>
+        {pending ? "Sending…" : label}
+      </button>
+      {state?.ok && (
+        <p className="text-small font-medium text-sage" role="status">
+          {state.ok}
+        </p>
+      )}
+      {state?.error && (
+        <p className="text-small font-medium text-danger" role="alert">
+          {state.error}
+        </p>
+      )}
+    </form>
+  );
+}
+
+export function ForgotPasswordForm() {
+  const [state, action, pending] = useActionForm<ResetRequestState, FormData>(requestPasswordReset, undefined);
+  if (state?.sent) {
+    return (
+      <div className="flex flex-col gap-5">
+        <p className="notice notice-success" role="status">
+          Check your inbox. If there&apos;s a Blurbule account for {state.sent}, a link to choose a new password is on its way. It works
+          for 1 hour.
+        </p>
+        <p className="text-small text-ink-2">Nothing after a few minutes? Check your spam folder, and that you used the email you signed up with.</p>
+      </div>
+    );
+  }
+  return (
+    <form onSubmit={action} className="flex flex-col gap-5" noValidate>
+      {state?.error && (
+        <p className="notice notice-error" role="alert">
+          {state.error}
+        </p>
+      )}
+      <Field label="Email" name="email" type="email" autoComplete="email" inputMode="email" error={state?.fieldErrors?.email} />
+      <button className="btn btn-primary w-full" disabled={pending}>
+        {pending ? "Sending…" : "Email me a reset link"}
+      </button>
+      <p className="text-center text-small text-ink-2">
+        Remembered it?{" "}
+        <Link href="/login" className="font-semibold text-berry underline underline-offset-4">
+          Log in
+        </Link>
+      </p>
+    </form>
+  );
+}
+
+export function ResetPasswordForm({ token, email }: { token: string; email: string }) {
+  const [state, action, pending] = useActionForm<ResetState, FormData>(resetPassword.bind(null, token), undefined);
+  if (state?.expired) {
+    return (
+      <div className="flex flex-col items-start gap-5">
+        <p className="notice notice-error w-full" role="alert">
+          This link has expired or was already used. Reset links work once, for 1 hour.
+        </p>
+        <Link href="/forgot-password" className="btn btn-primary">
+          Email me a new link
+        </Link>
+      </div>
+    );
+  }
+  return (
+    <form onSubmit={action} className="flex flex-col gap-5" noValidate>
+      {/* For password managers: which account the new password belongs to. */}
+      <input type="email" name="username" autoComplete="username" value={email} readOnly hidden />
+      <NewPasswordField label="New password" error={state?.fieldErrors?.password} />
+      <button className="btn btn-primary w-full" disabled={pending}>
+        {pending ? "Saving…" : "Save my new password"}
+      </button>
+    </form>
+  );
+}
+
+export function NamesForm({ first, last, role }: { first: string; last: string; role: string }) {
+  const [state, action, pending] = useActionForm<AccountState, FormData>(saveNames, undefined);
+  const fe = state?.fieldErrors ?? {};
+  return (
+    <form onSubmit={action} className="flex flex-col items-start gap-5" noValidate>
+      <div className="w-full">
+        <NameFields role={role} errors={fe} first={first} last={last} />
+      </div>
+      <Outcome state={state} />
+      <button className="btn btn-secondary" disabled={pending}>
+        {pending ? "Saving…" : "Save name"}
+      </button>
+    </form>
+  );
+}
+
+/**
+ * How someone proves it's them before a change: their password, or with no password (they signed up with Google), a
+ * check with Google first ("google"), which then counts for a few minutes ("confirmed").
+ */
+export type Identity = "password" | "google" | "confirmed";
+
+/** Before a change, for someone who logs in with Google only: the way to confirm it's them. */
+function ConfirmWithGoogle({ href, what }: { href: string; what: string }) {
+  return (
+    <div className="flex w-full flex-col items-start gap-4">
+      <p className="text-small text-ink-2">You log in with Google, so to {what}, confirm it’s you with Google first.</p>
+      <GoogleButton href={href} className="sm:w-auto" />
+    </div>
+  );
+}
+
+/** After the check with Google: how long it counts for. */
+function Confirmed({ minutes }: { minutes: number }) {
+  return (
+    <p className="notice notice-success w-full" role="status">
+      Thanks, that’s you. You have {minutes} minutes to make your change.
+    </p>
+  );
+}
+
+export function EmailForm({ identity = "password", confirmHref = "", minutes = 10 }: { identity?: Identity; confirmHref?: string; minutes?: number }) {
+  const [state, action, pending] = useActionForm<AccountState, FormData>(changeEmail, undefined);
+  const fe = state?.fieldErrors ?? {};
+  if (identity === "google") return <ConfirmWithGoogle href={confirmHref} what="change your email address" />;
+  return (
+    <form onSubmit={action} className="flex flex-col items-start gap-5" noValidate>
+      {identity === "confirmed" && !state?.ok && <Confirmed minutes={minutes} />}
+      <div className={`grid w-full gap-5 ${identity === "password" ? "sm:grid-cols-2" : "max-w-[420px]"}`}>
+        <Field label="New email address" name="email" type="email" autoComplete="email" inputMode="email" error={fe.email} />
+        {identity === "password" && <Field label="Your password" name="password" type="password" autoComplete="current-password" error={fe.password} />}
+      </div>
+      <Outcome state={state} />
+      <button className="btn btn-secondary" disabled={pending}>
+        {pending ? "Sending a link…" : "Change email"}
+      </button>
+    </form>
+  );
+}
+
+export function PasswordForm({ email }: { email: string }) {
+  const [state, action, pending] = useActionForm<AccountState, FormData>(changePassword, undefined);
+  const fe = state?.fieldErrors ?? {};
+  const form = useRef<HTMLFormElement>(null);
+  // The fields empty once the new password is saved; they stay filled while there's something to correct.
+  useEffect(() => {
+    if (state?.ok) form.current?.reset();
+  }, [state]);
+  return (
+    <form ref={form} onSubmit={action} className="flex flex-col items-start gap-5" noValidate>
+      <input type="email" name="username" autoComplete="username" value={email} readOnly hidden />
+      <div className="grid w-full gap-5 sm:grid-cols-2">
+        <Field label="Current password" name="current" type="password" autoComplete="current-password" error={fe.current} />
+        <NewPasswordField label="New password" error={fe.password} />
+      </div>
+      <Outcome state={state} />
+      <button className="btn btn-secondary" disabled={pending}>
+        {pending ? "Saving…" : "Change password"}
+      </button>
+    </form>
+  );
+}
+
+/** What each choice deletes, in the words the Account page shows (lib/profile-delete.ts does the deleting). */
+export type DeleteOption = { choice: "learner" | "artist" | "account"; title: string; detail: string };
+/** Something to sort out first (lib/profile-delete.ts Blocker): where, or the amount they can pay now. */
+export type DeleteBlocker = { text: string; href?: string; linkText?: string; settle?: { owed: number; total: number } };
+
+const DELETE_WORDS = {
+  learner: { tick: "I understand my learner profile and everything in it will be deleted, and this can’t be undone.", button: "Delete my learner profile", google: "delete your learner profile" },
+  artist: { tick: "I understand my artist profile will be deleted, and this can’t be undone.", button: "Delete my artist profile", google: "delete your artist profile" },
+  account: { tick: "I understand my account and everything in it will be deleted, and this can’t be undone.", button: "Delete my account", google: "delete your account" },
+} as const;
+
+/**
+ * Deleting a profile or the account. With both profiles, a choice of three; with one, the account. What has to be sorted
+ * out first is listed for the choice, with the way to sort it, and the form only shows once nothing is left.
+ */
+export function DeleteAccountForm({
+  options,
+  blockers,
+  identity = "password",
+  confirmHref = "",
+  minutes = 10,
+  settleAction,
+}: {
+  options: DeleteOption[];
+  blockers: Record<string, DeleteBlocker[]>;
+  identity?: Identity;
+  confirmHref?: string;
+  minutes?: number;
+  settleAction: () => Promise<void>;
+}) {
+  const [state, action, pending] = useActionForm<AccountState, FormData>(deleteAccount, undefined);
+  const [choice, setChoice] = useState(options[0].choice);
+  const [sure, setSure] = useState(false);
+  const fe = state?.fieldErrors ?? {};
+  const words = DELETE_WORDS[choice];
+  const todo = blockers[choice] ?? [];
+  return (
+    <div className="flex flex-col items-start gap-6">
+      {options.length > 1 ? (
+        <fieldset className="w-full">
+          <legend className="mb-3 text-small font-semibold text-ink">What would you like to delete?</legend>
+          <div className="grid gap-3">
+            {options.map((o) => (
+              <label
+                key={o.choice}
+                className={`flex cursor-pointer gap-3 rounded-2xl border p-4 transition-colors ${choice === o.choice ? "border-danger bg-danger-soft" : "border-line hover:border-ink-3"}`}
+              >
+                <input
+                  type="radio"
+                  name="what-choice"
+                  value={o.choice}
+                  checked={choice === o.choice}
+                  onChange={() => {
+                    setChoice(o.choice);
+                    setSure(false);
+                  }}
+                  className="mt-1 size-5 shrink-0 accent-[var(--danger)]"
+                />
+                <span>
+                  <span className="block font-semibold text-ink">{o.title}</span>
+                  <span className="mt-1 block text-small text-ink-2">{o.detail}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          {fe.what && (
+            <p className="mt-1.5 text-label text-danger" role="alert">
+              {fe.what}
+            </p>
+          )}
+        </fieldset>
+      ) : (
+        <p className="max-w-[40rem] text-small text-ink-2">{options[0].detail}</p>
+      )}
+
+      {todo.length > 0 ? (
+        <div className="notice notice-warn w-full" role="note" aria-live="polite">
+          <p className="font-semibold text-ink">Before you can {words.google}:</p>
+          <ul className="mt-3 flex list-disc flex-col gap-3 pl-5">
+            {todo.map((b) => (
+              <li key={b.text}>
+                {b.text}
+                {b.href && (
+                  <>
+                    {" "}
+                    <Link href={b.href} className="font-semibold text-berry underline underline-offset-4">
+                      {b.linkText ?? "Open"}
+                    </Link>
+                  </>
+                )}
+                {b.settle && (
+                  <form action={settleAction} className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <button className="btn btn-primary btn-sm">Pay {formatUsd(b.settle.total)} by card</button>
+                    <span className="text-label text-ink-2">Includes Stripe’s card fee of {formatUsd(b.settle.total - b.settle.owed)}.</span>
+                  </form>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : identity === "google" ? (
+        <ConfirmWithGoogle href={confirmHref} what={words.google} />
+      ) : (
+        <form onSubmit={action} className="flex w-full flex-col items-start gap-5" noValidate>
+          <input type="hidden" name="what" value={choice} />
+          {identity === "confirmed" && <Confirmed minutes={minutes} />}
+          {identity === "password" && (
+            <div className="w-full max-w-[360px]">
+              <Field label="Your password" name="password" type="password" autoComplete="current-password" error={fe.password} />
+            </div>
+          )}
+          <div>
+            <label className="flex cursor-pointer gap-3 text-small text-ink">
+              <input
+                type="checkbox"
+                name="confirm"
+                value="yes"
+                checked={sure}
+                onChange={(e) => setSure(e.target.checked)}
+                aria-invalid={!!fe.confirm}
+                aria-describedby={fe.confirm ? "confirm-err" : undefined}
+                className="mt-0.5 size-5 shrink-0 accent-[var(--danger)]"
+              />
+              {words.tick}
+            </label>
+            {fe.confirm && (
+              <p id="confirm-err" className="mt-1.5 text-label text-danger" role="alert">
+                {fe.confirm}
+              </p>
+            )}
+          </div>
+          <Outcome state={state} />
+          <button className="btn btn-danger" disabled={pending}>
+            {pending ? "Sending a link…" : words.button}
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+/** For someone who signed up with Google: emails them the link to choose a password, to log in with their email too. */
+export function SetPasswordForm() {
+  const [state, action, pending] = useActionForm<AccountState, FormData>(sendPasswordSetupLink, undefined);
+  return (
+    <form onSubmit={action} className="flex flex-col items-start gap-4">
+      <Outcome state={state} />
+      {!state?.ok && (
+        <button className="btn btn-secondary" disabled={pending}>
+          {pending ? "Sending…" : "Email me a link to choose one"}
+        </button>
+      )}
+    </form>
+  );
+}
+
+/** Disconnects Google, asking for the password they'll log in with instead. */
+export function DisconnectGoogleForm({ email }: { email: string }) {
+  const [state, action, pending] = useActionForm<AccountState, FormData>(disconnectGoogle, undefined);
+  const fe = state?.fieldErrors ?? {};
+  if (state?.ok) return <Outcome state={state} />;
+  return (
+    <form onSubmit={action} className="flex flex-col items-start gap-5" noValidate>
+      <input type="email" name="username" autoComplete="username" value={email} readOnly hidden />
+      <div className="w-full max-w-[360px]">
+        <Field label="Your password" name="current" type="password" autoComplete="current-password" error={fe.current} />
+      </div>
+      <Outcome state={state} />
+      <button className="btn btn-secondary" disabled={pending}>
+        {pending ? "Disconnecting…" : "Disconnect Google"}
+      </button>
+    </form>
+  );
+}

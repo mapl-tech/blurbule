@@ -1,0 +1,66 @@
+"use server";
+
+import { refresh, updateTag } from "next/cache";
+import { adminZone } from "@/lib/zones";
+import { DateTime } from "luxon";
+import { z } from "zod";
+import { requireUser } from "@/lib/auth";
+import { nowIso, one, run } from "@/lib/db";
+import { BLOG_TAG, nextSlot } from "@/lib/blog";
+import { checkPost } from "@/lib/blog-markdown";
+
+// Someone at Blurbule looking after the blog: editing a draft, approving it to go out (in the next weekly slot, at a
+// time they choose, or now), and taking a post back down.
+
+export type PostFormState = { error?: string; problems?: string[]; saved?: boolean } | undefined;
+
+const postSchema = z.object({
+  title: z.string().trim().min(1, "Add a title.").max(140, "Keep the title to 140 characters."),
+  summary: z.string().trim().min(1, "Add a summary.").max(200, "Keep the summary to 200 characters."),
+  tags: z.string().trim().max(200, "Keep the topics to 200 characters."),
+  body: z.string().trim().min(1, "The post has no text yet.").max(60_000, "Keep the post to 60,000 characters."),
+});
+
+export async function saveBlogPost(id: string, _prev: PostFormState, formData: FormData): Promise<PostFormState> {
+  await requireUser(["admin"]);
+  const parsed = postSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  const { title, summary, tags, body } = parsed.data;
+  const topics = tags.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 8);
+  run(
+    "UPDATE blog_posts SET title = ?, summary = ?, tags = ?, body = ?, updated_at = ? WHERE id = ?",
+    title, summary, JSON.stringify(topics), body, nowIso(), id,
+  );
+  updateTag(BLOG_TAG);
+  const problems = checkPost({ title, summary }, body);
+  return { saved: true, problems };
+}
+
+/**
+ * Approves a post to go out: "next" queues it in the next free weekly slot, "now" publishes it at once, and "at" at
+ * the date and time given, read in the admin's own time zone. A post with something to fix can't be approved.
+ */
+export async function approveBlogPost(id: string, when: "next" | "now" | "at", formData?: FormData) {
+  const admin = await requireUser(["admin"]);
+  const post = one<{ title: string; summary: string; body: string }>("SELECT title, summary, body FROM blog_posts WHERE id = ?", id);
+  if (!post || checkPost(post, post.body).length) return;
+  let at = when === "now" ? nowIso() : nextSlot();
+  if (when === "at") {
+    const picked = DateTime.fromISO(String(formData?.get("at") ?? ""), { zone: adminZone(admin.timezone) });
+    if (!picked.isValid) return;
+    at = picked.toUTC().toJSDate().toISOString();
+  }
+  run(
+    "UPDATE blog_posts SET status = 'scheduled', publish_at = ?, approved_by = ?, updated_at = ? WHERE id = ?",
+    at, admin.id, nowIso(), id,
+  );
+  updateTag(BLOG_TAG);
+}
+
+/** Back to a draft: off the blog straight away if it was out, or out of the queue if it was waiting. */
+export async function withdrawBlogPost(id: string) {
+  await requireUser(["admin"]);
+  run("UPDATE blog_posts SET status = 'draft', publish_at = NULL, approved_by = NULL, updated_at = ? WHERE id = ?", nowIso(), id);
+  updateTag(BLOG_TAG);
+  refresh();
+}

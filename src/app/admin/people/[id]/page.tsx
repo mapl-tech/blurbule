@@ -1,0 +1,697 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { Suspense, type ReactNode } from "react";
+import { requireUser } from "@/lib/auth";
+import { artistSide, isSale, LIVE_BOOKED_STATUSES, LIVE_HELD_STATUSES, learnerSide, lookStatusWords, person, teamActions, type ArtistLook, type Person, type Sale, type SessionRow } from "@/lib/admin-people";
+import { bookingLabel } from "@/lib/bookings";
+import { knownUndertone, shadesName, toShades } from "@/lib/face";
+import { formatUsd } from "@/lib/money";
+import { expertBalance } from "@/lib/payments";
+import { payoutAccount } from "@/lib/payout-account";
+import { lookKindLabel } from "@/lib/look-kinds";
+import { problemReasonLabel } from "@/lib/problem-reasons";
+import { taxProfile, taxWords } from "@/lib/tax";
+import { parseJson } from "@/lib/db";
+import { videoLength } from "@/lib/video";
+import { adminZone, formatInZone, zoneLabel } from "@/lib/zones";
+import { showArtist } from "@/app/actions/admin";
+import { BackLink, PageSkeleton, allInCents } from "@/components/ui";
+import { mediaUrl } from "@/lib/media";
+import { BadgeForm, FacePhotoForm, ListingForm, SuspendForm, type ListingChoice } from "@/components/admin/PersonActions";
+import { Segmented, Stats } from "@/components/admin/Dash";
+import { CheckChip, CheckList } from "@/components/admin/CheckChip";
+import { checklistsSince, sessionChecks, tutorialCheckState, tutorialSaleChecks, verifiedBadgeState } from "@/lib/admin-checklists";
+import { badgeWords } from "@/components/admin/BadgeChip";
+
+export const metadata = { title: "Admin: Person" };
+
+const day = (iso: string | null | undefined, tz: string) => (iso ? formatInZone(iso, tz, { month: "short", day: "numeric", year: "numeric" }) : null);
+const when = (iso: string, tz: string) => formatInZone(iso, tz, { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+
+/** A titled block of the file. */
+function Block({ id, title, note, children }: { id: string; title: string; note?: ReactNode; children: ReactNode }) {
+  return (
+    <section aria-labelledby={`${id}-h`} className="card mt-4 p-5 md:p-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+        <h3 id={`${id}-h`} className="text-title font-semibold text-ink">
+          {title}
+        </h3>
+        {note && <p className="text-small text-ink-2">{note}</p>}
+      </div>
+      <div className="mt-4">{children}</div>
+    </section>
+  );
+}
+
+/** Label and value pairs, in columns. */
+function Facts({ items }: { items: [string, ReactNode][] }) {
+  return (
+    <dl className="grid gap-x-8 gap-y-4 sm:grid-cols-2 xl:grid-cols-4">
+      {items.map(([k, v]) => (
+        <div key={k} className="min-w-0">
+          <dt className="text-label font-semibold text-ink-2">{k}</dt>
+          <dd className="mt-1 text-small break-words text-ink">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const Empty = ({ children }: { children: ReactNode }) => <p className="text-small text-ink-2">{children}</p>;
+
+/** A photo they uploaded, opened full size in a new tab, with what it is underneath. */
+function Photo({ id, label, alt }: { id: string | null; label: string; alt: string }) {
+  if (!id) return null;
+  const src = mediaUrl(id)!;
+  return (
+    <figure className="flex w-32 shrink-0 flex-col gap-1.5">
+      <a href={src} target="_blank" rel="noopener" className="block overflow-hidden rounded-[14px] bg-blush-100 ring-1 ring-line">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={`${src}?w=320`} alt={alt} loading="lazy" className="aspect-[3/4] w-full object-cover" />
+      </a>
+      <figcaption className="text-tag text-ink-2">{label}</figcaption>
+    </figure>
+  );
+}
+
+/** A video they uploaded, or a session recording, to watch here. */
+function Clip({ id, label }: { id: string; label: ReactNode }) {
+  return (
+    <figure className="flex flex-col gap-1.5">
+      <video controls preload="metadata" src={mediaUrl(id)!} className="aspect-video w-full rounded-[14px] bg-cocoa" />
+      <figcaption className="text-tag text-ink-2">{label}</figcaption>
+    </figure>
+  );
+}
+
+const size = (bytes: number | null) => (bytes ? (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`) : null);
+
+/** Recordings of their live sessions: watch only (the user, 2026-12-12). */
+function Recordings({ rows, tz, other }: { rows: { file_id: string; created_at: string; booking_id: string; starts_at: string; other: string; other_id: string; size: number | null }[]; tz: string; other: "learner" | "artist" }) {
+  return (
+    <Block id="recordings" title="Session recordings" note="Watch only: kept while the learner’s account is open">
+      {rows.length ? (
+        <ul role="list" className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+          {rows.map((r) => (
+            <li key={r.file_id}>
+              <Clip
+                id={r.file_id}
+                label={
+                  <>
+                    Session on {when(r.starts_at, tz)} with <PersonLink id={r.other_id} name={r.other} deleted={0} side={other} />
+                    {size(r.size) ? `, ${size(r.size)}` : ""}.{" "}
+                    <Link href={`/admin/cases/${r.booking_id}`} className="link">Case file</Link>
+                  </>
+                }
+              />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Empty>No recordings.</Empty>
+      )}
+    </Block>
+  );
+}
+
+/** Their face photo for one side (private: only they and our team see it), and deleting it so they take a new one. */
+function FaceBlock({ userId, side, face, tz, onSide, deletedText }: { userId: string; side: "learner" | "artist"; face: ReturnType<typeof learnerSide>["face"]; tz: string; onSide: boolean; deletedText: string }) {
+  return (
+    <Block id={`face-${side}`} title={side === "learner" ? "Face profile" : "Artist face photo"} note="Private: only they and our team see it">
+      {face ? (
+        <div className="flex flex-col gap-5 md:flex-row md:items-start">
+          <div className="flex gap-3">
+            <Photo id={face.photo_front} label={`Taken ${day(face.taken_at ?? face.consent_at, tz) ?? ""}`.trim()} alt="Their face photo" />
+            <Photo id={face.photo_left} label="Left side" alt="Their face photo, left side" />
+            <Photo id={face.photo_right} label="Right side" alt="Their face photo, right side" />
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col gap-5">
+            <Facts
+              items={[
+                ["Photo taken", day(face.taken_at ?? face.consent_at, tz) ?? "–"],
+                ["Last changed", day(face.updated_at, tz) ?? "–"],
+                ["Skin", face.skin_depth ? `${shadesName(toShades(face.skin_depth, face.skin_depth_2))}${knownUndertone(face.undertone) ? `, ${face.undertone} undertone` : ""}` : "Not set"],
+                ["Skin type", face.skin_type ?? "Not given"],
+              ]}
+            />
+            {onSide && <FacePhotoForm userId={userId} side={side} />}
+          </div>
+        </div>
+      ) : (
+        <Empty>{onSide ? (side === "learner" ? "No face photo yet, so they can’t see matches or browse artists." : "No face photo yet, so learners can’t find them.") : deletedText}</Empty>
+      )}
+    </Block>
+  );
+}
+
+/** Another person, linked to their file on the right side. */
+function PersonLink({ id, name, deleted, side }: { id: string; name: string; deleted: number; side: "learner" | "artist" }) {
+  return (
+    <Link href={`/admin/people/${id}?side=${side}`} className="font-medium text-ink underline decoration-rose-700/40 underline-offset-4 hover:decoration-rose-700">
+      {deleted ? "Deleted account" : name}
+    </Link>
+  );
+}
+
+/** What happened to a payment, in words. */
+function payWords(p: { status: string; refunded_cents: number | null; total_cents: number | null }) {
+  if (p.status === "refunded") return p.refunded_cents && p.total_cents && p.refunded_cents < p.total_cents ? `Part refunded (${formatUsd(p.refunded_cents)})` : "Refunded";
+  if (p.status === "authorized") return "Card held, not charged yet";
+  // Only a live session's card hold is let go (payments.releasePayment): declined, not answered in time, or withdrawn.
+  if (p.status === "released") return "Card hold let go, not charged";
+  if (p.refunded_cents) return `Part refunded (${formatUsd(p.refunded_cents)})`;
+  return "Paid";
+}
+
+/** A sale's checklists: a tutorial's (the artist's before upload, the learner's after watching), or a session's. */
+function saleChecks(s: Sale, since: string) {
+  if (s.kind === "live") {
+    if (!s.starts_at || !s.ends_at || !s.booking_status) return [];
+    return sessionChecks({ id: s.ref_id, status: s.booking_status, starts_at: s.starts_at, ends_at: s.ends_at }, s, since).items;
+  }
+  const items = tutorialSaleChecks({ id: s.ref_id, video_file: s.video_file, published_at: s.published_at, video_at: s.video_at }, s, since);
+  // A deleted tutorial took its artist's checklist with it.
+  return s.title === null ? items.slice(1) : items;
+}
+
+/** A row's checklists, or a dash when there are none. */
+function Checks({ items, tz }: { items: ReturnType<typeof saleChecks>; tz: string }) {
+  return items.length ? <CheckList items={items} tz={tz} /> : <span className="text-ink-2">–</span>;
+}
+
+const th = "py-3 pr-4 text-left text-label font-semibold text-ink-2";
+const td = "py-3 pr-4 align-top";
+
+/** A table that scrolls sideways on a narrow screen rather than squeezing. */
+function Table({ head, children }: { head: ReactNode; children: ReactNode }) {
+  return (
+    <div className="-mx-5 overflow-x-auto px-5 md:-mx-6 md:px-6">
+      <table className="w-full min-w-[640px] text-small">
+        <thead className="border-b border-line">
+          <tr>{head}</tr>
+        </thead>
+        <tbody className="[&>tr]:border-b [&>tr]:border-line [&>tr:last-child]:border-0">{children}</tbody>
+      </table>
+    </div>
+  );
+}
+
+function SessionsTable({ rows, tz, other }: { rows: SessionRow[]; tz: string; other: "learner" | "artist" }) {
+  const since = checklistsSince();
+  return (
+    <Table
+      head={
+        <>
+          <th scope="col" className={th}>Session</th>
+          <th scope="col" className={th}>{other === "artist" ? "Artist" : "Learner"}</th>
+          <th scope="col" className={th}>Status</th>
+          <th scope="col" className={th}>Booked</th>
+          <th scope="col" className={`${th} text-right`}>{other === "artist" ? "Paid" : "Their price"}</th>
+          <th scope="col" className={th}>Checklists</th>
+          <th scope="col" className={`${th} pr-0`}><span className="sr-only">Case file</span></th>
+        </>
+      }
+    >
+      {rows.map((b) => (
+        <tr key={b.id}>
+          <td className={`${td} whitespace-nowrap`}>
+            {when(b.starts_at, tz)}
+            <span className="block text-tag text-ink-2">{b.minutes} min</span>
+          </td>
+          <td className={td}>
+            <PersonLink id={b.other_id} name={b.other} deleted={b.other_deleted} side={other} />
+          </td>
+          <td className={td}>{bookingLabel(b)}</td>
+          <td className={`${td} whitespace-nowrap`}>{day(b.requested_at ?? b.created_at, tz)}</td>
+          <td className={`${td} text-right tabular-nums`}>{(other === "artist" ? b.total_cents : b.price_cents) != null ? formatUsd((other === "artist" ? b.total_cents : b.price_cents)!) : "–"}</td>
+          <td className={td}>
+            <Checks items={sessionChecks(b, b.payment_id && b.payment_status ? { id: b.payment_id, status: b.payment_status, paid_at: b.paid_at } : null, since).items} tz={tz} />
+          </td>
+          <td className={`${td} pr-0 text-right whitespace-nowrap`}>
+            <Link href={`/admin/cases/${b.id}`} className="link">Case file</Link>
+          </td>
+        </tr>
+      ))}
+    </Table>
+  );
+}
+
+async function PersonFile({ params, searchParams }: { params: PageProps<"/admin/people/[id]">["params"]; searchParams: PageProps<"/admin/people/[id]">["searchParams"] }) {
+  const me = await requireUser(["admin"], "/admin/people");
+  const tz = adminZone(me.timezone);
+  const { id } = await params;
+  const sp = await searchParams;
+  const p = person(id);
+  if (!p) notFound();
+  // The side asked for, if they've ever been on it; else the one they have.
+  const side: "learner" | "artist" =
+    sp.side === "artist" && p.ever_artist ? "artist" : sp.side === "learner" && p.ever_learner ? "learner" : p.ever_learner ? "learner" : "artist";
+
+  const onSide = side === "learner" ? !!p.learner_since : !!p.artist_since;
+  const signIn = [p.has_password && "Email and password", p.google && "Google"].filter(Boolean).join(" and ") || (p.deleted ? "None (deleted)" : "Not set");
+
+  return (
+    <div className="container-page pt-6">
+      <BackLink href={`/admin/people${side === "artist" ? "?side=artist" : ""}`}>{side === "artist" ? "All artists" : "All learners"}</BackLink>
+
+      <header className="mt-4 flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+        <div className="min-w-0">
+          <h2 className="display display-3 text-ink">{p.deleted ? "Deleted account" : p.name}</h2>
+          <p className="mt-2 text-ink-2">
+            {p.deleted ? (
+              <>Deleted {day(p.deleted_at, tz) ?? "(date not recorded)"}. Name and email were removed; what they bought, sold and booked is kept for the records.</>
+            ) : (
+              <>
+                <a href={`mailto:${p.email}`} className="link">{p.email}</a>
+                <span className="text-ink-3">, account {p.id.slice(0, 8)}</span>
+              </>
+            )}
+          </p>
+        </div>
+        {p.ever_learner && p.ever_artist ? (
+          <Segmented
+            label="Learner or artist side"
+            items={[
+              { label: "As a learner", href: `/admin/people/${id}?side=learner`, current: side === "learner" },
+              { label: "As an artist", href: `/admin/people/${id}?side=artist`, current: side === "artist" },
+            ]}
+          />
+        ) : null}
+      </header>
+
+      <Block id="account" title="Account">
+        <Facts
+          items={[
+            ["Signed up", day(p.created_at, tz)],
+            ["Last visit", day(p.last_seen_at, tz) ?? (p.deleted ? "–" : "Not since signing up")],
+            ["Email confirmed", day(p.email_verified_at, tz) ?? (p.deleted ? "–" : "Not yet")],
+            ["Signs in with", signIn],
+            ["Learner since", p.learner_since ? day(p.learner_since, tz) : p.learner_left_at ? `Deleted ${day(p.learner_left_at, tz)}` : p.ever_learner ? "Deleted (date not recorded)" : "Not a learner"],
+            ["Artist since", p.artist_since ? day(p.artist_since, tz) : p.artist_left_at ? `Deleted ${day(p.artist_left_at, tz)}` : p.ever_artist ? "Deleted (date not recorded)" : "Not an artist"],
+            ["Account deleted", p.deleted ? (day(p.deleted_at, tz) ?? "Date not recorded") : "No"],
+            ["Time zone", zoneLabel(p.timezone)],
+          ]}
+        />
+      </Block>
+
+      {!p.deleted && (
+        <section aria-labelledby="standing-h" className={`card mt-4 p-5 md:p-6 ${p.suspended_at ? "border-rose-400" : ""}`}>
+          <h3 id="standing-h" className="text-title font-semibold text-ink">
+            {p.suspended_at ? `Suspended since ${day(p.suspended_at, tz)}` : "In good standing"}
+          </h3>
+          <p className="mt-1 text-small text-ink-2">
+            {p.suspended_at
+              ? `${p.suspended_note ?? ""} They can sign in and watch what they bought, but can’t buy, book or sell.`
+              : "Suspending lets them sign in and watch what they bought, but stops them buying, booking or selling. An artist is hidden from learners. Sessions already booked still go ahead."}
+          </p>
+          <div className="mt-4 max-w-[36rem]">
+            <SuspendForm userId={p.id} suspended={!!p.suspended_at} />
+          </div>
+        </section>
+      )}
+
+      {side === "learner" ? <LearnerFile p={p} tz={tz} onSide={onSide} /> : <ArtistFile p={p} tz={tz} onSide={onSide} />}
+
+      <TeamActions id={p.id} tz={tz} />
+    </div>
+  );
+}
+
+/** What our team did about them, newest first. */
+function TeamActions({ id, tz }: { id: string; tz: string }) {
+  const rows = teamActions(id);
+  return (
+    <Block id="team" title="What our team did" note="From the admin log">
+      {rows.length ? (
+        <ul role="list" className="flex flex-col divide-y divide-line text-small">
+          {rows.map((r) => (
+            <li key={r.id} className="flex flex-col gap-0.5 py-2.5 first:pt-0 sm:flex-row sm:gap-6">
+              <span className="shrink-0 text-ink-2 sm:w-56">{when(r.created_at, tz)}</span>
+              <span className="text-ink">{r.summary}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Empty>Nothing yet.</Empty>
+      )}
+    </Block>
+  );
+}
+
+function LearnerFile({ p, tz, onSide }: { p: Person; tz: string; onSide: boolean }) {
+  const l = learnerSide(p.id);
+  const since = checklistsSince();
+  const saved = l.picks.filter((x) => x.choice === "saved");
+  const passed = l.picks.filter((x) => x.choice === "passed");
+  // Booked and held as on the learners list (lib/admin-people.ts); the list below still shows every request.
+  const now = new Date().toISOString();
+  const booked = l.sessions.filter((s) => LIVE_BOOKED_STATUSES.includes(s.status));
+  const held = l.sessions.filter((s) => LIVE_HELD_STATUSES.includes(s.status)).length;
+  const upcoming = booked.filter((s) => s.status === "confirmed" && s.ends_at > now).length;
+  const waiting = l.sessions.filter((s) => s.status === "requested" && s.ends_at > now).length;
+  return (
+    <>
+      <Stats
+        label="As a learner, in figures"
+        items={[
+          { label: "Tutorials bought", value: String(l.purchases.filter((x) => x.status !== "refunded").length) },
+          {
+            label: "Live sessions booked",
+            value: String(booked.length),
+            note: [booked.length ? `${held} held` : "", upcoming ? `${upcoming} coming up` : "", waiting ? `${waiting} waiting for the artist` : ""].filter(Boolean).join(", ") || "none yet",
+          },
+          { label: "Spent", value: formatUsd(l.money.spent - l.money.refunded), note: l.money.refunded ? `after ${formatUsd(l.money.refunded)} refunded` : "nothing refunded" },
+          { label: "Owes Blurbule", value: formatUsd(l.owes), tone: l.owes ? "warn" : "plain", note: l.owes ? "after a bank dispute ruled not valid" : "nothing owed" },
+        ]}
+      />
+
+      <FaceBlock userId={p.id} side="learner" face={l.face} tz={tz} onSide={onSide} deletedText="Deleted with their learner profile." />
+
+      <Block id="bought" title="Tutorials bought" note={l.purchases.length ? `${l.purchases.length} in all` : undefined}>
+        {l.purchases.length ? (
+          <Table
+            head={
+              <>
+                <th scope="col" className={th}>Bought</th>
+                <th scope="col" className={th}>Tutorial</th>
+                <th scope="col" className={th}>Artist</th>
+                <th scope="col" className={`${th} text-right`}>Paid</th>
+                <th scope="col" className={th}>Status</th>
+                <th scope="col" className={th}>Checklists</th>
+                <th scope="col" className={`${th} pr-0`}><span className="sr-only">Case file</span></th>
+              </>
+            }
+          >
+            {l.purchases.map((s) => (
+              <tr key={s.id}>
+                <td className={`${td} whitespace-nowrap`}>{day(s.paid_at ?? s.created_at, tz)}</td>
+                <td className={td}>
+                  <Link href={`/looks/${s.ref_id}`} className="link">{s.title ?? "A tutorial since deleted"}</Link>
+                </td>
+                <td className={td}>
+                  <PersonLink id={s.expert_id} name={s.seller} deleted={s.seller_deleted} side="artist" />
+                </td>
+                <td className={`${td} text-right tabular-nums`}>{formatUsd(s.total_cents)}</td>
+                <td className={td}>{payWords(s)}</td>
+                <td className={td}>
+                  <Checks items={saleChecks(s, since)} tz={tz} />
+                </td>
+                <td className={`${td} pr-0 text-right whitespace-nowrap`}>
+                  <Link href={`/admin/cases/${s.id}`} className="link">Case file</Link>
+                </td>
+              </tr>
+            ))}
+          </Table>
+        ) : (
+          <Empty>Nothing bought yet.</Empty>
+        )}
+      </Block>
+
+      <Block id="sessions" title="Live sessions" note={l.sessions.length ? "Times in your time zone" : undefined}>
+        {l.sessions.length ? <SessionsTable rows={l.sessions} tz={tz} other="artist" /> : <Empty>No live sessions booked.</Empty>}
+      </Block>
+
+      <Block id="saved" title="Saved artists" note={`${saved.length} saved, ${passed.length} passed`}>
+        {saved.length ? (
+          <ul role="list" className="flex flex-wrap gap-x-5 gap-y-2 text-small">
+            {saved.map((x) => (
+              <li key={x.expert_id}>
+                <PersonLink id={x.expert_id} name={x.name} deleted={0} side="artist" />
+                <span className="text-ink-2"> on {day(x.created_at, tz)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <Empty>No saved artists.</Empty>
+        )}
+      </Block>
+
+      <Recordings rows={l.recordings} tz={tz} other="artist" />
+
+
+      {l.reports.length > 0 && (
+        <Block id="reports" title="Problems they reported">
+          <ul role="list" className="flex flex-col gap-2 text-small">
+            {l.reports.map((r) => (
+              <li key={r.id} className="flex flex-wrap items-baseline justify-between gap-x-4">
+                <span>
+                  {day(r.created_at, tz)}: {problemReasonLabel(r.kind, r.reason)} <span className="text-ink-2">({r.status === "open" ? "open" : "decided"})</span>
+                </span>
+                <Link href={`/admin/cases/${r.payment_id}`} className="link">Case file</Link>
+              </li>
+            ))}
+          </ul>
+        </Block>
+      )}
+    </>
+  );
+}
+
+function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: boolean }) {
+  const a = artistSide(p.id);
+  const bal = expertBalance(p.id);
+  const account = payoutAccount(p.id);
+  const tax = taxProfile(p.id);
+  const pr = a.profile;
+  const up = a.looks.filter((l) => l.status === "published").length;
+  const liveUp = a.looks.filter((l) => l.status === "published" && l.sell_live).length;
+  // Counted as the People list counts them (isSale): a live session only once it's booked, held or missed by the learner.
+  const sold = a.sales.filter(isSale);
+  const soldFor = (kind: "video" | "live") => sold.filter((s) => s.kind === kind).reduce((n, s) => n + s.price_cents, 0);
+  const styles = parseJson<string[]>(pr?.specialties ?? null, []);
+  const upcoming = a.sessions.filter((s) => s.ends_at > a.now && (s.status === "confirmed" || s.status === "requested")).length;
+
+  return (
+    <>
+      <Stats
+        label="As an artist, in figures"
+        items={[
+          { label: "Looks up", value: String(up), note: `${a.looks.length - up} not on sale (drafts or off sale)` },
+          { label: "Sales", value: String(sold.length), note: `${formatUsd(soldFor("video"))} in tutorials, ${formatUsd(soldFor("live"))} in live sessions, at their prices` },
+          { label: "Earned", value: formatUsd(bal.lifetime), note: `${formatUsd(bal.sent)} sent, ${formatUsd(bal.waiting)} still to send` },
+          { label: "Owes Blurbule", value: formatUsd(bal.owed), tone: bal.owed ? "warn" : "plain", note: bal.owed ? "charged to their card, else off their next payouts" : "nothing owed" },
+        ]}
+      />
+
+      {pr?.hidden_at && !pr.left_at && onSide && (
+        <section aria-labelledby="hidden-h" className="card mt-4 border-rose-400 p-5 md:p-6">
+          <h3 id="hidden-h" className="text-title font-semibold text-ink">Hidden from learners since {day(pr.hidden_at, tz)}</h3>
+          {pr.hidden_note && <p className="mt-1 text-small text-ink">After a report: {pr.hidden_note}</p>}
+          {pr.hidden_booking_id && (
+            <p className="mt-1 text-small text-ink">
+              After missing{" "}
+              <Link href={`/admin/cases/${pr.hidden_booking_id}`} className="link">
+                {pr.hidden_session_at ? `the session with ${pr.hidden_learner ?? "a learner"} on ${day(pr.hidden_session_at, tz)}` : "a live session"}
+              </Link>
+              .
+            </p>
+          )}
+          {!pr.hidden_note && !pr.hidden_booking_id && <p className="mt-1 text-small text-ink">After missing a live session.</p>}
+          <p className="mt-2 max-w-[44rem] text-small text-ink-2">
+            While hidden: no matches, page, sales or new bookings. Their booked sessions still go ahead, and buyers keep their tutorials. Look into what
+            happened, and show them again when they should be. What they owe is charged to their saved card, or comes off their next payouts if it can’t be.
+          </p>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <form action={showArtist.bind(null, p.id)}>
+              <button className="btn btn-primary btn-sm">Show them to learners again</button>
+            </form>
+            {!p.deleted && (
+              <a
+                href={`mailto:${p.email}?subject=${encodeURIComponent(pr.hidden_note ? "A report about your Blurbule page" : "Your missed session on Blurbule")}`}
+                className="btn btn-secondary btn-sm"
+              >
+                Email them
+              </a>
+            )}
+          </div>
+        </section>
+      )}
+
+      <FaceBlock userId={p.id} side="artist" face={a.face} tz={tz} onSide={onSide} deletedText="Deleted with their artist profile." />
+
+      <Block id="profile" title="Artist profile">
+        {pr && onSide ? (
+          <Facts
+            items={[
+              ["Experience", pr.years_experience != null ? `${pr.years_experience} year${pr.years_experience === 1 ? "" : "s"}` : "Not given"],
+              ["Styles", styles.length ? styles.join(", ") : "None chosen"],
+              [
+                "Live sessions",
+                pr.live_enabled
+                  ? `On, ${liveUp} look${liveUp === 1 ? "" : "s"} taught live, each with its own length and price (below)`
+                  : "Off",
+              ],
+              ["Live sessions coming up", String(upcoming)],
+              ["Paid to", account ? `${account.method === "wise" ? "Wise account" : "US bank account"} ending ${account.account_last4}` : "No payout account yet"],
+              ["Tax form", tax ? taxWords(tax) : "Not given yet"],
+              ["Card on file", pr.card_last4 ? `${pr.card_brand ?? "Card"} ending ${pr.card_last4}${pr.card_exp ? `, expires ${pr.card_exp}` : ""}` : "None saved"],
+              ["Videos uploaded", a.uploads ? `${a.uploads.n} (${(a.uploads.bytes / 1e9).toFixed(2)} GB)` : "0"],
+              ["Bio", pr.bio || "Not written"],
+            ]}
+          />
+        ) : (
+          <Empty>Deleted with their artist profile. Tutorials learners bought are kept for them.</Empty>
+        )}
+      </Block>
+
+      <Block id="tutorials" title="Tutorials" note={a.looks.length ? "Prices are the artist’s; learners pay the price plus fees" : undefined}>
+        {a.looks.length ? (
+          <ul role="list" className="flex flex-col divide-y divide-line">
+            {a.looks.map((l) => (
+              <TutorialRow key={l.id} l={l} tz={tz} />
+            ))}
+          </ul>
+        ) : (
+          <Empty>No tutorials uploaded.</Empty>
+        )}
+      </Block>
+
+      <Block id="sales" title="Sales" note={a.sales.length ? "Who bought what, and when" : undefined}>
+        {a.sales.length ? <SalesTable rows={a.sales} tz={tz} /> : <Empty>Nothing sold yet.</Empty>}
+      </Block>
+
+      <Block id="sessions" title="Live sessions booked with them" note={a.sessions.length ? "Times in your time zone" : undefined}>
+        {a.sessions.length ? <SessionsTable rows={a.sessions} tz={tz} other="learner" /> : <Empty>No live sessions booked.</Empty>}
+      </Block>
+
+      <Recordings rows={a.recordings} tz={tz} other="learner" />
+    </>
+  );
+}
+
+/** What our team can do to a tutorial as it is now (the user, 2026-12-12). One a learner bought is never deleted. */
+function listingChoices(l: ArtistLook): ListingChoice[] {
+  if (l.left_at) return [];
+  if (l.removed_at) return [{ value: "putback", label: "Put it back on sale" }];
+  if (l.held_at) return [{ value: "unhold", label: "Back on sale (fix checked, Verified)" }, { value: "takedown", label: "Take it down" }];
+  if (l.hidden_at) return [{ value: "show", label: "Show it again" }, ...(l.sold ? [] : [{ value: "delete" as const, label: "Delete the listing" }])];
+  const del = l.sold ? [] : [{ value: "delete" as const, label: "Delete the listing" }];
+  if (l.status === "published")
+    return [
+      { value: "hide", label: "Hide it (an unpaid listing, say)" },
+      { value: "hold", label: "Off sale until it’s fixed" },
+      { value: "takedown", label: "Take it down" },
+      ...del,
+    ];
+  return del;
+}
+
+/** One tutorial: its photos and video with their dates, where it stands, and what our team can do. */
+function TutorialRow({ l, tz }: { l: ArtistLook; tz: string }) {
+  const choices = listingChoices(l);
+  const badge = verifiedBadgeState(l);
+  const why = l.removed_at ? l.removed_note : l.hidden_at ? l.hidden_note : l.held_at ? l.review_note : null;
+  return (
+    <li className="grid gap-5 py-6 first:pt-0 last:pb-0 xl:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <Link href={`/looks/${l.id}`} className="text-body font-semibold text-ink underline decoration-rose-700/40 underline-offset-4 hover:decoration-rose-700">
+            {l.title || "Untitled"}
+          </Link>
+          <span className="chip text-[13px]">{lookStatusWords(l, tz)}</span>
+        </div>
+        <p className="mt-1 text-small text-ink-2">
+          Uploaded {day(l.created_at, tz)}
+          {l.kind !== "full" ? `, ${lookKindLabel(l.kind).toLowerCase()} (not used for matching)` : ""}
+          {l.sell_tutorial
+            ? `, tutorial ${formatUsd(l.price_cents)} (learners pay ${formatUsd(allInCents(l.price_cents))}), ${badgeWords(badge)}, ${
+                l.sold ? `sold ${l.sold} for ${formatUsd(l.sold_cents)}` : "not sold yet"
+              }`
+            : ""}
+          {l.sell_live && l.live_price_cents
+            ? `, live ${l.live_minutes} min for ${formatUsd(l.live_price_cents)} (learners pay ${formatUsd(allInCents(l.live_price_cents))})`
+            : ""}
+        </p>
+        {why && <p className="mt-2 text-small text-ink">Our note: {why}</p>}
+        <div className="mt-4 flex flex-wrap gap-3">
+          <Photo id={l.photo_before} label="Before (bare face)" alt={`${l.title}: before`} />
+          <Photo id={l.photo_front} label="Finished look" alt={`${l.title}: finished look`} />
+          {!l.photo_before && !l.photo_front && <Empty>No photos yet.</Empty>}
+        </div>
+        <div className="mt-4 max-w-[40rem]">
+          {l.video_file ? (
+            <Clip
+              id={l.video_file}
+              label={`Video uploaded ${day(l.video_uploaded_at ?? l.created_at, tz)}${l.video_seconds ? `, ${videoLength(l.video_seconds)}` : ""}`}
+            />
+          ) : (
+            <Empty>{l.sell_tutorial ? "No video yet." : "Taught live only: no video."}</Empty>
+          )}
+          {l.video_file && (
+            <p className="mt-2 flex flex-wrap items-center gap-2 text-small text-ink-2">
+              Their checklist for this video
+              <CheckChip s={tutorialCheckState(l)} kind="tick" tz={tz} />
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="xl:border-l xl:border-line xl:pl-6">
+        {choices.length ? (
+          <ListingForm lookId={l.id} choices={choices} />
+        ) : (
+          <Empty>{l.left_at ? "The artist deleted their profile. It stays only for the learners who bought it." : "Nothing to do."}</Empty>
+        )}
+        {l.sold > 0 && !l.left_at && <p className="mt-3 text-tag text-ink-2">Bought by {l.sold} learner{l.sold === 1 ? "" : "s"}, so it can’t be deleted: they keep watching it. Take it down instead.</p>}
+        {l.sell_tutorial && badge.state !== "not" ? (
+          <div className="mt-5 border-t border-line pt-4">
+            <p className="mb-2 text-label font-semibold text-ink">{badge.state === "removed" ? "Verified badge, removed by our team" : "Verified badge"}</p>
+            <BadgeForm lookId={l.id} removed={badge.state === "removed"} />
+          </div>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+function SalesTable({ rows, tz }: { rows: Sale[]; tz: string }) {
+  const since = checklistsSince();
+  return (
+    <Table
+      head={
+        <>
+          <th scope="col" className={th}>Sold</th>
+          <th scope="col" className={th}>What</th>
+          <th scope="col" className={th}>Learner</th>
+          <th scope="col" className={`${th} text-right`}>Their price</th>
+          <th scope="col" className={`${th} text-right`}>Their share</th>
+          <th scope="col" className={th}>Status</th>
+          <th scope="col" className={th}>Checklists</th>
+          <th scope="col" className={`${th} pr-0`}><span className="sr-only">Case file</span></th>
+        </>
+      }
+    >
+      {rows.map((s) => (
+        <tr key={s.id}>
+          <td className={`${td} whitespace-nowrap`}>{day(s.paid_at ?? s.created_at, tz)}</td>
+          <td className={td}>
+            {s.kind === "video" ? (
+              <Link href={`/looks/${s.ref_id}`} className="link">{s.title ?? "A tutorial since deleted"}</Link>
+            ) : (
+              <>Live session{s.starts_at ? ` on ${when(s.starts_at, tz)}` : ""}</>
+            )}
+          </td>
+          <td className={td}>
+            <PersonLink id={s.user_id} name={s.buyer} deleted={s.buyer_deleted} side="learner" />
+          </td>
+          <td className={`${td} text-right tabular-nums`}>{formatUsd(s.price_cents)}</td>
+          <td className={`${td} text-right tabular-nums`}>{formatUsd(s.expert_net_cents)}</td>
+          <td className={td}>{s.kind === "live" && s.booking_status ? bookingLabel({ status: s.booking_status, move_asked_at: null, free_times_at: null }) : payWords(s)}</td>
+          <td className={td}>
+            <Checks items={saleChecks(s, since)} tz={tz} />
+          </td>
+          <td className={`${td} pr-0 text-right whitespace-nowrap`}>
+            <Link href={`/admin/cases/${s.id}`} className="link">Case file</Link>
+          </td>
+        </tr>
+      ))}
+    </Table>
+  );
+}
+
+export default function PersonPage(props: PageProps<"/admin/people/[id]">) {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <PersonFile params={props.params} searchParams={props.searchParams} />
+    </Suspense>
+  );
+}

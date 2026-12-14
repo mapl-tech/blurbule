@@ -1,0 +1,252 @@
+"use server";
+
+import { redirect } from "next/navigation";
+import { refresh } from "next/cache";
+import { after } from "next/server";
+import { z } from "zod";
+import { withoutPromotion } from "@/lib/self-promotion";
+import { endOtherSessions, hasPassword, hashPassword, homeFor, requireUser, startSession, verifyPassword, type Role } from "@/lib/auth";
+import { confirmedWithGoogle, googleLinkOf, spendConfirmation, unlinkGoogle } from "@/lib/google";
+import { one, run } from "@/lib/db";
+import { newPasswordProblem } from "@/lib/pwned";
+import { NAME_MAX, joinName } from "@/lib/names";
+import { clientIp, siteOrigin } from "@/lib/site";
+import { isSampleEmail, sampleAccountsLocked, SAMPLE_EMAIL_ERROR } from "@/lib/site-url";
+import { clearAttempts, noteAttempt, recentAttempts } from "@/lib/limits";
+import { blockersFor, deleteChoices, type DeleteChoice } from "@/lib/profile-delete";
+import { createSettlement } from "@/lib/payments";
+import { askToConfirm, changeWords, CONFIRM_LINK_MINUTES, type ChangeDetails } from "@/lib/confirmations";
+import { CONTACT_EMAIL } from "@/lib/contact";
+import {
+  pendingEmail,
+  sendPasswordChangedNotice,
+  sendPasswordReset,
+  sendVerification,
+  spendResetToken,
+} from "@/lib/account";
+
+export type AccountState = { error?: string; fieldErrors?: Record<string, string>; ok?: string } | undefined;
+
+
+const emailSchema = z.string().trim().toLowerCase().email("Enter a full email address, like name@example.com.").max(254);
+
+/** Checks someone's current password before a change that needs it, allowing 5 wrong tries in 15 minutes. */
+function checkPassword(userId: string, password: string): string | null {
+  const key = `password:${userId}`;
+  if (recentAttempts(key, 15) >= 5) return "Too many wrong passwords. Wait 15 minutes, then try again.";
+  const row = one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", userId);
+  if (row && verifyPassword(password, row.password_hash)) return null;
+  noteAttempt(key);
+  return "That isn't your current password.";
+}
+
+/**
+ * Checks it's them before a change: their current password, or for someone with no password (they signed up with
+ * Google), a check with Google on this device in the last few minutes (lib/google.ts).
+ */
+async function checkIdentity(userId: string, password: string): Promise<string | null> {
+  if (hasPassword(userId)) return checkPassword(userId, password);
+  if (await confirmedWithGoogle(userId)) return null;
+  // The check ran out while the form was open: the page shows the Google button again.
+  refresh();
+  return "Confirm it’s you with Google again first. A check counts for 10 minutes.";
+}
+
+/** Sends the confirmation link again: to the new address someone is moving to, or else to their own. 3 an hour. */
+export async function resendVerification(_prev: AccountState): Promise<AccountState> {
+  const user = await requireUser();
+  const to = pendingEmail(user.id) ?? (user.email_verified_at ? null : user.email);
+  if (!to) return { ok: "Your email is already confirmed." };
+  const key = `verify-send:${user.id}`;
+  if (recentAttempts(key, 60) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
+  noteAttempt(key);
+  const sent = await sendVerification(user, to, await siteOrigin(), { change: to !== user.email });
+  return sent ? { ok: `Sent. Check ${to} for the link.` } : { error: "The email didn’t go through just now. Try again in a few minutes." };
+}
+
+export type ResetRequestState = { error?: string; fieldErrors?: Record<string, string>; sent?: string } | undefined;
+
+/**
+ * Forgot password: emails a reset link if there's an account for the address. The answer is the same either way, and
+ * the email is sent after it, so the form can't be used to find out who has an account.
+ */
+export async function requestPasswordReset(_prev: ResetRequestState, formData: FormData): Promise<ResetRequestState> {
+  const parsed = emailSchema.safeParse(formData.get("email") ?? "");
+  if (!parsed.success) return { fieldErrors: { email: parsed.error.issues[0].message } };
+  const email = parsed.data;
+  const ipKey = `reset-ip:${await clientIp()}`;
+  if (recentAttempts(ipKey, 60) >= 10) return { error: "Too many requests from this connection. Try again in an hour." };
+  noteAttempt(ipKey);
+  const user = one<{ id: string; email: string; display_name: string; role: string }>(
+    "SELECT id, email, display_name, role FROM users WHERE email = ? AND password_hash != 'deleted'",
+    email,
+  );
+  if (user && recentAttempts(`reset:${user.id}`, 60) < 3) {
+    noteAttempt(`reset:${user.id}`);
+    const origin = await siteOrigin();
+    after(() => sendPasswordReset(user, origin));
+  }
+  return { sent: email };
+}
+
+export type ResetState = { error?: string; fieldErrors?: Record<string, string>; expired?: boolean } | undefined;
+
+/**
+ * Saves the new password from a reset link, logs out every device, signs this one in, and takes them home, where a
+ * notice says it's done. (Staying on the page wouldn't work: the link is used now, so the page would say it expired.)
+ */
+export async function resetPassword(token: string, _prev: ResetState, formData: FormData): Promise<ResetState> {
+  const password = String(formData.get("password") ?? "");
+  // The same rules as signing up (lib/password-rules.ts), and not a password leaked in a data breach.
+  const problem = await newPasswordProblem(password);
+  if (problem) return { fieldErrors: { password: problem } };
+  const result = spendResetToken(token, hashPassword(password));
+  if (!result) return { expired: true };
+  const user = one<{ email: string; display_name: string; role: Role; learns: number; teaches: number; face: number }>(
+    `SELECT email, display_name, role, learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches,
+            EXISTS (SELECT 1 FROM face_profiles WHERE user_id = users.id AND side = 'learner') AS face
+       FROM users WHERE id = ?`,
+    result.userId,
+  )!;
+  clearAttempts(`login:${user.email}`);
+  await startSession(result.userId);
+  const origin = await siteOrigin();
+  after(() => sendPasswordChangedNotice(user, origin));
+  // Back to the portal they use: a learner's matches, or their first photos if they haven't any yet.
+  const portal = await homeFor({ role: user.role, learns: !!user.learns, teaches: !!user.teaches });
+  const home = portal === "/portal" ? (user.face ? "/matches" : "/start") : portal;
+  redirect(`${home}?reset=1`);
+}
+
+const namesSchema = z.object({
+  firstName: z.string().trim().min(1, "Enter your first name.").max(NAME_MAX, `Keep it to ${NAME_MAX} characters.`).refine(...withoutPromotion("about")),
+  lastName: z.string().trim().min(1, "Enter your last name.").max(NAME_MAX, `Keep it to ${NAME_MAX} characters.`).refine(...withoutPromotion("about")),
+});
+
+export async function saveNames(_prev: AccountState, formData: FormData): Promise<AccountState> {
+  const user = await requireUser();
+  const parsed = namesSchema.safeParse({ firstName: formData.get("firstName") ?? "", lastName: formData.get("lastName") ?? "" });
+  if (!parsed.success) {
+    const fieldErrors: Record<string, string> = {};
+    for (const i of parsed.error.issues) fieldErrors[String(i.path[0])] ??= i.message;
+    return { fieldErrors };
+  }
+  const { firstName, lastName } = parsed.data;
+  // Other people see the first name only, so it's what display_name holds (lib/names.ts).
+  run(
+    "UPDATE users SET name = ?, first_name = ?, last_name = ?, display_name = ? WHERE id = ?",
+    joinName(firstName, lastName), firstName, lastName, firstName, user.id,
+  );
+  refresh();
+  return { ok: "Saved." };
+}
+
+/**
+ * Big changes wait for a link emailed to the account's address (lib/confirmations.ts), 3 links an hour of each kind.
+ * The answer for the form: where the link went, and what pressing it does.
+ */
+async function emailTheLink(user: { id: string; email: string; display_name: string }, details: ChangeDetails): Promise<AccountState> {
+  const key = `confirm-send:${details.kind}:${user.id}`;
+  if (recentAttempts(key, 60) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
+  noteAttempt(key);
+  const sent = await askToConfirm(user, details, await siteOrigin());
+  if (!sent) return { error: `The email didn’t go through just now, so nothing has changed. Try again in a few minutes, or write to us at ${CONTACT_EMAIL} if it keeps happening.` };
+  // A check with Google counts once: the next change asks again.
+  if (!hasPassword(user.id)) await spendConfirmation(user.id);
+  const w = changeWords(details, user.email);
+  return {
+    ok:
+      details.kind === "email"
+        ? `Almost done: approve it with the link we sent to ${user.email}. Then we’ll send a link to ${details.newEmail} to finish. Until then, we’ll keep using ${user.email}.`
+        : `Almost done: open the link we sent to ${user.email} within ${CONFIRM_LINK_MINUTES} minutes and press “${w.button}”. ${w.until}`,
+  };
+}
+
+/**
+ * Starts moving the account to a new address: the current address approves it first (lib/confirmations.ts), then the
+ * new one gets a link, and it's used once that's followed.
+ */
+export async function changeEmail(_prev: AccountState, formData: FormData): Promise<AccountState> {
+  const user = await requireUser();
+  const parsed = emailSchema.safeParse(formData.get("email") ?? "");
+  if (!parsed.success) return { fieldErrors: { email: parsed.error.issues[0].message } };
+  const email = parsed.data;
+  if (email === user.email.toLowerCase()) return { fieldErrors: { email: "That's already your email address." } };
+  if (isSampleEmail(email) && sampleAccountsLocked()) return { fieldErrors: { email: SAMPLE_EMAIL_ERROR } };
+  const wrong = await checkIdentity(user.id, String(formData.get("password") ?? ""));
+  if (wrong) return hasPassword(user.id) ? { fieldErrors: { password: wrong } } : { error: wrong };
+  if (one("SELECT 1 FROM users WHERE email = ?", email)) return { fieldErrors: { email: "There's already an account with this email address." } };
+  const answer = await emailTheLink(user, { kind: "email", newEmail: email });
+  refresh();
+  return answer;
+}
+
+export async function changePassword(_prev: AccountState, formData: FormData): Promise<AccountState> {
+  const user = await requireUser();
+  if (!hasPassword(user.id)) return { error: "You don’t have a password yet. Use the button below to choose one." };
+  const wrong = checkPassword(user.id, String(formData.get("current") ?? ""));
+  if (wrong) return { fieldErrors: { current: wrong } };
+  const next = String(formData.get("password") ?? "");
+  const problem = await newPasswordProblem(next);
+  if (problem) return { fieldErrors: { password: problem } };
+  run("UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(next), user.id);
+  await endOtherSessions(user.id);
+  const origin = await siteOrigin();
+  after(() => sendPasswordChangedNotice(user, origin));
+  return { ok: "Password changed. You're still logged in here, and logged out everywhere else." };
+}
+
+/**
+ * Deletes a profile, or the whole account (lib/profile-delete.ts, the user's rules of 2026-12-12): someone who learns and
+ * teaches chooses which, someone with one profile deletes the account. Needs their password (or a fresh check with
+ * Google) and the "can't be undone" box, and nothing unsettled on the side that's going: sessions booked or asked for,
+ * money Blurbule owes them, or money they owe. Then it waits for the link emailed to them (app/actions/confirm.ts
+ * deletes it, checking all that again).
+ */
+export async function deleteAccount(_prev: AccountState, formData: FormData): Promise<AccountState> {
+  const user = await requireUser();
+  const choices = deleteChoices(user);
+  if (!choices.length) return { error: "Staff accounts can’t be deleted here." };
+  const choice = (choices.length === 1 ? choices[0] : String(formData.get("what") ?? "")) as DeleteChoice;
+  if (!choices.includes(choice)) return { fieldErrors: { what: "Choose what to delete." } };
+  if (formData.get("confirm") !== "yes") return { fieldErrors: { confirm: "Tick the box to confirm." } };
+  const wrong = await checkIdentity(user.id, String(formData.get("password") ?? ""));
+  if (wrong) return hasPassword(user.id) ? { fieldErrors: { password: wrong } } : { error: wrong };
+  const blockers = blockersFor(user, choice);
+  if (blockers.length) {
+    return { error: blockers.length === 1 ? blockers[0].text : "Not yet: the things listed above need sorting out first." };
+  }
+  return emailTheLink(user, { kind: "delete", choice });
+}
+
+/** An artist pays what they owe Blurbule by card, Stripe's fee added, so they can delete their artist profile. */
+export async function settleUp() {
+  const user = await requireUser(["expert"], "/account#delete");
+  const p = createSettlement(user.id);
+  redirect(p ? `/checkout/${p.id}` : "/account#delete");
+}
+
+/**
+ * Emails someone who signed up with Google the link to choose a password, so they can log in with their email address
+ * too. The same link as a reset (lib/account.ts words it for them), and the same limit: 3 an hour.
+ */
+export async function sendPasswordSetupLink(_prev: AccountState): Promise<AccountState> {
+  const user = await requireUser();
+  const key = `reset:${user.id}`;
+  if (recentAttempts(key, 60) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
+  noteAttempt(key);
+  const sent = await sendPasswordReset(user, await siteOrigin());
+  return sent ? { ok: `Sent. Follow the link we sent to ${user.email} to choose your password.` } : { error: "The email didn’t go through just now. Try again in a few minutes." };
+}
+
+/** Disconnects Google, for someone who has a password to log in with instead. Asks for it, as a change to signing in. */
+export async function disconnectGoogle(_prev: AccountState, formData: FormData): Promise<AccountState> {
+  const user = await requireUser();
+  if (!googleLinkOf(user.id)) return { ok: "Google isn’t connected." };
+  if (!hasPassword(user.id)) return { error: "Choose a password first, so you can still log in once Google is disconnected." };
+  const wrong = checkPassword(user.id, String(formData.get("current") ?? ""));
+  if (wrong) return { fieldErrors: { current: wrong } };
+  unlinkGoogle(user.id);
+  refresh();
+  return { ok: "Google is disconnected. Log in with your email address and password from now on." };
+}

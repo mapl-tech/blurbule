@@ -1,0 +1,112 @@
+import "server-only";
+import { one, run, nowIso } from "./db";
+import { DEBIT_CONSENT_VERSION } from "./legal";
+import { artistCard, collectArtistDebt, stripeClient } from "./payments";
+
+// ---------------------------------------------------------------------------------------------
+// The card an artist saves for what they may owe Blurbule (the user, 2026-12-12: "artists must save a card"): a
+// cancellation fee, not joining a session, the card fee of a refund that was their fault, a lost dispute. It's charged
+// at once (payments.collectArtistDebt); whatever it doesn't cover comes off their next payouts. Saved with Stripe (a
+// setup checkout on the Payouts page), or with the test card form when Stripe isn't set up. They agree to the charges
+// as they save it (DEBIT_CONSENT_VERSION).
+// ---------------------------------------------------------------------------------------------
+
+export { artistCard };
+
+/** "Visa ending 4242". */
+export const cardName = (c: { card_brand: string | null; card_last4: string | null }) => `${brandName(c.card_brand)} ending ${c.card_last4}`;
+
+/** "Visa ending 4242, expires 12/28". */
+export const cardWords = (c: { card_brand: string | null; card_last4: string | null; card_exp: string | null }) =>
+  `${cardName(c)}${c.card_exp ? `, expires ${c.card_exp}` : ""}`;
+
+const BRANDS: Record<string, string> = { visa: "Visa", mastercard: "Mastercard", amex: "American Express", discover: "Discover", jcb: "JCB", diners: "Diners Club", unionpay: "UnionPay" };
+const brandName = (b: string | null) => (b ? BRANDS[b] ?? b.charAt(0).toUpperCase() + b.slice(1) : "Card");
+
+/** Stripe's customer for the artist, made the first time. */
+async function customerFor(expertId: string) {
+  const stripe = stripeClient()!;
+  const have = one<{ stripe_customer_id: string | null }>("SELECT stripe_customer_id FROM expert_profiles WHERE user_id = ?", expertId)?.stripe_customer_id;
+  if (have) return have;
+  const u = one<{ email: string; name: string }>("SELECT email, name FROM users WHERE id = ?", expertId)!;
+  const c = await stripe.customers.create({ email: u.email, name: u.name, metadata: { user_id: expertId, side: "artist" } }, { idempotencyKey: `artist-customer-${expertId}` });
+  run("UPDATE expert_profiles SET stripe_customer_id = ? WHERE user_id = ?", c.id, expertId);
+  return c.id;
+}
+
+/**
+ * Starts saving a card with Stripe: the secret its form on the Payouts page opens with. Null when Stripe isn't set up
+ * (the test card form is used instead).
+ */
+export async function cardSetupSecret(expertId: string, origin: string): Promise<string | null> {
+  const stripe = stripeClient();
+  if (!stripe) return null;
+  const session = await stripe.checkout.sessions.create({
+    mode: "setup",
+    ui_mode: "embedded_page",
+    currency: "usd",
+    customer: await customerFor(expertId),
+    allowed_payment_method_types: ["card"],
+    metadata: { expert_id: expertId, purpose: "artist_card" },
+    setup_intent_data: { metadata: { expert_id: expertId }, description: "Card for what you may owe Blurbule" },
+    return_url: `${origin}/studio/payouts/card?session_id={CHECKOUT_SESSION_ID}`,
+  });
+  return session.client_secret;
+}
+
+/** Stripe's setup checkout finished: the card it saved becomes theirs (checked with Stripe, never the redirect alone). */
+export async function finishCardSetup(expertId: string, sessionId: string): Promise<boolean> {
+  const stripe = stripeClient();
+  if (!stripe) return false;
+  const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ["setup_intent.payment_method"] });
+  if (session.mode !== "setup" || session.metadata?.expert_id !== expertId || session.status !== "complete") return false;
+  const intent = session.setup_intent;
+  if (!intent || typeof intent === "string" || intent.status !== "succeeded") return false;
+  const pm = intent.payment_method;
+  if (!pm || typeof pm === "string" || !pm.card) return false;
+  const customer = typeof session.customer === "string" ? session.customer : session.customer?.id;
+  if (customer) await stripe.customers.update(customer, { invoice_settings: { default_payment_method: pm.id } }).catch(() => {});
+  saveCard(expertId, { pm: pm.id, brand: pm.card.brand, last4: pm.card.last4, exp: `${String(pm.card.exp_month).padStart(2, "0")}/${String(pm.card.exp_year).slice(-2)}` });
+  return true;
+}
+
+/** Test mode: Stripe's test numbers save as cards (4000 0000 0000 0341 saves, but every charge to it is declined). */
+const TEST_CARDS: Record<string, string> = {
+  "4242424242424242": "visa",
+  "4000056655665556": "visa",
+  "5555555555554444": "mastercard",
+  "378282246310005": "amex",
+  "6011111111111117": "discover",
+  "4000000000000341": "visa",
+};
+
+export function saveTestCard(expertId: string, input: { number: string; exp: string; cvc: string }): { ok: true } | { error: string } {
+  if (stripeClient()) return { error: "Cards are saved with Stripe’s form." };
+  const number = input.number.replace(/[\s-]/g, "");
+  const brand = TEST_CARDS[number];
+  if (!brand) return { error: "In test mode, use a test card: 4242 4242 4242 4242 (or 4000 0000 0000 0341 for one that’s declined when charged)." };
+  const m = /^(\d{1,2})\s*\/\s*(\d{2})$/.exec(input.exp.trim());
+  const month = m ? Number(m[1]) : 0;
+  const year = m ? 2000 + Number(m[2]) : 0;
+  const now = new Date();
+  if (!m || month < 1 || month > 12 || year < now.getFullYear() || (year === now.getFullYear() && month < now.getMonth() + 1)) {
+    return { error: "Enter the expiry date as MM/YY, in the future." };
+  }
+  if (!/^\d{3,4}$/.test(input.cvc.trim())) return { error: "Enter the 3 or 4 digits on the back of the card." };
+  saveCard(expertId, { pm: `test_pm_${number.slice(-4)}`, brand, last4: number.slice(-4), exp: `${String(month).padStart(2, "0")}/${String(year).slice(-2)}` });
+  return { ok: true };
+}
+
+function saveCard(expertId: string, c: { pm: string; brand: string; last4: string; exp: string }) {
+  const now = nowIso();
+  run(
+    `UPDATE expert_profiles SET card_pm_id = ?, card_brand = ?, card_last4 = ?, card_exp = ?, card_saved_at = ?,
+            debit_consent_at = ?, debit_consent_version = ? WHERE user_id = ?`,
+    c.pm, c.brand, c.last4, c.exp, now, now, DEBIT_CONSENT_VERSION, expertId,
+  );
+  // Anything they owe now is charged to it.
+  void collectArtistDebt(expertId).catch((err) => console.error(`[artist card] Charging artist ${expertId}'s new card failed.`, err));
+}
+
+/** Whether the artist has a card saved (needed before they sell tutorials or take bookings). */
+export const hasCard = (expertId: string) => !!artistCard(expertId);

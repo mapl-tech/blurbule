@@ -1,0 +1,246 @@
+import "server-only";
+import { all, one, run } from "./db";
+import { formatUsd } from "./money";
+import { notifyPayout } from "./notifications";
+import { artistCard, artistDebt, unsentShares } from "./payments";
+import { accountProblem, accountWords, inSentence, payoutAccount } from "./payout-account";
+import { cardName } from "./artist-card";
+import { taxProfile } from "./tax";
+import { claimReminder, forgetUnsent } from "./reminders";
+
+// ---------------------------------------------------------------------------------------------
+// When an artist's payment details need them (the user, 2026-12-12: "once an account needs verification or is not valid
+// they should be notified on the site and by email to update their payment method"): the account they're paid into
+// (their bank sent a payout back, or Wise refused one), and the card for what they owe (declined, expired, expiring),
+// plus an account they haven't added while their earnings wait for one, or a card they haven't saved while they sell.
+// Each shows at the top of every Artist portal page (PaymentNote) and beside its form on the Payouts page, and is
+// emailed once when it starts: a refused or returned payout and a declined card where they happen (payouts.ts,
+// payments.collectArtistDebt), a card's expiry and waiting earnings by checkPaymentDetails, run with the money jobs.
+// ---------------------------------------------------------------------------------------------
+
+export type PaymentIssue = {
+  key: "account-returned" | "account-refused" | "no-account" | "no-tax" | "tax-hold" | "card-declined" | "card-expired" | "card-expiring" | "no-card";
+  /** Which form on the Payouts page fixes it. */
+  about: "account" | "tax" | "card";
+  title: string;
+  body: string;
+  href: string;
+  cta: string;
+  /** Payouts or charges are stopped until it's fixed; otherwise a heads-up. */
+  urgent: boolean;
+};
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** A card's "MM/YY" as its year and month. */
+function expiryOf(exp: string | null): [year: number, month: number] | null {
+  const m = /^(\d{2})\/(\d{2})$/.exec(exp ?? "");
+  return m && Number(m[1]) >= 1 && Number(m[1]) <= 12 ? [2000 + Number(m[2]), Number(m[1])] : null;
+}
+
+/** "December 2026", for a card's "12/26". */
+export const expiryWords = (exp: string) => {
+  const e = expiryOf(exp);
+  return e ? `${MONTHS[e[1] - 1]} ${e[0]}` : exp;
+};
+
+/** A card works until the end of the month it expires: "soon" during that month, "expired" after it. */
+export function cardExpiry(exp: string | null, now = new Date()): "expired" | "soon" | null {
+  const e = expiryOf(exp);
+  if (!e) return null;
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth() + 1;
+  if (e[0] < year || (e[0] === year && e[1] < month)) return "expired";
+  return e[0] === year && e[1] === month ? "soon" : null;
+}
+
+/** They owe something and the last try to charge the card they saved was declined. */
+function declinedSince(expertId: string, savedAt: string | null) {
+  const last = one<{ provider_ref: string | null }>(
+    `SELECT provider_ref FROM payments WHERE kind = 'settle' AND user_id = ? AND COALESCE(settle_side, 'artist') = 'artist'
+        AND status IN ('paid','failed') AND created_at >= ? ORDER BY created_at DESC LIMIT 1`,
+    expertId, savedAt ?? "",
+  );
+  return last?.provider_ref === "card-on-file-declined";
+}
+
+/** Whether they sell anything: a published look, or live sessions turned on. A card is needed for both. */
+const selling = (expertId: string) =>
+  !!one(
+    `SELECT 1 FROM expert_profiles e WHERE e.user_id = ? AND (e.live_enabled = 1
+        OR EXISTS (SELECT 1 FROM looks l WHERE l.expert_id = e.user_id AND l.status = 'published' AND l.removed_at IS NULL))`,
+    expertId,
+  );
+
+const ACCOUNT_HREF = "/studio/payouts#account";
+const TAX_HREF = "/studio/payouts#tax";
+const CARD_HREF = "/studio/payouts#card";
+
+/** What needs the artist in their payment details now, the account to pay them first. */
+export function paymentIssues(expertId: string): PaymentIssue[] {
+  const out: PaymentIssue[] = [];
+  const account = payoutAccount(expertId);
+  const problem = account ? accountProblem(account) : null;
+  if (account && problem) {
+    out.push({
+      key: problem === "returned" ? "account-returned" : "account-refused",
+      about: "account",
+      urgent: true,
+      title: problem === "returned" ? "Your bank sent a payout back" : "Wise couldn’t send a payout to your account",
+      body: `Check the details of your ${inSentence(accountWords(account))} and save them again, or add another account. Nothing more is sent until then.`,
+      href: ACCOUNT_HREF,
+      cta: "Update your account",
+    });
+  } else if (!account) {
+    const waiting = unsentShares(expertId);
+    if (waiting > 0) {
+      out.push({
+        key: "no-account",
+        about: "account",
+        urgent: true,
+        title: "Add the account we pay you into",
+        body: `${formatUsd(waiting)} of your earnings is waiting for it. Add a US bank account, or a Wise account if you don’t have one.`,
+        href: ACCOUNT_HREF,
+        cta: "Add your account",
+      });
+    }
+  }
+  const tax = taxProfile(expertId);
+  if (!tax) {
+    const waiting = unsentShares(expertId);
+    if (waiting > 0) {
+      out.push({
+        key: "no-tax",
+        about: "tax",
+        urgent: true,
+        title: "Sign your tax form",
+        body: `${formatUsd(waiting)} of your earnings is waiting for it: a W-9 if you’re a US person, a W-8BEN if you’re not. It takes a few minutes.`,
+        href: TAX_HREF,
+        cta: "Sign your tax form",
+      });
+    }
+  } else if (tax.backup_withholding) {
+    out.push({
+      key: "tax-hold",
+      about: "tax",
+      urgent: true,
+      title: "Our team will be in touch about your tax form",
+      body: "You told us the IRS says you’re subject to backup withholding. We’ll contact you before we send your payouts.",
+      href: TAX_HREF,
+      cta: "See your tax form",
+    });
+  }
+  const card = artistCard(expertId);
+  if (card) {
+    const name = cardName(card);
+    const expiry = cardExpiry(card.card_exp);
+    const owed = artistDebt(expertId);
+    if (expiry === "expired") {
+      out.push({
+        key: "card-expired",
+        about: "card",
+        urgent: true,
+        title: "Your card has expired",
+        body: `Save a new card in place of your ${name}. You need a card that works to publish looks and offer live sessions.`,
+        href: CARD_HREF,
+        cta: "Save a new card",
+      });
+    } else if (owed > 0 && declinedSince(expertId, card.card_saved_at)) {
+      out.push({
+        key: "card-declined",
+        about: "card",
+        urgent: true,
+        title: "We couldn’t charge your card",
+        body: `Your ${name} was declined for the ${formatUsd(owed)} you owe. Save another card and it’s charged straight away, or it comes off your next payouts.`,
+        href: CARD_HREF,
+        cta: "Save another card",
+      });
+    } else if (expiry === "soon") {
+      out.push({
+        key: "card-expiring",
+        about: "card",
+        urgent: false,
+        title: "Your card expires this month",
+        body: `Your ${name} works until the end of ${expiryWords(card.card_exp!)}. Save your new card before then.`,
+        href: CARD_HREF,
+        cta: "Save a new card",
+      });
+    }
+  } else if (selling(expertId)) {
+    out.push({
+      key: "no-card",
+      about: "card",
+      urgent: true,
+      title: "Save a card for any fees",
+      body: "It’s only charged if you owe Blurbule something, like a fee for cancelling a live session. You need one to publish looks and offer live sessions.",
+      href: CARD_HREF,
+      cta: "Save a card",
+    });
+  }
+  return out;
+}
+
+/**
+ * The emails that don't start from something happening: a card about to expire (once, in its last month) and once it has
+ * (once more), and earnings ready to send to an account they haven't added (when it's first ready, then weekly at most).
+ * Run with the money jobs; told on the site (Notifications) and by email (notifyPayout).
+ */
+export async function checkPaymentDetails(now = new Date()) {
+  for (const c of all<{ user_id: string; card_brand: string | null; card_last4: string | null; card_exp: string | null; card_warned: string | null }>(
+    "SELECT user_id, card_brand, card_last4, card_exp, card_warned FROM expert_profiles WHERE card_pm_id IS NOT NULL AND card_exp IS NOT NULL AND left_at IS NULL",
+  )) {
+    const stage = cardExpiry(c.card_exp, now);
+    if (!stage) continue;
+    // Once per card and stage: a new card (other digits or date) starts again.
+    const mark = `${c.card_last4}:${c.card_exp}:${stage}`;
+    if (c.card_warned === mark) continue;
+    run("UPDATE expert_profiles SET card_warned = ? WHERE user_id = ?", mark, c.user_id);
+    const name = cardName(c);
+    const reminder = claimReminder({ kind: "card", refId: c.user_id, userId: c.user_id, step: mark });
+    await notifyPayout(
+      c.user_id,
+      stage === "soon"
+        ? {
+            title: "Your card expires this month",
+            body: `Your ${name} works until the end of ${expiryWords(c.card_exp!)}. Save your new card on the Payouts page, so any fee you owe can still be charged to it.`,
+            path: CARD_HREF,
+            reminder: reminder ?? undefined,
+          }
+        : {
+            title: "Your card has expired",
+            body: `Your ${name} can’t be charged any more. Save a new card on the Payouts page: you need one to publish looks and offer live sessions.`,
+            path: CARD_HREF,
+            reminder: reminder ?? undefined,
+          },
+    );
+    forgetUnsent(reminder);
+  }
+  const weekAgo = new Date(now.getTime() - 7 * 86_400_000).toISOString();
+  for (const a of all<{ expert_id: string }>(
+    `SELECT DISTINCT p.expert_id FROM payments p JOIN expert_profiles e ON e.user_id = p.expert_id
+      WHERE p.kind IN ('video','live') AND p.status IN ('paid','refunded') AND p.transfer_ref IS NULL AND e.left_at IS NULL
+        AND EXISTS (SELECT 1 FROM ledger l WHERE l.payment_id = p.id AND l.type = 'earning' AND l.available_at <= ?)
+        AND (NOT EXISTS (SELECT 1 FROM payout_accounts x WHERE x.expert_id = p.expert_id)
+          OR NOT EXISTS (SELECT 1 FROM tax_profiles t WHERE t.expert_id = p.expert_id))
+        AND (e.account_nudged_at IS NULL OR e.account_nudged_at < ?)`,
+    now.toISOString(), weekAgo,
+  )) {
+    const cents = unsentShares(a.expert_id);
+    if (cents <= 0) continue;
+    const account = !!payoutAccount(a.expert_id);
+    const tax = !!taxProfile(a.expert_id);
+    run("UPDATE expert_profiles SET account_nudged_at = ? WHERE user_id = ?", now.toISOString(), a.expert_id);
+    const reminder = claimReminder({ kind: "payout_details", refId: a.expert_id, userId: a.expert_id, step: now.toISOString().slice(0, 10) });
+    await notifyPayout(a.expert_id, {
+      reminder: reminder ?? undefined,
+      title: `${formatUsd(cents)} is ready to send you`,
+      body: !account && !tax
+        ? "Add the account we pay you into (a US bank account, or a Wise account if you don’t have one) and sign your tax form on the Payouts page. We’ll send it as soon as both are done."
+        : !account
+          ? "Add the account we pay you into on the Payouts page: a US bank account, or a Wise account if you don’t have one. We’ll send it as soon as it’s there."
+          : "Sign your tax form on the Payouts page: a W-9 if you’re a US person, a W-8BEN if you’re not. We’ll send it as soon as it’s signed.",
+      path: !account ? ACCOUNT_HREF : TAX_HREF,
+    });
+    forgetUnsent(reminder);
+  }
+}

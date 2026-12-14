@@ -1,0 +1,88 @@
+"use server";
+
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { after } from "next/server";
+import { endSession, getCurrentUser } from "@/lib/auth";
+import { one, run } from "@/lib/db";
+import { pendingChange, restoreChange, spendChange, storedAccountWords } from "@/lib/confirmations";
+import { blockersFor, deleteChoices, deleteProfile } from "@/lib/profile-delete";
+import { inSentence, storePayoutAccount } from "@/lib/payout-account";
+import { releaseDuePayouts } from "@/lib/payouts";
+import { deleteFace } from "@/lib/queries";
+import { sendVerification } from "@/lib/account";
+import { siteOrigin } from "@/lib/site";
+import { SIDE_COOKIE } from "@/lib/sides";
+
+export type ConfirmState = { error?: string; done?: string; expired?: boolean } | undefined;
+
+/**
+ * The last button on the page a confirmation link opens (lib/confirmations.ts): makes the change the link was for. It
+ * works whether or not they're logged in on this device, as having the link shows the email is theirs, and it checks
+ * again what was checked when they asked: a deletion still needs nothing left to sort out.
+ */
+export async function confirmChange(token: string, _prev: ConfirmState): Promise<ConfirmState> {
+  const c = pendingChange(token);
+  if (!c) return { expired: true };
+  const row = one<{ id: string; email: string; display_name: string; role: string; timezone: string; learns: number; teaches: number; password_hash: string }>(
+    `SELECT id, email, display_name, role, timezone, learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches, password_hash
+       FROM users WHERE id = ?`,
+    c.userId,
+  );
+  if (!row || row.password_hash === "deleted") return { expired: true };
+  const user = { ...row, learns: !!row.learns, teaches: !!row.teaches };
+  // Logged in as them on this device: then they go on to the page that shows the change.
+  const here = (await getCurrentUser())?.id === user.id;
+  const d = c.details;
+
+  if (d.kind === "delete") {
+    if (!deleteChoices(user).includes(d.choice)) return { expired: true };
+    const blockers = blockersFor(user, d.choice);
+    if (blockers.length) return { error: `Nothing was deleted: ${blockers.length === 1 ? blockers[0].text : "there are things to sort out first. Your Account page lists them."}` };
+    if (!spendChange(c.tokenHash)) return { expired: true };
+    deleteProfile(user.id, d.choice);
+    if (d.choice === "account") {
+      if (here) await endSession();
+      redirect("/?closed=1");
+    }
+    if (here) {
+      // Pages both portals share open in the one that's left.
+      (await cookies()).set(SIDE_COOKIE, d.choice === "learner" ? "artist" : "learner", { path: "/", maxAge: 31_536_000, sameSite: "lax" });
+      redirect(`/account?deleted=${d.choice}`);
+    }
+    return { done: d.choice === "learner" ? "Your learner profile is deleted. Your artist profile is just as it was." : "Your artist profile is deleted. Learners who bought your tutorials keep them." };
+  }
+
+  if (d.kind === "payout") {
+    if (!user.teaches) return { expired: true };
+    if (!spendChange(c.tokenHash)) return { expired: true };
+    storePayoutAccount(user.id, d.account);
+    after(() => releaseDuePayouts(user.id).catch((err) => console.error("[payouts] Sending waiting shares failed.", err)));
+    return { done: `Saved. We’ll send your payouts to your ${inSentence(storedAccountWords(d.account))}.` };
+  }
+
+  if (d.kind === "face") {
+    if (!one("SELECT 1 FROM face_profiles WHERE user_id = ? AND side = ?", user.id, d.side)) {
+      spendChange(c.tokenHash);
+      return { done: "Your face data is already deleted." };
+    }
+    if (!spendChange(c.tokenHash)) return { expired: true };
+    deleteFace(user.id, d.side);
+    // The match scores worked out from this face go too: a learner's own matches, or others' notices about an artist.
+    run(`DELETE FROM notifications WHERE kind = 'new_match' AND ${d.side === "artist" ? "expert_id" : "user_id"} = ?`, user.id);
+    if (here) redirect(d.side === "artist" ? "/studio" : "/?deleted=1");
+    return { done: "Your face photo and face data are deleted." };
+  }
+
+  // A new email address: approved by the current one, it now gets its own link.
+  if (one("SELECT 1 FROM users WHERE email = ? AND id != ?", d.newEmail, user.id)) {
+    return { error: `There’s already an account with ${d.newEmail}, so your email address hasn’t changed.` };
+  }
+  if (!spendChange(c.tokenHash)) return { expired: true };
+  const sent = await sendVerification(user, d.newEmail, await siteOrigin(), { change: true });
+  if (!sent) {
+    restoreChange(c.tokenHash, d);
+    return { error: "The email didn’t go through just now. Try again in a few minutes." };
+  }
+  return { done: `Approved. Now open the link we sent to ${d.newEmail} to start using it. Until then, we’ll keep using ${user.email}.` };
+}

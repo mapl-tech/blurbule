@@ -1,0 +1,223 @@
+import "server-only";
+import { all, one, run, newId, nowIso, tx } from "./db";
+import { notifyModeration } from "./notifications";
+import { DETAILS_NEEDED, REPORT_DETAILS_MAX, REPORT_REASONS, type ReportReason, type ReportTargetKind } from "./report-reasons";
+
+// ---------------------------------------------------------------------------------------------
+// Reports, and what our team does about them (the user, 2026-12-11: "report, review and remove content"). Anyone
+// signed in can report a look or an artist; our team sees the open reports on the admin page and takes the look down,
+// hides the artist, or dismisses them. A look taken down leaves the shop, but learners who bought it keep it (the
+// user's choice). Artists are told what was decided and why, never who reported them.
+// ---------------------------------------------------------------------------------------------
+
+/** At most this many reports from one person a day, so the queue can't be flooded. */
+const DAILY_REPORTS = 10;
+
+export type ReportTarget = {
+  kind: ReportTargetKind;
+  lookId: string | null;
+  artistId: string;
+  /** The look's title, or the artist's first name. */
+  title: string;
+  artistName: string;
+};
+
+/** What's being reported, if it can be: a look the reporter can see, or an artist's page. */
+export function reportTarget(viewerId: string | null, q: { look?: string; artist?: string }): ReportTarget | null {
+  if (q.look) {
+    const l = one<{ id: string; title: string; expert_id: string; status: string; removed_at: string | null; name: string }>(
+      `SELECT l.id, l.title, l.expert_id, l.status, l.removed_at, u.display_name AS name
+         FROM looks l JOIN users u ON u.id = l.expert_id WHERE l.id = ?`,
+      q.look,
+    );
+    if (!l || l.removed_at) return null;
+    const bought = viewerId ? !!one("SELECT 1 FROM purchases WHERE user_id = ? AND look_id = ?", viewerId, l.id) : false;
+    if (l.status !== "published" && !bought) return null;
+    return { kind: "look", lookId: l.id, artistId: l.expert_id, title: l.title, artistName: l.name };
+  }
+  if (q.artist) {
+    const a = one<{ id: string; name: string }>(
+      `SELECT u.id, u.display_name AS name FROM users u JOIN expert_profiles e ON e.user_id = u.id
+        WHERE u.id = ? AND u.artist_since IS NOT NULL AND e.hidden_at IS NULL`,
+      q.artist,
+    );
+    return a ? { kind: "artist", lookId: null, artistId: a.id, title: a.name, artistName: a.name } : null;
+  }
+  return null;
+}
+
+/** When this person last reported the same thing, if our team hasn't dealt with it yet. */
+export function openReportBy(reporterId: string, t: ReportTarget) {
+  return one<{ created_at: string }>(
+    `SELECT created_at FROM reports
+      WHERE reporter_id = ? AND artist_id = ? AND look_id IS ? AND status = 'open' ORDER BY created_at DESC LIMIT 1`,
+    reporterId, t.artistId, t.lookId,
+  );
+}
+
+/** Files a report. Answers why it couldn't be, in the reporter's words, or null once it's in. */
+export function fileReport(reporterId: string, t: ReportTarget, reason: ReportReason, details: string): string | null {
+  if (t.artistId === reporterId) return t.kind === "look" ? "You can’t report your own look." : "You can’t report yourself.";
+  if (!(REPORT_REASONS[reason].for as readonly ReportTargetKind[]).includes(t.kind)) return "Choose what’s wrong.";
+  const words = details.trim().slice(0, REPORT_DETAILS_MAX);
+  if (DETAILS_NEEDED.includes(reason) && words.length < 10) {
+    return reason === "copyright" ? "Tell us whose work it copies, and where the original is." : "Tell us what’s wrong, in a few words.";
+  }
+  if (openReportBy(reporterId, t)) return null;
+  const today = one<{ n: number }>("SELECT COUNT(*) AS n FROM reports WHERE reporter_id = ? AND created_at > ?", reporterId, new Date(Date.now() - 86_400_000).toISOString())!.n;
+  if (today >= DAILY_REPORTS) return "You’ve sent a lot of reports today. Please try again tomorrow, or write to us on our Contact us page.";
+  run(
+    "INSERT INTO reports (id, reporter_id, artist_id, look_id, reason, details) VALUES (?, ?, ?, ?, ?, ?)",
+    newId(), reporterId, t.artistId, t.lookId, reason, words,
+  );
+  return null;
+}
+
+export type OpenReport = { id: string; reason: ReportReason; details: string; created_at: string; reporter: string | null; reporter_email: string | null };
+export type ReportGroup = {
+  kind: ReportTargetKind;
+  lookId: string | null;
+  artistId: string;
+  title: string;
+  artistName: string;
+  artistEmail: string;
+  /** The look is on sale (published), or the artist is on show, so there's something to take down. */
+  live: boolean;
+  reports: OpenReport[];
+};
+
+/** The open reports, one group for each look or artist, the one reported first at the top. */
+export function openReportGroups(): ReportGroup[] {
+  const rows = all<OpenReport & { look_id: string | null; artist_id: string; look_title: string | null; look_status: string | null; artist_name: string; artist_email: string; artist_hidden: string | null }>(
+    `SELECT r.id, r.reason, r.details, r.created_at, r.look_id, r.artist_id,
+            rp.display_name AS reporter, rp.email AS reporter_email,
+            l.title AS look_title, l.status AS look_status,
+            a.display_name AS artist_name, a.email AS artist_email, e.hidden_at AS artist_hidden
+       FROM reports r
+       JOIN users a ON a.id = r.artist_id
+       LEFT JOIN expert_profiles e ON e.user_id = r.artist_id
+       LEFT JOIN looks l ON l.id = r.look_id
+       LEFT JOIN users rp ON rp.id = r.reporter_id AND rp.password_hash != 'deleted'
+      WHERE r.status = 'open'
+      ORDER BY r.created_at`,
+  );
+  const groups = new Map<string, ReportGroup>();
+  for (const r of rows) {
+    const key = r.look_id ? `look:${r.look_id}` : `artist:${r.artist_id}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = {
+        kind: r.look_id ? "look" : "artist",
+        lookId: r.look_id,
+        artistId: r.artist_id,
+        title: r.look_id ? (r.look_title ?? "A look") : r.artist_name,
+        artistName: r.artist_name,
+        artistEmail: r.artist_email,
+        live: r.look_id ? r.look_status === "published" : !r.artist_hidden,
+        reports: [],
+      };
+      groups.set(key, g);
+    }
+    g.reports.push({ id: r.id, reason: r.reason, details: r.details, created_at: r.created_at, reporter: r.reporter, reporter_email: r.reporter_email });
+  }
+  return [...groups.values()];
+}
+
+/** Looks our team took down, the latest first: what they were told, so a look can be put back. */
+export function removedLooks() {
+  return all<{ id: string; title: string; removed_at: string; removed_note: string | null; artist: string; buyers: number }>(
+    `SELECT l.id, l.title, l.removed_at, l.removed_note, u.display_name AS artist,
+            (SELECT COUNT(*) FROM purchases p WHERE p.look_id = l.id) AS buyers
+       FROM looks l JOIN users u ON u.id = l.expert_id
+      WHERE l.removed_at IS NOT NULL ORDER BY l.removed_at DESC LIMIT 50`,
+  );
+}
+
+const handled = (status: "actioned" | "dismissed", by: string) => ({ status, at: nowIso(), by });
+
+/**
+ * Takes a published look down: it leaves the shop and its artist can't publish it again, but learners who bought it
+ * keep it. Its open reports are closed, and its artist is told why.
+ */
+export async function takeDownLook(lookId: string, note: string, adminId: string) {
+  const l = one<{ expert_id: string; title: string; status: string; removed_at: string | null }>("SELECT expert_id, title, status, removed_at FROM looks WHERE id = ?", lookId);
+  if (!l || l.removed_at || l.status !== "published") return false;
+  const h = handled("actioned", adminId);
+  tx(() => {
+    run("UPDATE looks SET status = 'draft', removed_at = ?, removed_note = ? WHERE id = ?", h.at, note, lookId);
+    run("UPDATE reports SET status = ?, handled_at = ?, handled_by = ? WHERE look_id = ? AND status = 'open'", h.status, h.at, h.by, lookId);
+  });
+  await notifyModeration(l.expert_id, {
+    title: `Our team took down “${l.title}”`,
+    body: `${note} It’s no longer on show or for sale, and learners who bought it can still watch it. If you think we got this wrong, reply to our email and we’ll look again.`,
+    path: `/studio/looks/${lookId}`,
+    lookId,
+  });
+  return true;
+}
+
+/** Puts a look our team took down back on sale, as it was, and tells its artist. */
+export async function restoreLook(lookId: string) {
+  const l = one<{ expert_id: string; title: string; removed_at: string | null }>("SELECT expert_id, title, removed_at FROM looks WHERE id = ?", lookId);
+  if (!l?.removed_at) return false;
+  run("UPDATE looks SET status = 'published', removed_at = NULL, removed_note = NULL WHERE id = ?", lookId);
+  await notifyModeration(l.expert_id, {
+    title: `“${l.title}” is back on Blurbule`,
+    body: "Our team looked again and put it back. Learners can find and unlock it as before.",
+    path: `/studio/looks/${lookId}`,
+    lookId,
+  });
+  return true;
+}
+
+/**
+ * Hides an artist after reports about them: no matches, page, sales or new bookings until our team shows them again
+ * (the same as after a missed session). Their booked sessions still go ahead and buyers keep their tutorials.
+ */
+export async function hideReportedArtist(artistId: string, note: string, adminId: string) {
+  const a = one<{ hidden_at: string | null }>("SELECT hidden_at FROM expert_profiles WHERE user_id = ?", artistId);
+  if (!a || a.hidden_at) return false;
+  const h = handled("actioned", adminId);
+  tx(() => {
+    run("UPDATE expert_profiles SET hidden_at = ?, hidden_booking_id = NULL, hidden_note = ? WHERE user_id = ?", h.at, note, artistId);
+    run("UPDATE reports SET status = ?, handled_at = ?, handled_by = ? WHERE artist_id = ? AND look_id IS NULL AND status = 'open'", h.status, h.at, h.by, artistId);
+  });
+  await notifyModeration(artistId, {
+    title: "Your artist page is hidden for now",
+    body: `${note} Learners can’t see your page or tutorials while our team looks into it. Your booked sessions still go ahead, and learners who bought your tutorials keep them. Reply to our email if you’d like to tell us your side.`,
+    path: `/experts/${artistId}`,
+    lookId: null,
+  });
+  return true;
+}
+
+/** Tells an artist hidden after a report that learners can see them again (bookings.showArtistAgain shows them). */
+export async function tellArtistShownAgain(artistId: string) {
+  await notifyModeration(artistId, {
+    title: "Learners can see your artist page again",
+    body: "Our team has finished looking into the report. Your page and tutorials are back on show.",
+    path: `/experts/${artistId}`,
+    lookId: null,
+  });
+}
+
+/** Closes the open reports about a look or an artist without doing anything: our team found nothing wrong. How many. */
+export function dismissReports(target: { lookId: string | null; artistId: string }, adminId: string) {
+  const h = handled("dismissed", adminId);
+  const done = target.lookId
+    ? run("UPDATE reports SET status = ?, handled_at = ?, handled_by = ? WHERE look_id = ? AND status = 'open'", h.status, h.at, h.by, target.lookId)
+    : run("UPDATE reports SET status = ?, handled_at = ?, handled_by = ? WHERE artist_id = ? AND look_id IS NULL AND status = 'open'", h.status, h.at, h.by, target.artistId);
+  return Number(done.changes);
+}
+
+/** Closes one report: our team dealt with it ('actioned'), or found nothing wrong ('dismissed'). */
+export function closeReport(reportId: string, status: "actioned" | "dismissed", adminId: string) {
+  const h = handled(status, adminId);
+  return Number(run("UPDATE reports SET status = ?, handled_at = ?, handled_by = ? WHERE id = ? AND status = 'open'", h.status, h.at, h.by, reportId).changes) > 0;
+}
+
+/** Closes the open reports about a look once our team has acted on it (hidden it, or taken it off sale until it's fixed). */
+export function closeLookReports(lookId: string, adminId: string) {
+  const h = handled("actioned", adminId);
+  run("UPDATE reports SET status = ?, handled_at = ?, handled_by = ? WHERE look_id = ? AND status = 'open'", h.status, h.at, h.by, lookId);
+}

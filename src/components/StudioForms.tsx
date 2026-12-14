@@ -1,0 +1,946 @@
+"use client";
+
+import Link from "next/link";
+import { useActionForm } from "./useActionForm";
+import { useMemo, useRef, useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
+import {
+  saveExpertProfile,
+  saveLookDetails,
+  addProduct,
+  publishLook,
+  saveLiveSettings,
+  type FormState,
+} from "@/app/actions/studio";
+import { prepareImage } from "./PhotoSlot";
+import { PhotoSource } from "./PhotoSource";
+import { cap } from "@/lib/text";
+import { EXPERT_FEE_RATE } from "@/lib/money";
+import { BIO_MAX, LOOK_TAGS_MAX, STYLES_MAX } from "@/lib/profile-limits";
+import { LIVE_LENGTHS } from "@/lib/look-kinds";
+import { LENGTH_GRACE_SECONDS, VIDEO_LIMITS } from "@/lib/video-limits";
+import { CHECKLIST_PROBLEM, TUTORIAL_CHECKLIST } from "@/lib/checklist-items";
+import { ChecklistBoxes, useTicks } from "./Checklists";
+
+function Status({ state }: { state: FormState }) {
+  if (state?.error) return <p className="notice notice-error" role="alert">{state.error}</p>;
+  if (state?.ok) return <p className="notice notice-success" role="status">{state.ok}</p>;
+  return null;
+}
+
+function Err({ msg, id }: { msg?: string; id: string }) {
+  return msg ? (
+    <p id={id} className="mt-1.5 text-label text-danger" role="alert">
+      {msg}
+    </p>
+  ) : null;
+}
+
+/**
+ * A price an artist sets, with what's taken from it: the 10% service fee and their share of card processing (the user,
+ * 2026-12-12: "artists should know that we deduct 10% service fee and processing fees from how much they charge").
+ * Still no take-home amount (2026-12-11: "dont specify ANYWHERE how much they receive").
+ */
+function PriceField({ id, name = "price", label, defaultValue, placeholder, error }: { id: string; name?: string; label: string; defaultValue: string; placeholder: string; error?: string }) {
+  return (
+    <div>
+      <label htmlFor={id} className="field-label">{label}</label>
+      <input
+        id={id}
+        name={name}
+        defaultValue={defaultValue}
+        className="input tabular-nums"
+        inputMode="decimal"
+        placeholder={placeholder}
+        aria-describedby={`${id}-hint ${id}-err`}
+        aria-invalid={error ? true : undefined}
+      />
+      <p id={`${id}-hint`} className="field-hint">
+        We deduct a {Math.round(EXPERT_FEE_RATE * 100)}% service fee and your share of the card processing fee from this price, and any taxes that apply.
+      </p>
+      <Err id={`${id}-err`} msg={error} />
+    </div>
+  );
+}
+
+// ---------- Profile ----------
+
+export function ExpertProfileForm({
+  firstName,
+  bio,
+  years,
+  specialties,
+  tags,
+}: {
+  firstName: string;
+  bio: string;
+  /** Null until the artist has saved their profile, so the field starts empty rather than claiming 0. */
+  years: number | null;
+  specialties: string[];
+  tags: string[];
+}) {
+  const [state, action, pending] = useActionForm<FormState, FormData>(saveExpertProfile, undefined);
+  const fe = state?.fieldErrors ?? {};
+  const [bioLength, setBioLength] = useState(bio.length);
+  return (
+    <form onSubmit={action} className="flex flex-col gap-6">
+      <p className="text-small text-ink-2">
+        Learners see your first name, <span className="font-semibold text-ink">{firstName}</span>. Your last name stays private.{" "}
+        <Link href="/account#names" className="link font-semibold">
+          Change your name
+        </Link>
+      </p>
+      <div>
+        <label htmlFor="bio" className="field-label">About you</label>
+        <textarea
+          id="bio"
+          name="bio"
+          defaultValue={bio}
+          maxLength={BIO_MAX}
+          onChange={(e) => setBioLength(e.target.value.length)}
+          className="input"
+          rows={3}
+          aria-describedby="bio-hint bio-count bio-err"
+          aria-invalid={!!fe.bio}
+        />
+        <div className="flex items-start justify-between gap-4">
+          <p id="bio-hint" className="field-hint">Whatever you’d like learners to know about you, in English.</p>
+          {/* The count, out of the most it takes: read with the field, and bolder once it's full. */}
+          <p id="bio-count" className={`field-hint shrink-0 tabular-nums ${bioLength >= BIO_MAX ? "font-semibold text-rose-800" : ""}`}>
+            {bioLength} of {BIO_MAX}
+          </p>
+        </div>
+        <Err id="bio-err" msg={fe.bio} />
+      </div>
+      <div className="max-w-[200px]">
+        <label htmlFor="years" className="field-label">Years doing makeup</label>
+        <input
+          id="years"
+          name="years"
+          type="number"
+          min={0}
+          max={70}
+          defaultValue={years ?? ""}
+          className="input"
+          inputMode="numeric"
+          aria-describedby="years-hint years-err"
+          aria-invalid={!!fe.years}
+        />
+        <p id="years-hint" className="field-hint">Under a year? Enter 0.</p>
+        <Err id="years-err" msg={fe.years} />
+      </div>
+      <PickUpTo id="spec" name="specialties" legend="Styles you’re known for" options={tags} initial={specialties} max={STYLES_MAX} error={fe.specialties} />
+      <Status state={state} />
+      <button className="btn btn-primary self-start" disabled={pending}>{pending ? "Saving…" : "Save profile"}</button>
+    </form>
+  );
+}
+
+/**
+ * Chips to tick, up to a limit: once it's reached, the rest wait until one is unticked, and the line under the label
+ * says where you are as it changes. The artist's styles and a look's style tags both use it.
+ */
+function PickUpTo({ id, name, legend, options, initial, max, error }: { id: string; name: string; legend: string; options: string[]; initial: string[]; max: number; error?: string }) {
+  // Only choices still on offer count: one taken off the list has no chip to untick.
+  const [picked, setPicked] = useState(() => initial.filter((t) => options.includes(t)));
+  const full = picked.length >= max;
+  return (
+    <fieldset aria-describedby={`${id}-hint ${id}-err`}>
+      <legend className="field-label">{legend}</legend>
+      <p id={`${id}-hint`} className="field-hint !mt-0 mb-3" aria-live="polite">
+        {picked.length > max
+          ? `Pick up to ${max}: untick ${picked.length - max} to save.`
+          : full
+            ? `That’s your ${max}. Untick one to choose another.`
+            : picked.length
+              ? `Pick up to ${max}. ${picked.length} chosen so far.`
+              : `Pick up to ${max}.`}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {options.map((t) => {
+          const on = picked.includes(t);
+          return (
+            <label key={t} className="option-pill">
+              <input
+                type="checkbox"
+                name={name}
+                value={t}
+                checked={on}
+                disabled={!on && full}
+                onChange={(e) => setPicked((p) => (e.target.checked ? [...p, t] : p.filter((x) => x !== t)))}
+                className="sr-only"
+              />
+              {cap(t)}
+            </label>
+          );
+        })}
+      </div>
+      <Err id={`${id}-err`} msg={error} />
+    </fieldset>
+  );
+}
+
+// ---------- Look details ----------
+
+/** One way of teaching a look: a tick with what it means, and its own fields once ticked. */
+function TeachOption({ name, checked, onChange, title, hint, children }: { name: string; checked: boolean; onChange: (v: boolean) => void; title: string; hint: string; children: React.ReactNode }) {
+  return (
+    <div className={`rounded-[18px] border p-4 transition-colors md:p-5 ${checked ? "border-rose-400 bg-blush-100/50" : "border-line"}`}>
+      <label className="flex cursor-pointer items-start gap-3">
+        <input type="checkbox" name={name} checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-[var(--berry)]" />
+        <span>
+          <span className="block font-semibold text-ink">{title}</span>
+          <span className="mt-0.5 block text-small text-ink-2">{hint}</span>
+        </span>
+      </label>
+      {checked && <div className="mt-4 grid gap-5 sm:grid-cols-2 sm:pl-8">{children}</div>}
+    </div>
+  );
+}
+
+export function LookDetailsForm({
+  lookId,
+  look,
+  tags,
+  kinds,
+  liveOn,
+  published,
+}: {
+  lookId: string;
+  look: { title: string; kind: string; difficulty: string; price: string; tags: string[]; sellTutorial: boolean; sellLive: boolean; liveMinutes: number | null; livePrice: string };
+  tags: string[];
+  kinds: readonly { value: string; label: string; hint: string }[];
+  /** Whether live sessions are on (Availability page): a look taught live can only be booked then. */
+  liveOn: boolean;
+  /** A published look saves only when complete; a draft saves whatever is filled in. */
+  published: boolean;
+}) {
+  const action = useMemo(() => saveLookDetails.bind(null, lookId), [lookId]);
+  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined);
+  const fe = state?.fieldErrors ?? {};
+  const [tutorial, setTutorial] = useState(look.sellTutorial);
+  const [live, setLive] = useState(look.sellLive);
+  const [kind, setKind] = useState(look.kind);
+  return (
+    <form onSubmit={formAction} className="flex flex-col gap-6">
+      <div>
+        <label htmlFor="title" className="field-label">Name of the look</label>
+        <input id="title" name="title" defaultValue={look.title === "Untitled look" ? "" : look.title} placeholder="e.g. Soft glam for a night out" className="input" aria-describedby="title-err" />
+        <Err id="title-err" msg={fe.title} />
+      </div>
+      <div className="grid gap-5 sm:grid-cols-2">
+        <div>
+          <label htmlFor="kind" className="field-label">What it covers</label>
+          <select id="kind" name="kind" value={kind} onChange={(e) => setKind(e.target.value)} className="input" aria-describedby="kind-hint">
+            {kinds.map((k) => (
+              <option key={k.value} value={k.value}>{k.label}</option>
+            ))}
+          </select>
+          <p id="kind-hint" className="field-hint">
+            {kind === "full"
+              ? "The whole face. Full looks are how learners who share your features find you."
+              : `${kinds.find((k) => k.value === kind)?.hint ?? ""} Sold the same way and shown on your page, but only full looks are used for matching.`}
+          </p>
+        </div>
+        <div>
+          <label htmlFor="difficulty" className="field-label">Difficulty</label>
+          <select id="difficulty" name="difficulty" defaultValue={look.difficulty} className="input">
+            <option value="beginner">Beginner</option>
+            <option value="intermediate">Intermediate</option>
+            <option value="advanced">Advanced</option>
+          </select>
+        </div>
+      </div>
+      <PickUpTo id="tags" name="tags" legend="Style tags" options={tags} initial={look.tags} max={LOOK_TAGS_MAX} error={fe.tags} />
+      <fieldset className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0" aria-describedby="teach-err">
+        <legend className="field-label mb-1">How you’ll teach it</legend>
+        <TeachOption
+          name="sellTutorial"
+          checked={tutorial}
+          onChange={setTutorial}
+          title="Video tutorial"
+          hint="Learners unlock your recorded video and keep it."
+        >
+          <PriceField id="price" label="Price for the tutorial (USD)" defaultValue={look.price} placeholder="20.00" error={fe.price} />
+        </TeachOption>
+        <TeachOption
+          name="sellLive"
+          checked={live}
+          onChange={setLive}
+          title="Live session"
+          hint="You do this look on your own face while one learner watches and asks questions."
+        >
+          <div>
+            <label htmlFor="liveMinutes" className="field-label">Session length</label>
+            <select id="liveMinutes" name="liveMinutes" defaultValue={look.liveMinutes ?? 45} className="input" aria-describedby="liveMinutes-hint liveMinutes-err">
+              {LIVE_LENGTHS.map((m) => <option key={m} value={m}>{m} minutes</option>)}
+            </select>
+            <p id="liveMinutes-hint" className="field-hint">Long enough to finish the look. Sessions end at the booked time.</p>
+            <Err id="liveMinutes-err" msg={fe.liveMinutes} />
+          </div>
+          <PriceField id="livePrice" name="livePrice" label="Price per session (USD)" defaultValue={look.livePrice} placeholder="45.00" error={fe.livePrice} />
+          {!liveOn && (
+            <p className="notice notice-info text-small sm:col-span-2">
+              Learners can book it once live sessions are on.{" "}
+              <Link href="/studio/live" className="link font-semibold">Turn them on</Link>
+            </p>
+          )}
+        </TeachOption>
+        <Err id="teach-err" msg={fe.teach} />
+      </fieldset>
+      <Status state={state} />
+      <div className="flex flex-wrap items-center gap-3">
+        <button className="btn btn-primary" disabled={pending}>{pending ? "Saving…" : published ? "Save changes" : "Save draft"}</button>
+        {!published && <p className="text-small text-ink-2">Save any time: only you can see it until you publish.</p>}
+      </div>
+    </form>
+  );
+}
+
+// ---------- Media ----------
+
+function upload(url: string, body: Blob, onProgress: (p: number) => void): Promise<{ ok: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    xhr.setRequestHeader("Content-Type", body.type);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      let body: { error?: string } = {};
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {}
+      resolve({ ok: xhr.status < 300, error: body.error });
+    };
+    xhr.onerror = () => resolve({ ok: false, error: "Upload failed. Check your connection and try again." });
+    xhr.send(body);
+  });
+}
+
+/** A look's two photos: what each is called, and how the camera asks for it. */
+const LOOK_PHOTOS = {
+  before: {
+    label: "Before",
+    what: "your bare face, no makeup",
+    alt: "You bare-faced, before the look",
+    title: "Photograph your bare face",
+    tip: "No makeup. Face a window and look straight at the camera.",
+  },
+  front: {
+    label: "After",
+    what: "the finished look",
+    alt: "You wearing the finished look",
+    title: "Photograph the finished look",
+    tip: "Same spot and light as your before photo, looking straight at the camera.",
+  },
+} as const;
+type LookPhotoSlot = keyof typeof LOOK_PHOTOS;
+type SlotState = { preview: string | null; msg: string; busy: boolean };
+
+/**
+ * A look's before and after photos, straight on: the artist bare-faced, then wearing the look. Learners see the two
+ * side by side, so they show here the way learners will see them, with a row under the pair to take or upload each.
+ * They're taken for this look: the photo from making a face profile is never shown. Each saves as soon as it's ready.
+ */
+export function LookPhotos({ lookId, before, after }: { lookId: string; before: string | null; after: string | null }) {
+  const router = useRouter();
+  const start = (url: string | null): SlotState => ({ preview: url, msg: url ? "Added" : "Not added yet", busy: false });
+  const [slots, setSlots] = useState<Record<LookPhotoSlot, SlotState>>({ before: start(before), front: start(after) });
+  const update = (slot: LookPhotoSlot, next: Partial<SlotState>) => setSlots((s) => ({ ...s, [slot]: { ...s[slot], ...next } }));
+
+  async function onFile(slot: LookPhotoSlot, f: File) {
+    update(slot, { busy: true, msg: "Preparing…" });
+    try {
+      const img = await prepareImage(f);
+      update(slot, { preview: img.url, msg: "Uploading…" });
+      const res = await upload(`/api/looks/${lookId}/media?slot=${slot}`, img.blob, (p) => update(slot, { msg: `Uploading… ${Math.round(p * 100)}%` }));
+      update(slot, { msg: res.ok ? "Added" : res.error ?? "Upload failed. Try again." });
+      if (res.ok) router.refresh();
+    } catch {
+      update(slot, { msg: "We couldn't open that image. Try a JPG or PNG." });
+    }
+    update(slot, { busy: false });
+  }
+
+  const order = ["before", "front"] as const;
+  // One bold button at a time: taking the first photo still missing, before first.
+  const next = order.find((slot) => !slots[slot].preview);
+  return (
+    <div className="flex flex-col gap-8">
+      {/* The pair, as on learners' cards: one photo cut in two, round outer corners and tight inner ones. */}
+      <div className="grid max-w-[24rem] grid-cols-2 gap-1.5">
+        {order.map((slot, i) => (
+          <figure
+            key={slot}
+            className="relative aspect-[4/5] overflow-hidden bg-blush-100"
+            style={{ borderRadius: i === 0 ? "22px 6px 6px 22px" : "6px 22px 22px 6px" }}
+          >
+            {slots[slot].preview ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={slots[slot].preview!} alt={LOOK_PHOTOS[slot].alt} className="absolute inset-0 size-full object-cover" />
+            ) : (
+              <span className="flex size-full items-center justify-center border border-dashed border-line-strong/60 p-4 text-center text-label text-ink-3" style={{ borderRadius: "inherit" }}>
+                No photo yet
+              </span>
+            )}
+            <figcaption className="photo-tag">{LOOK_PHOTOS[slot].label}</figcaption>
+          </figure>
+        ))}
+      </div>
+      {order.map((slot) => {
+        const s = slots[slot];
+        const copy = LOOK_PHOTOS[slot];
+        return (
+          <div key={slot} role="group" aria-labelledby={`photo-${slot}`} className="border-t border-line pt-5">
+            <h3 id={`photo-${slot}`} className="text-body text-ink-2">
+              <span className="font-semibold text-ink">{copy.label}:</span> {copy.what}
+            </h3>
+            <div className="mt-3">
+              <PhotoSource
+                onFile={(f) => onFile(slot, f)}
+                title={copy.title}
+                tip={copy.tip}
+                guide
+                take={s.preview ? "Retake" : "Take a photo"}
+                upload={s.preview ? "Upload a new one" : "Upload a photo"}
+                primary={slot === next ? "take" : "none"}
+                disabled={s.busy}
+                stack
+              />
+            </div>
+            <p className="mt-2 text-small text-ink-2" aria-live="polite">
+              {s.msg}
+            </p>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** How long a video file is, read by the browser before it's uploaded; null if this browser can't tell. */
+function readDuration(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    const v = document.createElement("video");
+    const url = URL.createObjectURL(file);
+    let settled = false;
+    const done = (d: number | null) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      resolve(d);
+    };
+    v.preload = "metadata";
+    v.onloadedmetadata = () => done(Number.isFinite(v.duration) && v.duration > 0 ? v.duration : null);
+    v.onerror = () => done(null);
+    setTimeout(() => done(null), 8000);
+    v.src = url;
+  });
+}
+
+/** Bytes as people read them: "312 MB", "1.2 GB". */
+function sizeLabel(bytes: number) {
+  return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+}
+
+/** "about 4 minutes left", "less than a minute left". Empty until there's a fair guess. */
+function timeLeft(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < 60) return "less than a minute left";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `about ${minutes} minute${minutes === 1 ? "" : "s"} left`;
+  const hours = Math.floor(minutes / 60);
+  return `about ${hours} hour${hours === 1 ? "" : "s"}${minutes % 60 >= 5 ? ` ${minutes % 60} min` : ""} left`;
+}
+
+/** An unfinished upload this browser started, so the page can offer to carry it on. */
+type Unfinished = { id: string; name: string; size: number };
+const unfinishedKey = (lookId: string) => `blurbule-upload:${lookId}`;
+
+function readUnfinished(lookId: string): Unfinished | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(unfinishedKey(lookId)) ?? "null");
+    return saved && typeof saved.id === "string" && typeof saved.name === "string" && typeof saved.size === "number" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => {
+      clearTimeout(t);
+      reject(new DOMException("Stopped", "AbortError"));
+    });
+  });
+
+const backOnline = (signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (navigator.onLine) return resolve();
+    const done = () => {
+      window.removeEventListener("online", done);
+      resolve();
+    };
+    window.addEventListener("online", done);
+    signal.addEventListener("abort", () => {
+      window.removeEventListener("online", done);
+      reject(new DOMException("Stopped", "AbortError"));
+    });
+  });
+
+/** Sends one piece of a video, reporting how much of it has gone. */
+function sendPiece(id: string, offset: number, piece: Blob, onSent: (bytes: number) => void, signal: AbortSignal) {
+  return new Promise<{ status: number; body: { received?: number; done?: boolean; error?: string } }>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `/api/uploads/${id}`);
+    xhr.setRequestHeader("Upload-Offset", String(offset));
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.timeout = 120_000;
+    xhr.upload.onprogress = (e) => onSent(e.loaded);
+    xhr.onload = () => {
+      let body = {};
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {}
+      resolve({ status: xhr.status, body });
+    };
+    xhr.onerror = xhr.ontimeout = () => reject(new Error("network"));
+    xhr.onabort = () => reject(new DOMException("Stopped", "AbortError"));
+    signal.addEventListener("abort", () => xhr.abort());
+    xhr.send(piece);
+  });
+}
+
+type Sending = { sent: number; size: number; offline: boolean; startedAt: number; startBytes: number; rate: number };
+
+/** The upload with more of it sent, and how fast it's going (bytes a second) since this visit's first piece. */
+function progressed(s: Sending, sent: number, now: number): Sending {
+  const elapsed = (now - s.startedAt) / 1000;
+  return { ...s, sent, rate: elapsed > 3 ? (sent - s.startBytes) / elapsed : 0 };
+}
+
+/**
+ * Uploads a tutorial video in pieces (api/uploads), carrying on from the last piece that arrived after a dropped
+ * connection, a reload or a closed laptop, then hands it to our server to compress. The player itself is in the
+ * chapters editor above this. While the server compresses a new video, this shows how far it has got. A look on sale, or
+ * off sale until it's fixed, takes a new video only once its artist has ticked the checklist (lib/checklists.ts).
+ */
+export function VideoUploader({
+  lookId,
+  hasVideo,
+  processing,
+  failed,
+  tickFirst = null,
+}: {
+  lookId: string;
+  hasVideo: boolean;
+  /** The checklist comes before the upload: the look is on sale ("published"), or off sale until it's fixed ("held"). */
+  tickFirst?: "published" | "held" | null;
+  /** Our server is compressing a new video for this look: how far it has got (0–1), or null while it waits its turn. */
+  processing: { progress: number | null } | null;
+  /** Why the last video couldn't be used, if it couldn't. */
+  failed: string | null;
+}) {
+  const router = useRouter();
+  const [sending, setSending] = useState<Sending | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [unfinished, setUnfinished] = useState<(Unfinished & { received: number }) | null>(null);
+  const stopRef = useRef<{ controller: AbortController; id: string | null } | null>(null);
+  const [ticked, toggle] = useTicks();
+  const [asking, setAsking] = useState(false);
+  const allTicked = TUTORIAL_CHECKLIST.every((i) => ticked.has(i.id));
+
+  // An upload this browser didn't finish, if the server still has it: offered to carry on.
+  useEffect(() => {
+    const saved = readUnfinished(lookId);
+    if (!saved) return;
+    let live = true;
+    fetch(`/api/uploads/${saved.id}`)
+      .then(async (res) => {
+        if (!live) return;
+        if (res.status === 404) return localStorage.removeItem(unfinishedKey(lookId));
+        if (res.ok) {
+          const { received } = (await res.json()) as { received: number };
+          setUnfinished({ ...saved, received });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [lookId]);
+
+  // While our server compresses the video, the page checks back every few seconds.
+  const isProcessing = !!processing;
+  useEffect(() => {
+    if (!isProcessing) return;
+    const t = setInterval(() => router.refresh(), 4000);
+    return () => clearInterval(t);
+  }, [isProcessing, router]);
+
+  // Leaving mid-upload asks first. It can be carried on later, but it's easy to close a tab by accident.
+  useEffect(() => {
+    if (!sending) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [sending]);
+
+  async function upload(file: File) {
+    setError(null);
+    const seconds = await readDuration(file);
+    if (file.size > VIDEO_LIMITS.uploadBytes) return setError("That video is over 4 GB. Export it at a lower quality, or trim it, and upload it again.");
+    if (seconds && seconds > VIDEO_LIMITS.seconds + LENGTH_GRACE_SECONDS) {
+      return setError(`That video is ${Math.round(seconds / 60)} minutes long. Tutorials can be up to 45 minutes, so trim it and upload it again.`);
+    }
+    const controller = new AbortController();
+    stopRef.current = { controller, id: null };
+    const { signal } = controller;
+    try {
+      const res = await fetch("/api/uploads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lookId, name: file.name, size: file.size, type: file.type, seconds, ...(tickFirst ? { checklist: [...ticked] } : {}) }),
+        signal,
+      });
+      const start = (await res.json().catch(() => ({}))) as { id?: string; received?: number; chunkBytes?: number; error?: string };
+      if (!res.ok || !start.id) return setError(start.error ?? "The upload couldn't start. Try again.");
+      stopRef.current.id = start.id;
+      setAsking(false);
+      localStorage.setItem(unfinishedKey(lookId), JSON.stringify({ id: start.id, name: file.name, size: file.size }));
+      setUnfinished(null);
+      let offset = start.received ?? 0;
+      const piece = start.chunkBytes ?? 8 * 1024 ** 2;
+      setSending({ sent: offset, size: file.size, offline: false, startedAt: Date.now(), startBytes: offset, rate: 0 });
+      let failures = 0;
+      while (offset < file.size) {
+        if (!navigator.onLine) {
+          setSending((s) => s && { ...s, offline: true });
+          await backOnline(signal);
+          setSending((s) => s && { ...s, offline: false });
+        }
+        try {
+          const from = offset;
+          const onSent = (n: number) => {
+            const now = Date.now();
+            setSending((s) => s && progressed(s, from + n, now));
+          };
+          const sent = await sendPiece(start.id, from, file.slice(from, from + piece), onSent, signal);
+          if (sent.status === 409 && typeof sent.body.received === "number") {
+            offset = sent.body.received;
+            continue;
+          }
+          if (sent.status >= 500) throw new Error("server");
+          if (sent.status >= 400) {
+            if (sent.status === 404) localStorage.removeItem(unfinishedKey(lookId));
+            return setError(sent.body.error ?? "The upload stopped. Choose the video again.");
+          }
+          offset = sent.body.received ?? from + piece;
+          failures = 0;
+          setSending((s) => s && { ...s, sent: offset, offline: false });
+        } catch (err) {
+          if (signal.aborted) throw err;
+          if (++failures > 8) {
+            return setError("The upload stopped. Check your connection, then choose the same video to carry on where it left off.");
+          }
+          setSending((s) => s && { ...s, offline: true });
+          await pause(Math.min(30_000, 1000 * 2 ** (failures - 1)), signal);
+          // The piece may have arrived even though the answer didn't: ask where the upload has got to.
+          const at = await fetch(`/api/uploads/${start.id}`, { signal }).catch(() => null);
+          if (at?.ok) offset = ((await at.json()) as { received: number }).received;
+          setSending((s) => s && { ...s, offline: false });
+        }
+      }
+      localStorage.removeItem(unfinishedKey(lookId));
+      router.refresh();
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === "AbortError")) setError("The upload stopped. Choose the same video to carry on where it left off.");
+    } finally {
+      setSending(null);
+      stopRef.current = null;
+    }
+  }
+
+  async function cancel() {
+    const current = stopRef.current;
+    current?.controller.abort();
+    const id = current?.id ?? unfinished?.id;
+    localStorage.removeItem(unfinishedKey(lookId));
+    setUnfinished(null);
+    if (id) await fetch(`/api/uploads/${id}`, { method: "DELETE" }).catch(() => {});
+  }
+
+  const share = sending ? sending.sent / sending.size : 0;
+  const busy = !!sending;
+  const pickLabel = busy ? "Uploading…" : unfinished ? "Choose the same video" : hasVideo ? "Replace video" : processing ? "Upload a different video" : "Upload video";
+  const fileInput = (disabled: boolean) => (
+    <input
+      type="file"
+      accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm"
+      className="sr-only"
+      disabled={disabled}
+      onChange={(e) => {
+        const f = e.target.files?.[0];
+        e.target.value = "";
+        if (f) void upload(f);
+      }}
+    />
+  );
+  return (
+    <div className="flex flex-col gap-3">
+      {processing && !busy && (
+        <div className="flex max-w-[560px] flex-col gap-2" role="status">
+          <p className="text-body font-semibold text-ink">
+            {processing.progress ? `Getting your video ready… ${Math.round(processing.progress * 100)}%` : "Getting your video ready…"}
+          </p>
+          <div className="h-2 overflow-hidden rounded-full bg-blush-100" aria-hidden>
+            <div className="h-full bg-rose-700 transition-[width] duration-700" style={{ width: `${Math.max(3, (processing.progress ?? 0) * 100)}%` }} />
+          </div>
+          <p className="field-hint">
+            We’re compressing it so it plays smoothly for learners. Long videos can take a while, and you can leave this page: we’ll let you know when it’s ready.
+            {hasVideo ? " Your current video stays until then." : ""}
+          </p>
+        </div>
+      )}
+      {failed && !processing && !busy && !error && !unfinished && (
+        <div className="notice notice-error max-w-[560px]" role="alert">
+          <p className="font-semibold">Your last upload couldn’t be used</p>
+          <p className="mt-1">
+            {failed}
+            {hasVideo ? " Your current video is still in place." : ""}
+          </p>
+        </div>
+      )}
+      {unfinished && !busy && (
+        <p className="notice notice-info max-w-[560px]" role="status">
+          “{unfinished.name}” stopped at {Math.floor((unfinished.received / unfinished.size) * 100)}%. Choose the same video to carry on where it left off.{" "}
+          <button type="button" className="link" onClick={cancel}>Start over instead</button>
+        </p>
+      )}
+      {tickFirst && !busy ? (
+        asking ? (
+          <div id={`tick-${lookId}`} className="card flex max-w-[560px] flex-col gap-5 p-5 md:p-6">
+            <div>
+              <p className="font-semibold text-ink">Before you upload, tick each one</p>
+              <p className="mt-1 text-small text-ink-2">
+                {tickFirst === "held"
+                  ? "Each has to be true of your new video. Our team checks it before your look goes back on sale."
+                  : "Your look is on sale, so each has to be true of your new video before learners get it."}
+              </p>
+            </div>
+            <fieldset>
+              <legend className="sr-only">Your new video</legend>
+              <ChecklistBoxes items={TUTORIAL_CHECKLIST} ticked={ticked} onToggle={toggle} />
+            </fieldset>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className={`btn btn-primary cursor-pointer self-start has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 ${FILE_FOCUS}`}>
+                {unfinished ? "Choose the same video" : "Choose your video"}
+                {fileInput(!allTicked)}
+              </label>
+              <button type="button" className="btn btn-ghost" onClick={() => setAsking(false)}>
+                Not now
+              </button>
+            </div>
+            {!allTicked && <p className="field-hint -mt-2">Tick each one to choose your video.</p>}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className={`btn ${hasVideo || processing ? "btn-ghost -ml-3.5" : "btn-secondary"} self-start`}
+            aria-expanded={false}
+            aria-controls={`tick-${lookId}`}
+            onClick={() => setAsking(true)}
+          >
+            {pickLabel}
+          </button>
+        )
+      ) : (
+        <div className="flex flex-wrap items-center gap-3">
+          <label className={`btn ${hasVideo || processing ? "btn-ghost -ml-3.5" : "btn-secondary"} cursor-pointer self-start has-[:disabled]:cursor-wait ${FILE_FOCUS}`}>
+            {pickLabel}
+            {fileInput(busy)}
+          </label>
+          {busy && (
+            <button type="button" className="btn btn-ghost" onClick={cancel}>
+              Cancel upload
+            </button>
+          )}
+        </div>
+      )}
+      {sending && (
+        <div className="flex max-w-[560px] flex-col gap-2">
+          <div role="progressbar" aria-valuenow={Math.round(share * 100)} aria-valuemin={0} aria-valuemax={100} aria-label="Video upload" className="h-2 overflow-hidden rounded-full bg-blush-100">
+            <div className="h-full bg-rose-700 transition-[width]" style={{ width: `${share * 100}%` }} />
+          </div>
+          <p className="text-label text-ink-2" aria-live="polite">
+            {sending.offline
+              ? "Connection lost. The upload carries on by itself when you’re back online."
+              : [`${sizeLabel(sending.sent)} of ${sizeLabel(sending.size)}`, sending.rate ? timeLeft((sending.size - sending.sent) / sending.rate) : ""].filter(Boolean).join(", ")}
+          </p>
+        </div>
+      )}
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      <p className="field-hint">
+        MP4, MOV or WebM, up to 45 minutes and 4 GB. We compress it so it plays smoothly, and take out hidden details such as where it was filmed. Only learners who unlock this look can watch it.
+        {hasVideo ? " A new video keeps your timestamps, so check they still line up. Captions need drafting again from the new one." : ""}
+      </p>
+    </div>
+  );
+}
+
+/** The focus ring of a button that's a label around a hidden file input. */
+const FILE_FOCUS = "has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-offset-3 has-[:focus-visible]:outline-rose-700";
+
+// ---------- Products ----------
+
+export function ProductForm({ lookId, chapters, categories }: { lookId: string; chapters: { id: string; label: string }[]; categories: string[] }) {
+  const action = useMemo(() => addProduct.bind(null, lookId), [lookId]);
+  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined);
+  const formRef = useRef<HTMLFormElement>(null);
+  const fe = state?.fieldErrors ?? {};
+  useEffect(() => {
+    if (state?.ok) formRef.current?.reset();
+  }, [state]);
+  return (
+    <form ref={formRef} onSubmit={formAction} className="flex flex-col gap-4">
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div>
+          <label htmlFor="p-category" className="field-label">Category</label>
+          <select id="p-category" name="category" defaultValue="" className="input">
+            <option value="" disabled>Choose…</option>
+            {categories.map((c) => <option key={c}>{c}</option>)}
+          </select>
+          <Err id="p-category-err" msg={fe.category} />
+        </div>
+        <div>
+          <label htmlFor="p-brand" className="field-label">Brand</label>
+          <input id="p-brand" name="brand" className="input" placeholder="e.g. Fenty Beauty" />
+          <Err id="p-brand-err" msg={fe.brand} />
+        </div>
+        <div>
+          <label htmlFor="p-shade" className="field-label">Shade <span className="font-normal text-ink-3">(if any)</span></label>
+          <input id="p-shade" name="shade" className="input" placeholder="e.g. 356W" />
+        </div>
+      </div>
+      <div className={`grid gap-4 ${chapters.length ? "sm:grid-cols-[1fr_260px]" : ""}`}>
+        <div>
+          <label htmlFor="p-name" className="field-label">Product name</label>
+          <input id="p-name" name="name" className="input" placeholder="As the store lists it, e.g. Pro Filt'r Fluid Flex Foundation" />
+          <Err id="p-name-err" msg={fe.name} />
+        </div>
+        {chapters.length > 0 && (
+          <div>
+            <label htmlFor="p-chapter" className="field-label">Used in step</label>
+            <select id="p-chapter" name="chapterId" defaultValue="" className="input">
+              <option value="">Not tied to a step</option>
+              {chapters.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+            </select>
+          </div>
+        )}
+      </div>
+      <div>
+        <label htmlFor="p-url" className="field-label">Product page link</label>
+        <input id="p-url" name="url" type="url" inputMode="url" className="input" placeholder="https://…" aria-describedby="p-url-hint p-url-err" />
+        <p id="p-url-hint" className="field-hint">
+          Paste the product’s page from any online store that isn’t your own, using its full address rather than a shortened link. We check that it shows this product, and take out any affiliate, referral or discount code.
+        </p>
+        <Err id="p-url-err" msg={fe.url} />
+      </div>
+      <Status state={state} />
+      <button className="btn btn-primary self-start" disabled={pending}>{pending ? "Checking the link…" : "Add product"}</button>
+    </form>
+  );
+}
+
+export function PublishForm({ lookId, problems }: { lookId: string; problems: string[] }) {
+  const action = useMemo(() => publishLook.bind(null, lookId), [lookId]);
+  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined);
+  return (
+    <form onSubmit={formAction} className="flex flex-col gap-3">
+      {problems.length > 0 && (
+        <ul role="list" className="flex flex-col gap-1.5 text-small">
+          {problems.map((p) => (
+            <li key={p} className="flex gap-2.5">
+              <span aria-hidden className="mt-1 size-4 shrink-0 rounded-full border-2 border-line-strong" />
+              {/* The checklist sits under the video, in the editor. */}
+              {p === CHECKLIST_PROBLEM ? (
+                <a href="#video-checklist" className="link">
+                  {p}
+                </a>
+              ) : (
+                p
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <Status state={state} />
+      <button className="btn btn-primary" disabled={pending || problems.length > 0}>
+        {pending ? "Publishing…" : "Publish look"}
+      </button>
+    </form>
+  );
+}
+
+// ---------- Live ----------
+
+export function LiveSettingsForm({
+  enabled,
+  consented,
+  card,
+}: {
+  enabled: boolean;
+  consented: boolean;
+  /** The card fees are charged to ("Visa ending 4242"), saved on the Payouts page; null when there's none yet. */
+  card: string | null;
+}) {
+  const [state, action, pending] = useActionForm<FormState, FormData>(saveLiveSettings, undefined);
+  const fe = state?.fieldErrors ?? {};
+  // The agreement only matters once live sessions are offered: until then it's greyed out and not sent. Each look taught
+  // live has its own length and price, set on the look (the user, 2026-12-12).
+  const [on, setOn] = useState(enabled);
+  return (
+    <form onSubmit={action} className="flex flex-col gap-5">
+      <div>
+        <label className="flex items-center gap-3 font-semibold">
+          <input type="checkbox" name="enabled" checked={on} onChange={(e) => setOn(e.target.checked)} className="size-6 accent-[var(--berry)]" />
+          Offer live sessions
+        </label>
+        {!on && <p className="field-hint ml-9">Tick it to agree to recordings and let learners book the looks you teach live.</p>}
+      </div>
+      <fieldset disabled={!on} className="group m-0 flex min-w-0 flex-col gap-5 border-0 p-0 transition-opacity duration-150 disabled:opacity-50">
+        <label className="card flex cursor-pointer gap-3 p-4 group-disabled:cursor-not-allowed">
+          <input type="checkbox" name="recordingConsent" defaultChecked={consented} className="mt-1 size-5 shrink-0 accent-[var(--berry)]" />
+          <span className="text-small">
+            I agree that my live sessions are recorded so each learner can rewatch their own. Only that learner and I can watch a
+            recording, and Blurbule staff only if they need to look into a problem. I&apos;ll only use recordings to look back at
+            my own sessions.
+          </span>
+        </label>
+        <Err id="consent-err" msg={fe.recordingConsent} />
+        {/* Fees for cancelling or not joining go to the card saved on the Payouts page (the user, 2026-12-12), which they
+            agreed to as they saved it: needed before live sessions can be turned on. */}
+        <p className={`notice ${card ? "notice-info" : "notice-warn"} text-small`}>
+          {card ? (
+            <>
+              A fee for cancelling a session, or not joining one, is charged to your {card}.{" "}
+              <Link href="/studio/payouts#card" className="link font-semibold">
+                Change card
+              </Link>
+            </>
+          ) : (
+            <>
+              Save a card first: a fee for cancelling a session, or not joining one, is charged to it.{" "}
+              <Link href="/studio/payouts#card" className="link font-semibold">
+                Save a card
+              </Link>
+            </>
+          )}
+        </p>
+      </fieldset>
+      <Status state={state} />
+      <button className="btn btn-primary self-start" disabled={pending}>{pending ? "Saving…" : "Save live settings"}</button>
+    </form>
+  );
+}

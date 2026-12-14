@@ -39,3 +39,10 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Make Me Up local data
+/data
+/storage
+/public/mediapipe
+/public/speech
+!.env.example

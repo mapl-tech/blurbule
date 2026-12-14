@@ -1,0 +1,263 @@
+import "server-only";
+import { all, nowIso, one, run, tx } from "./db";
+import { deleteFile } from "./files";
+import { formatUsd } from "./money";
+import { artistOwes, learnerOwes, settleTotal, unsentShares } from "./payments";
+import { payoutAccount } from "./payout-account";
+import { taxReady } from "./tax";
+import { REPORT_HOURS } from "./booking-rules";
+
+// Deleting a profile (the user, 2026-12-12): someone who learns and teaches can delete either profile and keep the other,
+// or delete the whole account; someone with one profile deletes the whole account. Never while something is unsettled
+// on that side ("deletion should not be allowed if conditions are not met on artist or learner side"): a live session
+// still booked or asked for, money Blurbule still owes them, or money they owe Blurbule ("all owed transactions would
+// need to be settled before they can delete. same for learners as well"). An artist who owes pays it by card first, with
+// Stripe's fee added (createSettlement in payments.ts). Learners who bought an artist's tutorials keep watching them.
+
+export type DeleteChoice = "learner" | "artist" | "account";
+
+/** Something to sort out before deleting, in the person's words: where to do it, or the amount they can pay now. */
+export type Blocker = { text: string; href?: string; linkText?: string; settle?: { owed: number; total: number } };
+
+/** What this person can delete: either profile or everything when they have both, else the whole account. */
+export function deleteChoices(user: { learns: boolean; teaches: boolean; role: string }): DeleteChoice[] {
+  if (user.role === "admin") return [];
+  return user.learns && user.teaches ? ["learner", "artist", "account"] : ["account"];
+}
+
+/** What a choice deletes, in the words the Account page and the confirm page (app/confirm) show. */
+export function deleteWords(user: { learns: boolean; teaches: boolean; role: string }, choice: DeleteChoice): { title: string; detail: string } {
+  const both = deleteChoices(user).length > 1;
+  return choice === "learner"
+    ? { title: "My learner profile", detail: "Your learner face photo, the tutorials you’ve unlocked, recordings of the sessions you took and your saved artists. Your artist profile stays as it is." }
+    : choice === "artist"
+      ? { title: "My artist profile", detail: "Your artist face photo, bio, hours, payout details and any tutorials nobody has bought. Learners keep the tutorials they bought from you. Your learner profile stays as it is." }
+      : both
+        ? { title: "My whole account", detail: "Both profiles and your sign-in. Records of payments are kept without your name, because we have to keep them for accounting." }
+        : user.teaches
+          ? { title: "My account", detail: "Deletes your face photo, your artist profile, hours and payout details, and any tutorials nobody has bought. Learners keep the tutorials they bought from you. Records of payments and payouts are kept without your name, because we have to keep them for accounting." }
+          : { title: "My account", detail: "Deletes your face profile and photos, your unlocked tutorials, recordings of your live sessions, your saved artists and your notifications. Records of your payments are kept without your name, because we have to keep them for accounting." };
+}
+
+/** "Mon, Dec 15", in their time zone. */
+const fmtDay = (iso: string, timezone: string) =>
+  new Intl.DateTimeFormat("en-US", { timeZone: timezone, weekday: "short", month: "short", day: "numeric" }).format(new Date(iso));
+
+/** What stops them deleting their learner side. */
+export function learnerBlockers(userId: string, timezone: string): Blocker[] {
+  const now = nowIso();
+  const out: Blocker[] = [];
+  const upcoming = all<{ id: string; status: string; starts_at: string; artist: string }>(
+    `SELECT b.id, b.status, b.starts_at, u.display_name AS artist FROM bookings b JOIN users u ON u.id = b.expert_id
+      WHERE b.user_id = ? AND b.status IN ('confirmed','requested') AND b.ends_at > ? ORDER BY b.starts_at`,
+    userId, now,
+  );
+  for (const b of upcoming) {
+    out.push(
+      b.status === "requested"
+        ? { text: `Your request for a session with ${b.artist} on ${fmtDay(b.starts_at, timezone)} is waiting for their answer. Withdraw it, or wait for it to be settled.`, href: `/sessions/${b.id}`, linkText: "Open the request" }
+        : { text: `You have a session with ${b.artist} on ${fmtDay(b.starts_at, timezone)}. Delete once it’s over, or cancel it if it’s more than 24 hours away.`, href: `/sessions/${b.id}`, linkText: "Open the session" },
+    );
+  }
+  // A problem they reported is still open: it's settled first (it may mean a refund for them).
+  if (one("SELECT 1 FROM problem_reports WHERE user_id = ? AND status = 'open'", userId)) {
+    out.push({ text: "Our team is still looking into a problem you reported. You can delete once it’s settled, usually within 2 working days." });
+  }
+  // What they owe after a bank dispute our team ruled wasn't valid.
+  const owes = learnerOwes(userId);
+  if (owes > 0) out.push({ text: `You owe Blurbule ${formatUsd(owes)} after a bank dispute. Pay it on your Payments page first.`, href: "/payments", linkText: "Payments" });
+  return out;
+}
+
+/** What stops them deleting their artist side. */
+export function artistBlockers(userId: string, timezone: string): Blocker[] {
+  const now = nowIso();
+  const out: Blocker[] = [];
+  const upcoming = all<{ id: string; status: string; starts_at: string; learner: string }>(
+    `SELECT b.id, b.status, b.starts_at, u.display_name AS learner FROM bookings b JOIN users u ON u.id = b.user_id
+      WHERE b.expert_id = ? AND b.status IN ('confirmed','requested') AND b.ends_at > ? ORDER BY b.starts_at`,
+    userId, now,
+  );
+  if (upcoming.length) {
+    const first = upcoming[0];
+    const more = upcoming.length > 1 ? ` and ${upcoming.length - 1} more` : "";
+    out.push({
+      text: `You have live sessions booked or asked for: with ${first.learner} on ${fmtDay(first.starts_at, timezone)}${more}. Delete once they’re over. Turning off live sessions stops anyone booking new ones.`,
+      href: "/studio/live",
+      linkText: "Live sessions",
+    });
+  }
+  const owes = artistOwes(userId);
+  if (owes > 0) {
+    out.push({
+      text: `You owe Blurbule ${formatUsd(owes)}: fees for sessions you cancelled or didn’t join, or refunds that were your fault. Pay it by card to delete now.`,
+      settle: { owed: owes, total: settleTotal(owes) },
+    });
+  } else {
+    // Shares not sent yet (in their 72 hours, on hold, or waiting for their account or tax form), and payouts on their way.
+    const sending = one<{ c: number }>(
+      "SELECT COALESCE(SUM(amount_cents), 0) AS c FROM payouts WHERE expert_id = ? AND (status = 'sending' OR (status = 'failed' AND settled_at IS NULL))",
+      userId,
+    )!.c;
+    const total = unsentShares(userId) + sending;
+    if (total > 0) {
+      const account = !!payoutAccount(userId);
+      const tax = taxReady(userId);
+      const how = !account
+        ? "Add the account to send it to on your Payouts page."
+        : !tax
+          ? "Sign your tax form on your Payouts page so we can send it."
+          : `Each sale is sent ${REPORT_HOURS} hours after it, unless the learner reports a problem.`;
+      out.push({
+        text: `Blurbule still has ${formatUsd(total)} to send you. ${how} You can delete once it has all gone out.`,
+        ...(!account || !tax ? { href: "/studio/payouts", linkText: "Payouts" } : { href: "/studio/earnings", linkText: "Earnings" }),
+      });
+    }
+  }
+  return out;
+}
+
+/** Everything that stops this choice going ahead: both sides' for the whole account. */
+export function blockersFor(user: { id: string; learns: boolean; teaches: boolean; timezone: string }, choice: DeleteChoice): Blocker[] {
+  const learner = choice === "learner" || (choice === "account" && user.learns);
+  const artist = choice === "artist" || (choice === "account" && user.teaches);
+  return [...(learner ? learnerBlockers(user.id, user.timezone) : []), ...(artist ? artistBlockers(user.id, user.timezone) : [])];
+}
+
+/** The files only the learner side uses: their learner face photos, and recordings of the sessions they took. */
+function learnerFiles(userId: string) {
+  return all<{ id: string | null }>(
+    `SELECT photo_front AS id FROM face_profiles WHERE user_id = ? AND side = 'learner'
+     UNION ALL SELECT photo_left FROM face_profiles WHERE user_id = ? AND side = 'learner'
+     UNION ALL SELECT photo_right FROM face_profiles WHERE user_id = ? AND side = 'learner'
+     UNION ALL SELECT r.file_id FROM recordings r JOIN bookings b ON b.id = r.booking_id WHERE b.user_id = ?`,
+    userId, userId, userId, userId,
+  ).flatMap((r) => (r.id ? [r.id] : []));
+}
+
+/** Deletes the learner side: their learner photos, unlocked tutorials, recordings of their sessions, saved artists. */
+function removeLearnerSide(userId: string) {
+  const files = learnerFiles(userId);
+  run("DELETE FROM face_profiles WHERE user_id = ? AND side = 'learner'", userId);
+  run("DELETE FROM purchases WHERE user_id = ?", userId);
+  run("DELETE FROM artist_picks WHERE user_id = ?", userId);
+  // Their notices about learning: matches, tutorials and the sessions they took.
+  run(
+    `DELETE FROM notifications WHERE user_id = ? AND (kind = 'new_match'
+        OR booking_id IN (SELECT id FROM bookings WHERE user_id = ?)
+        OR (look_id IS NOT NULL AND look_id NOT IN (SELECT id FROM looks WHERE expert_id = ?)))`,
+    userId, userId, userId,
+  );
+  run("UPDATE payments SET status = 'expired' WHERE user_id = ? AND kind != 'settle' AND status = 'pending' AND (provider_ref IS NULL OR provider_ref NOT LIKE 'ppc:%')", userId);
+  run("UPDATE bookings SET status = 'expired' WHERE user_id = ? AND status = 'pending_payment'", userId);
+  return files;
+}
+
+/**
+ * Deletes the artist side. Looks nobody bought go, with their photos and videos. Looks learners bought stay for them,
+ * off sale for good (left_at); the profile row stays too, emptied and hidden, so those looks still say who made them.
+ * Booked sessions in the past, payments and the ledger are kept for the records.
+ */
+function removeArtistSide(userId: string, now: string) {
+  const looks = all<{ id: string; sold: number; photo_before: string | null; photo_front: string | null; photo_left: string | null; photo_right: string | null; video_file: string | null }>(
+    `SELECT l.id, EXISTS (SELECT 1 FROM purchases p WHERE p.look_id = l.id) AS sold, l.photo_before, l.photo_front, l.photo_left, l.photo_right, l.video_file
+       FROM looks l WHERE l.expert_id = ?`,
+    userId,
+  );
+  const unsold = looks.filter((l) => !l.sold);
+  const files = [
+    ...unsold.flatMap((l) => [l.photo_before, l.photo_front, l.photo_left, l.photo_right, l.video_file]),
+    ...unsold.flatMap((l) => all<{ id: string | null }>("SELECT source_file AS id FROM video_jobs WHERE look_id = ?", l.id).map((j) => j.id)),
+    ...all<{ id: string | null }>(
+      `SELECT photo_front AS id FROM face_profiles WHERE user_id = ? AND side = 'artist'
+       UNION ALL SELECT photo_left FROM face_profiles WHERE user_id = ? AND side = 'artist'
+       UNION ALL SELECT photo_right FROM face_profiles WHERE user_id = ? AND side = 'artist'`,
+      userId, userId, userId,
+    ).map((r) => r.id),
+  ].flatMap((id) => (id ? [id] : []));
+  for (const l of unsold) run("DELETE FROM looks WHERE id = ?", l.id);
+  run("UPDATE looks SET status = 'draft', left_at = ? WHERE expert_id = ? AND left_at IS NULL", now, userId);
+  run("DELETE FROM face_profiles WHERE user_id = ? AND side = 'artist'", userId);
+  run("DELETE FROM available_hours WHERE expert_id = ?", userId);
+  // Learners' saved and passed artists, and their notices about this artist.
+  run("DELETE FROM artist_picks WHERE expert_id = ?", userId);
+  run("DELETE FROM notifications WHERE expert_id = ? AND user_id != ?", userId, userId);
+  // Their own notices about teaching: their looks, payouts, and the sessions they gave.
+  run(
+    `DELETE FROM notifications WHERE user_id = ? AND (kind IN ('look_verified','look_changes','look_video','payout','moderation')
+        OR booking_id IN (SELECT id FROM bookings WHERE expert_id = ?))`,
+    userId, userId,
+  );
+  run(
+    `UPDATE expert_profiles SET bio = '', years_experience = 0, specialties = '[]', verified = 0, verified_at = NULL,
+            live_enabled = 0, live_minutes = NULL, live_price_cents = NULL, payout_country = NULL, payout_status = 'none',
+            paypal_email = NULL, payout_bank = NULL, payout_due = NULL, payout_synced_at = NULL,
+            card_pm_id = NULL, card_brand = NULL, card_last4 = NULL, card_exp = NULL, card_saved_at = NULL,
+            hidden_at = COALESCE(hidden_at, ?), left_at = ?
+      WHERE user_id = ?`,
+    now, now, userId,
+  );
+  // Where they were paid (their signed tax form is kept as long as tax law requires).
+  run("DELETE FROM payout_accounts WHERE expert_id = ?", userId);
+  // Checkouts learners hadn't finished for this artist, and any settling-up not paid.
+  run("UPDATE payments SET status = 'expired' WHERE expert_id = ? AND status = 'pending' AND (provider_ref IS NULL OR provider_ref NOT LIKE 'ppc:%')", userId);
+  run("UPDATE bookings SET status = 'expired' WHERE expert_id = ? AND status = 'pending_payment'", userId);
+  return files;
+}
+
+/** Ends the profile they chose to delete, or the whole account. Check blockersFor first: this doesn't. */
+export function deleteProfile(userId: string, choice: DeleteChoice) {
+  const user = one<{ learns: number; teaches: number; email: string }>(
+    "SELECT learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches, email FROM users WHERE id = ?",
+    userId,
+  );
+  if (!user) return;
+  const now = nowIso();
+  const files = tx(() => {
+    if (choice === "learner") {
+      const f = removeLearnerSide(userId);
+      run("UPDATE users SET learner_since = NULL, learner_left_at = ?, role = CASE WHEN role = 'learner' THEN 'expert' ELSE role END WHERE id = ?", now, userId);
+      return f;
+    }
+    if (choice === "artist") {
+      const f = removeArtistSide(userId, now);
+      run("UPDATE users SET artist_since = NULL, artist_left_at = ?, role = CASE WHEN role = 'expert' THEN 'learner' ELSE role END WHERE id = ?", now, userId);
+      return f;
+    }
+    const f = [...(user.learns ? removeLearnerSide(userId) : []), ...(user.teaches ? removeArtistSide(userId, now) : [])];
+    // Any other photo they uploaded that nothing uses. Tutorial videos and look photos learners kept stay, as do session
+    // recordings, which belong to the learner who took the session.
+    f.push(
+      ...all<{ id: string }>(
+        `SELECT id FROM files f WHERE f.owner_id = ? AND f.kind != 'recording'
+            AND NOT EXISTS (SELECT 1 FROM looks l WHERE f.id IN (l.photo_before, l.photo_front, l.photo_left, l.photo_right, l.video_file))`,
+        userId,
+      ).map((r) => r.id),
+    );
+    run("DELETE FROM notifications WHERE user_id = ?", userId);
+    run("DELETE FROM push_subscriptions WHERE user_id = ?", userId);
+    run("DELETE FROM email_tokens WHERE user_id = ?", userId);
+    run("DELETE FROM confirmations WHERE user_id = ?", userId);
+    run("DELETE FROM sessions WHERE user_id = ?", userId);
+    // Their Google sign-in goes too: signing in with that Google account again starts a new account.
+    run("DELETE FROM sign_in_links WHERE user_id = ?", userId);
+    run("DELETE FROM oauth_states WHERE user_id = ?", userId);
+    run("DELETE FROM contact_messages WHERE user_id = ?", userId);
+    // A newsletter subscription on the same address goes too.
+    run("DELETE FROM newsletter_subscribers WHERE email = ?", user.email);
+    // The name left on past sessions and on the tutorials learners kept: an artist's if they ever made or gave any.
+    const taught = !!one("SELECT 1 FROM looks WHERE expert_id = ? UNION ALL SELECT 1 FROM bookings WHERE expert_id = ? LIMIT 1", userId, userId);
+    const former = user.teaches || taught ? "Former artist" : "Former learner";
+    run(
+      `UPDATE users SET email = ?, name = 'Deleted account', first_name = ?, last_name = '', display_name = ?,
+                        password_hash = 'deleted', email_verified_at = NULL, last_seen_at = NULL,
+                        learner_left_at = CASE WHEN learner_since IS NOT NULL THEN ? ELSE learner_left_at END,
+                        artist_left_at = CASE WHEN artist_since IS NOT NULL THEN ? ELSE artist_left_at END,
+                        learner_since = NULL, artist_since = NULL, deleted_at = ?
+        WHERE id = ?`,
+      `deleted-${userId}@deleted.invalid`, former, former, now, now, now, userId,
+    );
+    return f;
+  });
+  for (const id of new Set(files)) deleteFile(id);
+}
