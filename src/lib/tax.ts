@@ -43,13 +43,13 @@ export type TaxProfile = {
   updated_at: string;
 };
 
-export function taxProfile(expertId: string) {
-  return one<TaxProfile>("SELECT * FROM tax_profiles WHERE expert_id = ?", expertId);
+export async function taxProfile(expertId: string) {
+  return await one<TaxProfile>("SELECT * FROM tax_profiles WHERE expert_id = ?", expertId);
 }
 
 /** Their tax details are in, and nothing on them needs our team first: payouts can be sent. */
-export function taxReady(expertId: string) {
-  return !!one("SELECT 1 FROM tax_profiles WHERE expert_id = ? AND backup_withholding = 0", expertId);
+export async function taxReady(expertId: string) {
+  return !!await one("SELECT 1 FROM tax_profiles WHERE expert_id = ? AND backup_withholding = 0", expertId);
 }
 
 /** "W-9, signed Dec 12, 2026: SSN ending 6789". */
@@ -190,10 +190,10 @@ export function checkW8ben(input: TaxInput, now = new Date()): { ok: Checked } |
 }
 
 /** Saves their signed form in place of any earlier one: the numbers sealed, the time and where it was signed from kept. */
-export function saveTaxProfile(expertId: string, c: Checked, ip: string | null) {
+export async function saveTaxProfile(expertId: string, c: Checked, ip: string | null) {
   const v = c.values;
   const now = nowIso();
-  run(
+  await run(
     `INSERT INTO tax_profiles (expert_id, form, form_version, legal_name, business_name, classification, llc_code, other_text,
        citizenship, country, street, city, region, post_code, mailing, tin_type, tin_sealed, tin_last4, us_tin_sealed,
        ftin_not_required, birth_sealed, backup_withholding, signed_name, signed_at, signed_ip, created_at, updated_at)

@@ -115,17 +115,17 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
     to = now.plus({ minutes: 1 });
     before = null;
   }
-  const f = figures(iso(from), iso(to));
-  const b = before ? figures(iso(before[0]), iso(before[1])) : null;
+  const f = await figures(iso(from), iso(to));
+  const b = before ? await figures(iso(before[0]), iso(before[1])) : null;
   const diff = b ? f.kept - b.kept : 0;
 
   // Collected and kept, month by month, for the last twelve months (in our team's time zone).
   const start12 = thisMonth.minus({ months: 11 });
   const months = Array.from({ length: 12 }, (_, i) => start12.plus({ months: i }));
-  const byMonth = months.map((m) => ({ m, f: figures(iso(m), iso(m.plus({ months: 1 }))) }));
+  const byMonth = await Promise.all(months.map(async (m) => ({ m, f: await figures(iso(m), iso(m.plus({ months: 1 }))) })));
   const top = Math.max(1, ...byMonth.map((x) => x.f.collected));
 
-  const rows: TxRow[] = all<{
+  const rows: TxRow[] = (await all<{
     id: string; kind: string; ref_id: string; paid_at: string; total_cents: number; price_cents: number; user_fee_cents: number; expert_fee_cents: number; expert_net_cents: number;
     refunded_cents: number; learner: string; artist: string; title: string | null; share: number | null; settle_side: string | null;
   }>(
@@ -138,7 +138,7 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
       ORDER BY p.paid_at DESC LIMIT 300`,
     iso(from),
     iso(to),
-  ).map((r) => {
+  )).map((r) => {
     const card = r.kind === "settle" ? r.total_cents - r.price_cents : r.total_cents - r.user_fee_cents - r.expert_fee_cents - r.expert_net_cents;
     const share = r.share ?? 0;
     return { ...r, card, share, kept: r.total_cents - card - r.refunded_cents - share };

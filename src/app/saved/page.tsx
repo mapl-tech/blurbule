@@ -13,13 +13,13 @@ export const metadata = { title: "Saved artists" };
 async function Saved({ searchParams }: { searchParams: PageProps<"/saved">["searchParams"] }) {
   const user = await requireUser(["learner"], "/saved");
   const view = (await searchParams).view === "passed" ? "passed" : "saved";
-  const profile = getFaceProfile(user.id, "learner");
-  const artists = pickedArtists(profile ? toMatchProfile(profile) : null, user.id, view);
+  const profile = await getFaceProfile(user.id, "learner");
+  const artists = await pickedArtists(profile ? toMatchProfile(profile) : null, user.id, view);
   const owned = new Map(
-    all<{ expert_id: string; n: number }>(
+    (await all<{ expert_id: string; n: number }>(
       "SELECT l.expert_id, COUNT(*) AS n FROM purchases p JOIN looks l ON l.id = p.look_id WHERE p.user_id = ? GROUP BY l.expert_id",
       user.id,
-    ).map((r) => [r.expert_id, r.n]),
+    )).map((r) => [r.expert_id, r.n]),
   );
 
   return (

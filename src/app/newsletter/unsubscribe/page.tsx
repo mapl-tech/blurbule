@@ -27,7 +27,7 @@ export default function UnsubscribePage(props: PageProps<"/newsletter/unsubscrib
 async function Unsubscribe({ searchParams }: { searchParams: PageProps<"/newsletter/unsubscribe">["searchParams"] }) {
   const { token, done } = await searchParams;
   const t = typeof token === "string" ? token : "";
-  const sub = t ? findSubscriber(t) : null;
+  const sub = t ? await findSubscriber(t) : null;
 
   if (done || !sub || sub.status === "unsubscribed") {
     return (

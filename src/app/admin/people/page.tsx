@@ -55,8 +55,8 @@ async function AdminPeople({ searchParams }: { searchParams: PageProps<"/admin/p
   const filters = PEOPLE_FILTERS[side];
   const filter = filters.some((f) => f.key === sp.show) ? String(sp.show) : "all";
   const q = typeof sp.q === "string" ? sp.q.trim().slice(0, 80) : "";
-  const rows = peopleList(side, filter, q);
-  const counts = filterCounts(side);
+  const rows = await peopleList(side, filter, q);
+  const counts = await filterCounts(side);
   const href = (o: { side?: PeopleSide; show?: string; q?: string }) => {
     const p = new URLSearchParams();
     const s = o.side ?? side;
@@ -69,10 +69,10 @@ async function AdminPeople({ searchParams }: { searchParams: PageProps<"/admin/p
     return `/admin/people${str ? `?${str}` : ""}`;
   };
 
-  const stats =
+  const stats = await (
     side === "learner"
-      ? (() => {
-          const s = peopleStats("learner") as ReturnType<typeof peopleStats> & { active: number; buyers: number; spent: number };
+      ? (async () => {
+          const s = await peopleStats("learner") as Awaited<ReturnType<typeof peopleStats>> & { active: number; buyers: number; spent: number };
           return [
             { label: "Learners", value: String(s.total), note: `${s.fresh} new in the last 30 days` },
             { label: "Visited in 30 days", value: String(s.active), note: s.total ? `${Math.round((s.active / s.total) * 100)}% of learners` : "No learners yet" },
@@ -80,15 +80,16 @@ async function AdminPeople({ searchParams }: { searchParams: PageProps<"/admin/p
             { label: "Deleted", value: String(s.deleted), note: "learner profiles or whole accounts" },
           ];
         })()
-      : (() => {
-          const s = peopleStats("artist") as ReturnType<typeof peopleStats> & { teaching: number; sellers: number; tutorial_cents: number; live_cents: number };
+      : (async () => {
+          const s = await peopleStats("artist") as Awaited<ReturnType<typeof peopleStats>> & { teaching: number; sellers: number; tutorial_cents: number; live_cents: number };
           return [
             { label: "Artists", value: String(s.total), note: `${s.fresh} new in the last 30 days` },
             { label: "Teaching", value: String(s.teaching), note: "with a tutorial or live session up" },
             { label: "Have sold", value: String(s.sellers), note: `${formatUsd(s.tutorial_cents)} in tutorials, ${formatUsd(s.live_cents)} in live sessions` },
             { label: "Deleted", value: String(s.deleted), note: "artist profiles or whole accounts" },
           ];
-        })();
+        })()
+  );
 
   return (
     <div className="container-page pt-8">

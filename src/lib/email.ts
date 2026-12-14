@@ -150,7 +150,7 @@ export async function sendEmail(m: Message): Promise<boolean> {
   if (!m.unsubscribe) {
     try {
       const provider = providerFor(m.to);
-      run(
+      await run(
         `INSERT INTO email_log (id, to_email, user_id, subject, body, status, provider, ref_id, reminder_id, provider_id)
          VALUES (?, ?, (SELECT id FROM users WHERE email = ? COLLATE NOCASE), ?, ?, ?, ?, ?, ?, ?)`,
         newId(), m.to, m.to, m.subject, toText(m).slice(0, 8000), !provider ? "not_sent" : ok ? "sent" : "failed", provider || null,

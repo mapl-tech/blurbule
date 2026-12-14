@@ -14,12 +14,12 @@ export async function POST(req: Request, ctx: RouteContext<"/api/looks/[id]/watc
   if (!user) return new Response(null, { status: 204 });
   const percent = Number(((await req.json().catch(() => ({}))) as { percent?: unknown }).percent);
   if (!MILESTONES.has(percent)) return new Response(null, { status: 204 });
-  const bought = one<{ payment_id: string; video_file: string | null }>(
+  const bought = await one<{ payment_id: string; video_file: string | null }>(
     "SELECT p.payment_id, l.video_file FROM purchases p JOIN looks l ON l.id = p.look_id WHERE p.user_id = ? AND p.look_id = ?",
     user.id, id,
   );
   if (!bought) return new Response(null, { status: 204 });
-  const already = one(
+  const already = await one(
     "SELECT 1 FROM events WHERE subject = 'payment' AND subject_id = ? AND kind = 'tutorial_watched' AND json_extract(detail, '$.percent') = ? AND json_extract(detail, '$.video_file') IS ?",
     bought.payment_id, percent, bought.video_file,
   );

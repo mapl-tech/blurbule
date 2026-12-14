@@ -54,7 +54,7 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
 
   // What needs us, most urgent first (a deadline with money on it, then money on hold, then the rest), so the top of
   // the list is what to open first.
-  const c = adminCounts();
+  const c = await adminCounts();
   const say = (n: number, single: string, plural: string) => (n === 1 ? single : plural);
   const disputeFixes = c.fixes - c.reportFixes;
   const needs: Need[] = [
@@ -129,21 +129,21 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
   const zoned = DateTime.fromISO(now).setZone(tz);
   const monthStart = zoned.startOf("month");
   const iso = (d: DateTime) => d.toUTC().toISO()!;
-  const f = cashFigures(iso(monthStart), now);
-  const before = cashFigures(iso(monthStart.minus({ months: 1 })), iso(monthStart.minus({ months: 1 }).plus(zoned.diff(monthStart))));
+  const f = await cashFigures(iso(monthStart), now);
+  const before = await cashFigures(iso(monthStart.minus({ months: 1 })), iso(monthStart.minus({ months: 1 }).plus(zoned.diff(monthStart))));
   const diff = f.kept - before.kept;
 
-  const booked = one<{ n: number; c: number }>(
+  const booked = (await one<{ n: number; c: number }>(
     `SELECT COUNT(*) AS n, COALESCE(SUM(p.total_cents - p.refunded_cents), 0) AS c
        FROM bookings b LEFT JOIN payments p ON p.id = b.payment_id
       WHERE b.status = 'confirmed' AND b.ends_at > ?`,
     now,
-  )!;
-  const awaiting = one<{ n: number }>("SELECT COUNT(*) AS n FROM bookings WHERE status = 'requested' AND ends_at > ?", now)!.n;
+  ))!;
+  const awaiting = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM bookings WHERE status = 'requested' AND ends_at > ?", now))!.n;
 
   // The one thing to look at first: the bank evidence due soonest (a real deadline, with money on it), else the first
   // thing waiting for us, else the next session.
-  const due = one<DueDispute>(
+  const due = await one<DueDispute>(
     `SELECT d.id, d.amount_cents, d.evidence_due_at, d.payment_id, p.kind, p.ref_id, lu.name AS learner, au.name AS artist, l.title,
             EXISTS (SELECT 1 FROM fix_requests f WHERE f.dispute_id = d.id AND f.closed_at IS NULL AND f.ready_at IS NULL) AS fixing
        FROM disputes d LEFT JOIN payments p ON p.id = d.payment_id
@@ -154,7 +154,7 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
       ORDER BY d.evidence_due_at LIMIT 1`,
     now,
   );
-  const next = one<NextSession>(
+  const next = await one<NextSession>(
     `SELECT b.id, b.starts_at, b.minutes, a.name AS artist, le.name AS learner, p.total_cents
        FROM bookings b JOIN users a ON a.id = b.expert_id JOIN users le ON le.id = b.user_id LEFT JOIN payments p ON p.id = b.payment_id
       WHERE b.status = 'confirmed' AND b.starts_at > ? ORDER BY b.starts_at LIMIT 1`,
@@ -164,7 +164,7 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
   // A dot on each day of the month in view with a session booked or held, as on the Bookings tab.
   const [y, m] = month.split("-").map(Number);
   const dots = new Map<string, number>();
-  for (const r of all<{ starts_at: string }>(
+  for (const r of await all<{ starts_at: string }>(
     "SELECT starts_at FROM bookings WHERE status IN ('requested','confirmed','completed','no_show_user','no_show_expert') AND starts_at >= ? AND starts_at < ?",
     new Date(Date.UTC(y, m - 1, 1) - 86_400_000).toISOString(),
     new Date(Date.UTC(y, m, 1) + 86_400_000).toISOString(),
@@ -174,8 +174,8 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
   }
 
   // The newest changes in the activity log, as a table like the Activity page's, and how many there are.
-  const entries = all<ActivityEntry>(`${ACTIVITY_SELECT} ORDER BY a.created_at DESC, a.rowid DESC LIMIT 5`);
-  const changes = one<{ n: number }>("SELECT COUNT(*) AS n FROM admin_log")!.n;
+  const entries = await all<ActivityEntry>(`${ACTIVITY_SELECT} ORDER BY a.created_at DESC, a.rowid DESC LIMIT 5`);
+  const changes = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM admin_log"))!.n;
 
   // Ready for real money: card payments, payouts and email, each live or not, and what's missing.
   const mail = emailProvider();

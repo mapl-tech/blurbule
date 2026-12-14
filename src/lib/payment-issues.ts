@@ -55,8 +55,8 @@ export function cardExpiry(exp: string | null, now = new Date()): "expired" | "s
 }
 
 /** They owe something and the last try to charge the card they saved was declined. */
-function declinedSince(expertId: string, savedAt: string | null) {
-  const last = one<{ provider_ref: string | null }>(
+async function declinedSince(expertId: string, savedAt: string | null) {
+  const last = await one<{ provider_ref: string | null }>(
     `SELECT provider_ref FROM payments WHERE kind = 'settle' AND user_id = ? AND COALESCE(settle_side, 'artist') = 'artist'
         AND status IN ('paid','failed') AND created_at >= ? ORDER BY created_at DESC LIMIT 1`,
     expertId, savedAt ?? "",
@@ -65,8 +65,8 @@ function declinedSince(expertId: string, savedAt: string | null) {
 }
 
 /** Whether they sell anything: a published look, or live sessions turned on. A card is needed for both. */
-const selling = (expertId: string) =>
-  !!one(
+const selling = async (expertId: string) =>
+  !!await one(
     `SELECT 1 FROM expert_profiles e WHERE e.user_id = ? AND (e.live_enabled = 1
         OR EXISTS (SELECT 1 FROM looks l WHERE l.expert_id = e.user_id AND l.status = 'published' AND l.removed_at IS NULL))`,
     expertId,
@@ -77,9 +77,9 @@ const TAX_HREF = "/studio/payouts#tax";
 const CARD_HREF = "/studio/payouts#card";
 
 /** What needs the artist in their payment details now, the account to pay them first. */
-export function paymentIssues(expertId: string): PaymentIssue[] {
+export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
   const out: PaymentIssue[] = [];
-  const account = payoutAccount(expertId);
+  const account = await payoutAccount(expertId);
   const problem = account ? accountProblem(account) : null;
   if (account && problem) {
     out.push({
@@ -92,7 +92,7 @@ export function paymentIssues(expertId: string): PaymentIssue[] {
       cta: "Update your account",
     });
   } else if (!account) {
-    const waiting = unsentShares(expertId);
+    const waiting = await unsentShares(expertId);
     if (waiting > 0) {
       out.push({
         key: "no-account",
@@ -105,9 +105,9 @@ export function paymentIssues(expertId: string): PaymentIssue[] {
       });
     }
   }
-  const tax = taxProfile(expertId);
+  const tax = await taxProfile(expertId);
   if (!tax) {
-    const waiting = unsentShares(expertId);
+    const waiting = await unsentShares(expertId);
     if (waiting > 0) {
       out.push({
         key: "no-tax",
@@ -130,11 +130,11 @@ export function paymentIssues(expertId: string): PaymentIssue[] {
       cta: "See your tax form",
     });
   }
-  const card = artistCard(expertId);
+  const card = await artistCard(expertId);
   if (card) {
     const name = cardName(card);
     const expiry = cardExpiry(card.card_exp);
-    const owed = artistDebt(expertId);
+    const owed = await artistDebt(expertId);
     if (expiry === "expired") {
       out.push({
         key: "card-expired",
@@ -145,7 +145,7 @@ export function paymentIssues(expertId: string): PaymentIssue[] {
         href: CARD_HREF,
         cta: "Save a new card",
       });
-    } else if (owed > 0 && declinedSince(expertId, card.card_saved_at)) {
+    } else if (owed > 0 && await declinedSince(expertId, card.card_saved_at)) {
       out.push({
         key: "card-declined",
         about: "card",
@@ -166,7 +166,7 @@ export function paymentIssues(expertId: string): PaymentIssue[] {
         cta: "Save a new card",
       });
     }
-  } else if (selling(expertId)) {
+  } else if (await selling(expertId)) {
     out.push({
       key: "no-card",
       about: "card",
@@ -186,7 +186,7 @@ export function paymentIssues(expertId: string): PaymentIssue[] {
  * Run with the money jobs; told on the site (Notifications) and by email (notifyPayout).
  */
 export async function checkPaymentDetails(now = new Date()) {
-  for (const c of all<{ user_id: string; card_brand: string | null; card_last4: string | null; card_exp: string | null; card_warned: string | null }>(
+  for (const c of await all<{ user_id: string; card_brand: string | null; card_last4: string | null; card_exp: string | null; card_warned: string | null }>(
     "SELECT user_id, card_brand, card_last4, card_exp, card_warned FROM expert_profiles WHERE card_pm_id IS NOT NULL AND card_exp IS NOT NULL AND left_at IS NULL",
   )) {
     const stage = cardExpiry(c.card_exp, now);
@@ -194,9 +194,9 @@ export async function checkPaymentDetails(now = new Date()) {
     // Once per card and stage: a new card (other digits or date) starts again.
     const mark = `${c.card_last4}:${c.card_exp}:${stage}`;
     if (c.card_warned === mark) continue;
-    run("UPDATE expert_profiles SET card_warned = ? WHERE user_id = ?", mark, c.user_id);
+    await run("UPDATE expert_profiles SET card_warned = ? WHERE user_id = ?", mark, c.user_id);
     const name = cardName(c);
-    const reminder = claimReminder({ kind: "card", refId: c.user_id, userId: c.user_id, step: mark });
+    const reminder = await claimReminder({ kind: "card", refId: c.user_id, userId: c.user_id, step: mark });
     await notifyPayout(
       c.user_id,
       stage === "soon"
@@ -213,10 +213,10 @@ export async function checkPaymentDetails(now = new Date()) {
             reminder: reminder ?? undefined,
           },
     );
-    forgetUnsent(reminder);
+    await forgetUnsent(reminder);
   }
   const weekAgo = new Date(now.getTime() - 7 * 86_400_000).toISOString();
-  for (const a of all<{ expert_id: string }>(
+  for (const a of await all<{ expert_id: string }>(
     `SELECT DISTINCT p.expert_id FROM payments p JOIN expert_profiles e ON e.user_id = p.expert_id
       WHERE p.kind IN ('video','live') AND p.status IN ('paid','refunded') AND p.transfer_ref IS NULL AND e.left_at IS NULL
         AND EXISTS (SELECT 1 FROM ledger l WHERE l.payment_id = p.id AND l.type = 'earning' AND l.available_at <= ?)
@@ -225,12 +225,12 @@ export async function checkPaymentDetails(now = new Date()) {
         AND (e.account_nudged_at IS NULL OR e.account_nudged_at < ?)`,
     now.toISOString(), weekAgo,
   )) {
-    const cents = unsentShares(a.expert_id);
+    const cents = await unsentShares(a.expert_id);
     if (cents <= 0) continue;
-    const account = !!payoutAccount(a.expert_id);
-    const tax = !!taxProfile(a.expert_id);
-    run("UPDATE expert_profiles SET account_nudged_at = ? WHERE user_id = ?", now.toISOString(), a.expert_id);
-    const reminder = claimReminder({ kind: "payout_details", refId: a.expert_id, userId: a.expert_id, step: now.toISOString().slice(0, 10) });
+    const account = !!await payoutAccount(a.expert_id);
+    const tax = !!await taxProfile(a.expert_id);
+    await run("UPDATE expert_profiles SET account_nudged_at = ? WHERE user_id = ?", now.toISOString(), a.expert_id);
+    const reminder = await claimReminder({ kind: "payout_details", refId: a.expert_id, userId: a.expert_id, step: now.toISOString().slice(0, 10) });
     await notifyPayout(a.expert_id, {
       reminder: reminder ?? undefined,
       title: `${formatUsd(cents)} is ready to send you`,
@@ -241,6 +241,6 @@ export async function checkPaymentDetails(now = new Date()) {
           : "Sign your tax form on the Payouts page: a W-9 if you’re a US person, a W-8BEN if you’re not. We’ll send it as soon as it’s signed.",
       path: !account ? ACCOUNT_HREF : TAX_HREF,
     });
-    forgetUnsent(reminder);
+    await forgetUnsent(reminder);
   }
 }

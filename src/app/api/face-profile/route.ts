@@ -48,10 +48,10 @@ export async function POST(req: Request) {
   try {
     const photo = (await saveUpload(user, "bare_photo", front)).id;
 
-    const old = getFaceProfile(user.id, side);
+    const old = await getFaceProfile(user.id, side);
     const d = parsed.data;
-    tx(() => {
-      run(
+    await tx(async () => {
+      await run(
         `INSERT INTO face_profiles (user_id, side, skin_depth, skin_depth_2, undertone, skin_type, features, detected, measurements, photo_front, photo_left, photo_right, consent_at, consent_version, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id, side) DO UPDATE SET skin_depth=excluded.skin_depth, skin_depth_2=excluded.skin_depth_2, undertone=excluded.undertone,
@@ -63,7 +63,7 @@ export async function POST(req: Request) {
         d.measurements ? JSON.stringify(d.measurements) : null, photo, null, null, nowIso(), FACE_CONSENT_VERSION, nowIso(),
       );
     });
-    if (old) for (const id of [old.photo_front, old.photo_left, old.photo_right]) deleteFile(id);
+    if (old) for (const id of [old.photo_front, old.photo_left, old.photo_right]) await deleteFile(id);
     return Response.json({ ok: true });
   } catch (err) {
     if (err instanceof UploadError) return Response.json({ error: err.message }, { status: 400 });

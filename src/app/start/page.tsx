@@ -15,11 +15,11 @@ async function StartFlow({ searchParams }: { searchParams: PageProps<"/start">["
   const fromFinder = parseShades(sp.depth);
   // Someone who only teaches is offered learning first: the same account can do both.
   if (user && !user.learns) redirect("/learn");
-  const existing = user ? getFaceProfile(user.id, "learner") : undefined;
+  const existing = user ? await getFaceProfile(user.id, "learner") : undefined;
   // "Find my matches" for someone who has them: their matches. Setting up again is "Retake photo" on their face profile.
   if (existing && sp.retake !== "1") redirect("/matches");
   // Learning after teaching: their artist answers carry over, and the photos are a new set, private to them.
-  const carried = user?.teaches && !existing ? getFaceProfile(user.id, "artist") : undefined;
+  const carried = user?.teaches && !existing ? await getFaceProfile(user.id, "artist") : undefined;
   return (
     <FaceProfileWizard
       mode="learner"

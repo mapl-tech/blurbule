@@ -29,24 +29,24 @@ export type AdminCounts = {
   issue: number;
 };
 
-const count = (sql: string, ...params: string[]) => one<{ n: number }>(sql, ...params)?.n ?? 0;
+const count = async (sql: string, ...params: string[]) => (await one<{ n: number }>(sql, ...params))?.n ?? 0;
 
-export function adminCounts(): AdminCounts {
+export async function adminCounts(): Promise<AdminCounts> {
   const now = new Date().toISOString();
   // A report's stage as reportStage (problem-reports.ts) works it out: no fix asked for, or one whose time ran out (ours
   // to decide), or the artist's fix is ready.
-  const reports = one<{ looking: number; checking: number }>(
+  const reports = (await one<{ looking: number; checking: number }>(
     `SELECT COUNT(CASE WHEN f.id IS NULL OR f.closed_at IS NOT NULL THEN 1 END) AS looking,
             COUNT(CASE WHEN f.ready_at IS NOT NULL AND f.closed_at IS NULL THEN 1 END) AS checking
        FROM problem_reports r LEFT JOIN fix_requests f ON f.report_id = r.id
       WHERE r.status = 'open' AND NOT ${PROBLEM_MOVED_SQL("r")}`,
-  )!;
-  const disputeFixes = count(
+  ))!;
+  const disputeFixes = await count(
     "SELECT COUNT(*) AS n FROM fix_requests WHERE dispute_id IS NOT NULL AND closed_at IS NULL AND ready_at IS NOT NULL",
   );
   // Not ruled on, with no fix under way: still to answer (no evidence sent and time left), or decided by the bank. An
   // inquiry the bank closed by itself (warning_closed) has nothing to answer or rule on.
-  const disputes = count(
+  const disputes = await count(
     `SELECT COUNT(*) AS n FROM disputes d LEFT JOIN fix_requests f ON f.dispute_id = d.id AND f.closed_at IS NULL
       WHERE d.ruling IS NULL AND f.id IS NULL AND d.status != 'warning_closed'
         AND (d.outcome IS NOT NULL OR (d.answered = 0 AND (d.evidence_due_at IS NULL OR d.evidence_due_at > ?)))`,
@@ -56,7 +56,7 @@ export function adminCounts(): AdminCounts {
   // refused, or a bank sent back, is undone and stays in the records as it was, so it counts until that artist has been
   // sent something since.
   // One waiting on a bank dispute, or stopped because the dispute was the artist's, needs nothing from us.
-  const payouts = count(
+  const payouts = await count(
     `SELECT COUNT(*) AS n FROM payouts po
       WHERE COALESCE(po.error, '') NOT IN (?, ?)
         AND ((po.status = 'failed' AND po.settled_at IS NULL)
@@ -66,7 +66,7 @@ export function adminCounts(): AdminCounts {
     HELD_WORDS,
     STOPPED_WORDS,
   );
-  const issue = count("SELECT COUNT(*) AS n FROM newsletter_issues WHERE status IN ('ready','paused') AND approved_at IS NULL");
+  const issue = await count("SELECT COUNT(*) AS n FROM newsletter_issues WHERE status IN ('ready','paused') AND approved_at IS NULL");
   return {
     reports: reports.looking,
     fixes: reports.checking + disputeFixes,
@@ -74,9 +74,9 @@ export function adminCounts(): AdminCounts {
     disputes,
     payouts,
     // One for each report sent with "Report it", as the Reports tab lists them.
-    reported: count("SELECT COUNT(*) AS n FROM reports WHERE status = 'open'"),
-    hidden: count("SELECT COUNT(*) AS n FROM expert_profiles WHERE hidden_at IS NOT NULL AND left_at IS NULL"),
-    drafts: count("SELECT COUNT(*) AS n FROM blog_posts WHERE status = 'draft'"),
+    reported: await count("SELECT COUNT(*) AS n FROM reports WHERE status = 'open'"),
+    hidden: await count("SELECT COUNT(*) AS n FROM expert_profiles WHERE hidden_at IS NOT NULL AND left_at IS NULL"),
+    drafts: await count("SELECT COUNT(*) AS n FROM blog_posts WHERE status = 'draft'"),
     issue,
   };
 }

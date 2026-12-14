@@ -9,9 +9,9 @@ import { countTraffic, counted, type TrafficKind } from "@/lib/traffic";
 // Supports HTTP Range requests so videos can be scrubbed.
 export async function GET(req: Request, ctx: RouteContext<"/api/media/[id]">) {
   const { id } = await ctx.params;
-  const file = getFile(id);
+  const file = await getFile(id);
   const viewer = await getCurrentUser();
-  if (!file || !canAccessFile(file, viewer)) return new Response("Not found", { status: 404 });
+  if (!file || !await canAccessFile(file, viewer)) return new Response("Not found", { status: 404 });
   let abs = absolutePath(file);
   if (!existsSync(abs)) return new Response("Not found", { status: 404 });
   const moving = file.kind === "video" || file.kind === "recording";

@@ -19,18 +19,18 @@ export async function startTeaching() {
   const user = await requireUser(undefined, "/teach");
   if (user.role === "admin") redirect("/admin");
   if (!user.teaches) {
-    tx(() => {
-      run("UPDATE users SET artist_since = ? WHERE id = ? AND artist_since IS NULL", nowIso(), user.id);
-      run("INSERT OR IGNORE INTO expert_profiles (user_id) VALUES (?)", user.id);
+    await tx(async () => {
+      await run("UPDATE users SET artist_since = ? WHERE id = ? AND artist_since IS NULL", nowIso(), user.id);
+      await run("INSERT OR IGNORE INTO expert_profiles (user_id) VALUES (?)", user.id);
       // Back after deleting their artist profile (lib/profile-delete.ts): shown again unless our team had hidden them, and
       // the tutorials learners kept are theirs again, as drafts.
-      run(
+      await run(
         `UPDATE expert_profiles SET left_at = NULL,
                 hidden_at = CASE WHEN hidden_booking_id IS NULL AND hidden_note IS NULL THEN NULL ELSE hidden_at END
           WHERE user_id = ? AND left_at IS NOT NULL`,
         user.id,
       );
-      run("UPDATE looks SET left_at = NULL WHERE expert_id = ? AND left_at IS NOT NULL", user.id);
+      await run("UPDATE looks SET left_at = NULL WHERE expert_id = ? AND left_at IS NOT NULL", user.id);
     });
   }
   await remember("artist");
@@ -40,7 +40,7 @@ export async function startTeaching() {
 /** An artist starts learning with the same account: their own learner photos next, private to them. */
 export async function startLearning() {
   const user = await requireUser(undefined, "/learn");
-  if (!user.learns) run("UPDATE users SET learner_since = ? WHERE id = ? AND learner_since IS NULL", nowIso(), user.id);
+  if (!user.learns) await run("UPDATE users SET learner_since = ? WHERE id = ? AND learner_since IS NULL", nowIso(), user.id);
   await remember("learner");
   redirect("/start");
 }

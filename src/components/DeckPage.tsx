@@ -94,7 +94,7 @@ function DeckEnd({ title, body, icon, children }: { title: string; body: string;
 export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const path = PATH[mode];
   const user = await requireUser(["learner"], path);
-  const profile = getFaceProfile(user.id, "learner");
+  const profile = await getFaceProfile(user.id, "learner");
   if (!profile) redirect("/start");
   const sp = await searchParams;
   const f: Filters = {
@@ -104,8 +104,8 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
   };
   const filtered = !!f.style || f.live || !Number.isNaN(f.maxPrice);
 
-  const everyone = (mode === "all" ? allArtists : shortlist)(toMatchProfile(profile), user.id);
-  const picks = getPicks(user.id);
+  const everyone = await (mode === "all" ? allArtists : shortlist)(toMatchProfile(profile), user.id);
+  const picks = await getPicks(user.id);
   // The deck: matches not yet saved or passed. Prices here are what you'd pay, fee included, so the filter compares
   // like with like.
   const unanswered = everyone.filter((m) => !picks.has(m.id));
@@ -116,10 +116,10 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
       (Number.isNaN(f.maxPrice) || (m.min_price !== null && allInCents(m.min_price) <= f.maxPrice * 100)),
   );
   const owned = new Map(
-    all<{ expert_id: string; n: number }>(
+    (await all<{ expert_id: string; n: number }>(
       "SELECT l.expert_id, COUNT(*) AS n FROM purchases p JOIN looks l ON l.id = p.look_id WHERE p.user_id = ? GROUP BY l.expert_id",
       user.id,
-    ).map((r) => [r.expert_id, r.n]),
+    )).map((r) => [r.expert_id, r.n]),
   );
 
   const features = parseJson<PartialFeatureSet>(profile.features, {});

@@ -18,9 +18,9 @@ async function Payments({ searchParams }: { searchParams: PageProps<"/payments">
   const user = await requireUser(undefined, "/payments");
   if (!user.learns) redirect("/studio/earnings");
   const sp = await searchParams;
-  const payments = learnerPayments(user.id);
+  const payments = await learnerPayments(user.id);
   // Owed after a bank dispute our team ruled wasn't valid (the user, 2026-12-12): paid, card fee added, before buying again.
-  const owes = learnerOwes(user.id);
+  const owes = await learnerOwes(user.id);
   const spent = payments.reduce((n, p) => n + p.total_cents - p.refunded_cents, 0);
 
   return (

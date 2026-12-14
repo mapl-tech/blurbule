@@ -37,21 +37,21 @@ export type FaceProfileRow = {
  * Someone's face profile on one side: the learner's, private to them and what their matches are worked out from, or
  * the artist's, shown on their profile. Someone who learns and teaches has one of each.
  */
-export function getFaceProfile(userId: string, side: Side) {
-  return one<FaceProfileRow>("SELECT * FROM face_profiles WHERE user_id = ? AND side = ?", userId, side);
+export async function getFaceProfile(userId: string, side: Side) {
+  return await one<FaceProfileRow>("SELECT * FROM face_profiles WHERE user_id = ? AND side = ?", userId, side);
 }
 
 /**
  * Deletes one side's face profile and its photos, then any of the person's earlier bare-face photos (retakes) that no
  * face profile of theirs still shows. Someone who learns and teaches keeps the other side's.
  */
-export function deleteFace(userId: string, side: Side) {
-  const p = getFaceProfile(userId, side);
+export async function deleteFace(userId: string, side: Side) {
+  const p = await getFaceProfile(userId, side);
   if (p) {
-    run("DELETE FROM face_profiles WHERE user_id = ? AND side = ?", userId, side);
-    for (const id of [p.photo_front, p.photo_left, p.photo_right]) deleteFile(id);
+    await run("DELETE FROM face_profiles WHERE user_id = ? AND side = ?", userId, side);
+    for (const id of [p.photo_front, p.photo_left, p.photo_right]) await deleteFile(id);
   }
-  const left = all<{ id: string }>(
+  const left = await all<{ id: string }>(
     `SELECT id FROM files WHERE owner_id = ? AND kind = 'bare_photo'
         AND id NOT IN (SELECT photo_front FROM face_profiles WHERE user_id = ? AND photo_front IS NOT NULL
                        UNION SELECT photo_left FROM face_profiles WHERE user_id = ? AND photo_left IS NOT NULL
@@ -61,7 +61,7 @@ export function deleteFace(userId: string, side: Side) {
     userId,
     userId,
   );
-  for (const f of left) deleteFile(f.id);
+  for (const f of left) await deleteFile(f.id);
 }
 
 /**
@@ -159,13 +159,13 @@ export type Match = ExpertCard & MatchResult;
  * order always follows the score shown; between equal scores, an artist with the learner's skin type comes first, then
  * the one with more verified videos.
  */
-export function shortlist(learner: FaceProfileForMatch, excludeUserId?: string): Match[] {
-  return scored(learner, all<ExpertRow>(EXPERT_CARD_SQL + VISIBLE), excludeUserId).filter((m) => m.score >= SHORTLIST_THRESHOLD);
+export async function shortlist(learner: FaceProfileForMatch, excludeUserId?: string): Promise<Match[]> {
+  return scored(learner, await all<ExpertRow>(EXPERT_CARD_SQL + VISIBLE), excludeUserId).filter((m) => m.score >= SHORTLIST_THRESHOLD);
 }
 
 /** Every artist teaching (a published look), scored against the learner, closest first: the Browse deck. */
-export function allArtists(learner: FaceProfileForMatch, excludeUserId?: string): Match[] {
-  return scored(learner, all<ExpertRow>(EXPERT_CARD_SQL + VISIBLE), excludeUserId);
+export async function allArtists(learner: FaceProfileForMatch, excludeUserId?: string): Promise<Match[]> {
+  return scored(learner, await all<ExpertRow>(EXPERT_CARD_SQL + VISIBLE), excludeUserId);
 }
 
 /**
@@ -192,9 +192,9 @@ function scored(learner: FaceProfileForMatch, rows: ExpertRow[], excludeUserId?:
 export type PickChoice = "saved" | "passed";
 
 /** What a learner answered on their swipe deck, by artist. An artist with no answer is still in the deck. */
-export function getPicks(userId: string): Map<string, PickChoice> {
+export async function getPicks(userId: string): Promise<Map<string, PickChoice>> {
   return new Map(
-    all<{ expert_id: string; choice: PickChoice }>("SELECT expert_id, choice FROM artist_picks WHERE user_id = ?", userId).map((r) => [
+    (await all<{ expert_id: string; choice: PickChoice }>("SELECT expert_id, choice FROM artist_picks WHERE user_id = ?", userId)).map((r) => [
       r.expert_id,
       r.choice,
     ]),
@@ -206,8 +206,8 @@ export function getPicks(userId: string): Map<string, PickChoice> {
  * since dropped below the shortlist (a changed face profile): the learner chose them. Artists with no published look
  * left are left out, as everywhere else.
  */
-export function pickedArtists(learner: FaceProfileForMatch | null, userId: string, choice: PickChoice): Match[] {
-  const rows = all<ExpertRow>(
+export async function pickedArtists(learner: FaceProfileForMatch | null, userId: string, choice: PickChoice): Promise<Match[]> {
+  const rows = await all<ExpertRow>(
     `${EXPERT_CARD_SQL}${VISIBLE} AND u.id IN (SELECT expert_id FROM artist_picks WHERE user_id = ? AND choice = ?)`,
     userId,
     choice,
@@ -222,8 +222,8 @@ export function pickedArtists(learner: FaceProfileForMatch | null, userId: strin
 }
 
 /** One artist's card: not a hidden one, unless it's for the artist themselves or our team (includeHidden). */
-export function getExpertCard(expertId: string, { includeHidden = false } = {}): ExpertCard | undefined {
-  const r = one<ExpertRow>(`${EXPERT_CARD_SQL}${includeHidden ? "" : VISIBLE} AND u.id = ?`, expertId);
+export async function getExpertCard(expertId: string, { includeHidden = false } = {}): Promise<ExpertCard | undefined> {
+  const r = await one<ExpertRow>(`${EXPERT_CARD_SQL}${includeHidden ? "" : VISIBLE} AND u.id = ?`, expertId);
   return r ? toCard(r) : undefined;
 }
 
@@ -311,24 +311,24 @@ export type LookProduct = {
   checked_at: string | null;
 };
 
-export const getLook = (id: string) => one<Look>("SELECT * FROM looks WHERE id = ?", id);
-export const getChapters = (lookId: string) =>
-  all<LookChapter>("SELECT * FROM look_chapters WHERE look_id = ? ORDER BY start_sec", lookId);
-export const getProducts = (lookId: string) =>
-  all<LookProduct>("SELECT * FROM look_products WHERE look_id = ? ORDER BY rowid", lookId);
+export const getLook = async (id: string) => await one<Look>("SELECT * FROM looks WHERE id = ?", id);
+export const getChapters = async (lookId: string) =>
+  await all<LookChapter>("SELECT * FROM look_chapters WHERE look_id = ? ORDER BY start_sec", lookId);
+export const getProducts = async (lookId: string) =>
+  await all<LookProduct>("SELECT * FROM look_products WHERE look_id = ? ORDER BY rowid", lookId);
 
-export function lookStats(lookId: string) {
-  return one<{ chapters: number; products: number; buyers: number }>(
+export async function lookStats(lookId: string) {
+  return (await one<{ chapters: number; products: number; buyers: number }>(
     `SELECT (SELECT COUNT(*) FROM look_chapters WHERE look_id = ?) AS chapters,
             (SELECT COUNT(*) FROM look_products WHERE look_id = ?) AS products,
             (SELECT COUNT(*) FROM purchases WHERE look_id = ?) AS buyers`,
     lookId, lookId, lookId,
-  )!;
+  ))!;
 }
 
-export function hasPurchased(userId: string | undefined, lookId: string) {
+export async function hasPurchased(userId: string | undefined, lookId: string) {
   if (!userId) return false;
-  return !!one("SELECT 1 FROM purchases WHERE user_id = ? AND look_id = ?", userId, lookId);
+  return !!await one("SELECT 1 FROM purchases WHERE user_id = ? AND look_id = ?", userId, lookId);
 }
 
 // Monolid-friendly, hooded-eye techniques, graphic liner and cultural / traditional came off on 2026-12-11 (the user's

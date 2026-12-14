@@ -18,7 +18,7 @@ export async function POST(req: Request) {
     return Response.json({ error: "That isn't a push subscription." }, { status: 400 });
   }
   // One device belongs to whoever signed in on it last.
-  run(
+  await run(
     `INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth) VALUES (?, ?, ?, ?)
      ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth`,
     sub!.endpoint as string, user.id, p256dh, auth,
@@ -31,6 +31,6 @@ export async function DELETE(req: Request) {
   if (!user) return Response.json({ error: "Log in first." }, { status: 401 });
   const body = (await req.json().catch(() => null)) as { endpoint?: unknown } | null;
   if (!validEndpoint(body?.endpoint)) return Response.json({ error: "Missing endpoint." }, { status: 400 });
-  run("DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?", body!.endpoint as string, user.id);
+  await run("DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?", body!.endpoint as string, user.id);
   return Response.json({ ok: true });
 }

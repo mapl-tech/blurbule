@@ -57,12 +57,12 @@ const oneClickUrl = (origin: string, token: string) => `${origin}/api/newsletter
  * nothing to send because they're already subscribed. Someone who unsubscribed before stays off the list until they
  * confirm again. What the form says is the same either way, so it can't be used to find out who's on the list.
  */
-export function requestSubscription(email: string): string | null {
-  const row = one<{ status: string; token: string }>("SELECT status, token FROM newsletter_subscribers WHERE email = ?", email);
+export async function requestSubscription(email: string): Promise<string | null> {
+  const row = await one<{ status: string; token: string }>("SELECT status, token FROM newsletter_subscribers WHERE email = ?", email);
   if (row?.status === "subscribed") return null;
   if (row) return row.token;
   const token = randomBytes(24).toString("base64url");
-  run("INSERT INTO newsletter_subscribers (id, email, token) VALUES (?, ?, ?)", newId(), email, token);
+  await run("INSERT INTO newsletter_subscribers (id, email, token) VALUES (?, ?, ?)", newId(), email, token);
   return token;
 }
 
@@ -80,18 +80,18 @@ export function confirmMessage(email: string, origin: string, token: string): Me
 }
 
 /** The address a token belongs to and where it stands, or null for a link that's expired. */
-export const findSubscriber = (token: string) =>
-  one<{ email: string; status: "pending" | "subscribed" | "unsubscribed" }>("SELECT email, status FROM newsletter_subscribers WHERE token = ?", token) ?? null;
+export const findSubscriber = async (token: string) =>
+  await one<{ email: string; status: "pending" | "subscribed" | "unsubscribed" }>("SELECT email, status FROM newsletter_subscribers WHERE token = ?", token) ?? null;
 
 /** Puts them on the list: a first confirmation, or coming back after unsubscribing (a new subscribed date). */
-export function confirmSubscription(token: string): boolean {
+export async function confirmSubscription(token: string): Promise<boolean> {
   return (
     Number(
-      run(
+      (await run(
         "UPDATE newsletter_subscribers SET status = 'subscribed', confirmed_at = ?, unsubscribed_at = NULL WHERE token = ? AND status IN ('pending','unsubscribed')",
         nowIso(),
         token,
-      ).changes,
+      )).changes,
     ) > 0
   );
 }
@@ -101,24 +101,24 @@ export function confirmSubscription(token: string): boolean {
  * now. The address stays, marked unsubscribed with the time, so our team can see who left and when. A sign-up that was
  * never confirmed is simply deleted. False when there was nothing to do.
  */
-export function unsubscribe(token: string): boolean {
-  return tx(() => {
-    const sub = one<{ id: string; status: string }>("SELECT id, status FROM newsletter_subscribers WHERE token = ?", token);
+export async function unsubscribe(token: string): Promise<boolean> {
+  return await tx(async () => {
+    const sub = await one<{ id: string; status: string }>("SELECT id, status FROM newsletter_subscribers WHERE token = ?", token);
     if (!sub || sub.status === "unsubscribed") return false;
-    run("DELETE FROM newsletter_deliveries WHERE subscriber_id = ? AND status != 'sent'", sub.id);
-    if (sub.status === "pending") run("DELETE FROM newsletter_subscribers WHERE id = ?", sub.id);
-    else run("UPDATE newsletter_subscribers SET status = 'unsubscribed', unsubscribed_at = ? WHERE id = ?", nowIso(), sub.id);
+    await run("DELETE FROM newsletter_deliveries WHERE subscriber_id = ? AND status != 'sent'", sub.id);
+    if (sub.status === "pending") await run("DELETE FROM newsletter_subscribers WHERE id = ?", sub.id);
+    else await run("UPDATE newsletter_subscribers SET status = 'unsubscribed', unsubscribed_at = ? WHERE id = ?", nowIso(), sub.id);
     return true;
   });
 }
 
 /** Posts that went out and tutorials our team verified between two times: what an issue is made of. */
-function whatsNew(since: string, until: string, origin: string): IssueItem[] {
-  const posts = all<{ slug: string; title: string; summary: string }>(
+async function whatsNew(since: string, until: string, origin: string): Promise<IssueItem[]> {
+  const posts = await all<{ slug: string; title: string; summary: string }>(
     "SELECT slug, title, summary FROM blog_posts WHERE status = 'scheduled' AND publish_at > ? AND publish_at <= ? ORDER BY publish_at",
     since, until,
   );
-  const looks = all<{ id: string; title: string; kind: string; artist: string }>(
+  const looks = await all<{ id: string; title: string; kind: string; artist: string }>(
     `SELECT l.id, l.title, l.kind, u.display_name AS artist
        FROM looks l JOIN users u ON u.id = l.expert_id JOIN expert_profiles e ON e.user_id = l.expert_id
       WHERE l.status = 'published' AND e.hidden_at IS NULL AND l.review_status = 'verified' AND l.reviewed_at > ? AND l.reviewed_at <= ?
@@ -132,8 +132,8 @@ function whatsNew(since: string, until: string, origin: string): IssueItem[] {
 }
 
 /** Where the next issue picks up: when the last one was made, or a month back for the first. */
-function issueStart(now: Date) {
-  const prev = one<{ created_at: string }>("SELECT created_at FROM newsletter_issues ORDER BY created_at DESC LIMIT 1");
+async function issueStart(now: Date) {
+  const prev = await one<{ created_at: string }>("SELECT created_at FROM newsletter_issues ORDER BY created_at DESC LIMIT 1");
   return prev?.created_at ?? DateTime.fromJSDate(now).minus({ months: 1 }).toJSDate().toISOString();
 }
 
@@ -144,29 +144,29 @@ export const DEFAULT_INTRO = "Here's what's new on Blurbule since we last wrote.
  * This month's issue, if it hasn't been made and there's something new to put in it. Made by itself in the first week
  * of the month; `anyDay` is for someone at Blurbule making it later by hand.
  */
-export function buildIssue(now = new Date(), { anyDay = false, origin = SITE_URL } = {}): IssueRow | null {
+export async function buildIssue(now = new Date(), { anyDay = false, origin = SITE_URL } = {}): Promise<IssueRow | null> {
   const today = DateTime.fromJSDate(now, { zone: TEAM_ZONE });
   const month = today.toFormat("yyyy-LL");
   if (!anyDay && today.day > BUILD_BY_DAY) return null;
-  if (one("SELECT 1 FROM newsletter_issues WHERE month = ?", month)) return null;
-  const items = whatsNew(issueStart(now), now.toISOString(), origin);
+  if (await one("SELECT 1 FROM newsletter_issues WHERE month = ?", month)) return null;
+  const items = await whatsNew(await issueStart(now), now.toISOString(), origin);
   if (!items.length) return null;
   const id = newId();
-  run(
+  await run(
     "INSERT INTO newsletter_issues (id, month, subject, intro, items, send_at) VALUES (?, ?, ?, ?, ?, ?)",
     id, month, `What's new at Blurbule: ${today.setLocale("en-GB").toFormat("LLLL")}`, DEFAULT_INTRO, JSON.stringify(items),
     new Date(now.getTime() + REVIEW_HOURS * 3_600_000).toISOString(),
   );
-  return one<IssueRow>("SELECT * FROM newsletter_issues WHERE id = ?", id)!;
+  return (await one<IssueRow>("SELECT * FROM newsletter_issues WHERE id = ?", id))!;
 }
 
 /** Puts what's new back into an issue that hasn't gone out yet, picking up anything published since it was made. */
-export function refreshIssue(id: string, origin = SITE_URL) {
-  const issue = one<IssueRow>("SELECT * FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused')", id);
+export async function refreshIssue(id: string, origin = SITE_URL) {
+  const issue = await one<IssueRow>("SELECT * FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused')", id);
   if (!issue) return;
-  const prev = one<{ created_at: string }>("SELECT created_at FROM newsletter_issues WHERE created_at < ? ORDER BY created_at DESC LIMIT 1", issue.created_at);
+  const prev = await one<{ created_at: string }>("SELECT created_at FROM newsletter_issues WHERE created_at < ? ORDER BY created_at DESC LIMIT 1", issue.created_at);
   const since = prev?.created_at ?? DateTime.fromISO(issue.created_at).minus({ months: 1 }).toJSDate().toISOString();
-  run("UPDATE newsletter_issues SET items = ? WHERE id = ?", JSON.stringify(whatsNew(since, nowIso(), origin)), id);
+  await run("UPDATE newsletter_issues SET items = ? WHERE id = ?", JSON.stringify(await whatsNew(since, nowIso(), origin)), id);
 }
 
 /** One subscriber's copy of an issue. */
@@ -184,7 +184,7 @@ export function issueMessage(issue: Pick<IssueRow, "subject" | "intro" | "items"
 
 /** Tells everyone at Blurbule with an admin account. */
 export async function mailAdmins(subject: string, paragraphs: string[], action: { label: string; path: string }) {
-  for (const a of all<{ email: string }>("SELECT email FROM users WHERE role = 'admin'")) {
+  for (const a of await all<{ email: string }>("SELECT email FROM users WHERE role = 'admin'")) {
     await sendEmail({ to: a.email, subject, paragraphs, action: { label: action.label, url: `${SITE_URL}${action.path}` } });
   }
 }
@@ -199,7 +199,7 @@ export async function newsletterTick(now = new Date()): Promise<{ built: string 
   if (ticking) return { built: null, sent: 0 };
   ticking = true;
   try {
-    const built = buildIssue(now);
+    const built = await buildIssue(now);
     if (built) {
       const when = `${DateTime.fromISO(built.send_at).setZone(TEAM_ZONE).setLocale("en-GB").toFormat("d LLLL 'at' HH:mm")} ${zoneAbbr(TEAM_ZONE, built.send_at)}`;
       await mailAdmins(
@@ -209,11 +209,11 @@ export async function newsletterTick(now = new Date()): Promise<{ built: string 
       );
     }
     // Only issues our team approved, once their time comes.
-    for (const i of all<{ id: string }>("SELECT id FROM newsletter_issues WHERE status = 'ready' AND approved_at IS NOT NULL AND send_at <= ?", now.toISOString())) {
-      tx(() => {
-        run("UPDATE newsletter_issues SET status = 'sending' WHERE id = ?", i.id);
+    for (const i of await all<{ id: string }>("SELECT id FROM newsletter_issues WHERE status = 'ready' AND approved_at IS NOT NULL AND send_at <= ?", now.toISOString())) {
+      await tx(async () => {
+        await run("UPDATE newsletter_issues SET status = 'sending' WHERE id = ?", i.id);
         // Everyone subscribed at this moment gets it; anyone who confirms later starts with the next one.
-        run("INSERT OR IGNORE INTO newsletter_deliveries (issue_id, subscriber_id) SELECT ?, id FROM newsletter_subscribers WHERE status = 'subscribed'", i.id);
+        await run("INSERT OR IGNORE INTO newsletter_deliveries (issue_id, subscriber_id) SELECT ?, id FROM newsletter_subscribers WHERE status = 'subscribed'", i.id);
       });
     }
     return { built: built?.month ?? null, sent: await sendBatch(now) };
@@ -225,31 +225,31 @@ export async function newsletterTick(now = new Date()): Promise<{ built: string 
 async function sendBatch(now: Date): Promise<number> {
   // With no email service set up on a live site, nothing would arrive: wait until there is one.
   if (!emailProvider()) return 0;
-  const lastDay = one<{ n: number }>(
+  const lastDay = (await one<{ n: number }>(
     "SELECT COUNT(*) AS n FROM newsletter_deliveries WHERE sent_at > ?",
     new Date(now.getTime() - 86_400_000).toISOString(),
-  )!.n;
+  ))!.n;
   let room = DAILY_LIMIT - lastDay;
   let sent = 0;
-  for (const issue of all<IssueRow>("SELECT * FROM newsletter_issues WHERE status = 'sending' ORDER BY send_at")) {
+  for (const issue of await all<IssueRow>("SELECT * FROM newsletter_issues WHERE status = 'sending' ORDER BY send_at")) {
     if (room <= 0) break;
     const waiting = `d.issue_id = ? AND (d.status = 'queued' OR (d.status = 'failed' AND d.attempts < ${MAX_ATTEMPTS}))`;
-    const batch = all<{ subscriber_id: string; email: string; token: string }>(
+    const batch = await all<{ subscriber_id: string; email: string; token: string }>(
       `SELECT d.subscriber_id, s.email, s.token FROM newsletter_deliveries d JOIN newsletter_subscribers s ON s.id = d.subscriber_id
         WHERE ${waiting} ORDER BY d.attempts LIMIT ?`,
       issue.id, room,
     );
     for (const d of batch) {
       const ok = await sendEmail(issueMessage(issue, d.email, d.token));
-      run(
+      await run(
         "UPDATE newsletter_deliveries SET status = ?, attempts = attempts + 1, sent_at = ? WHERE issue_id = ? AND subscriber_id = ?",
         ok ? "sent" : "failed", ok ? nowIso() : null, issue.id, d.subscriber_id,
       );
       room--;
       if (ok) sent++;
     }
-    const left = one<{ n: number }>(`SELECT COUNT(*) AS n FROM newsletter_deliveries d WHERE ${waiting}`, issue.id)!.n;
-    if (!left) run("UPDATE newsletter_issues SET status = 'sent', sent_at = ? WHERE id = ?", nowIso(), issue.id);
+    const left = (await one<{ n: number }>(`SELECT COUNT(*) AS n FROM newsletter_deliveries d WHERE ${waiting}`, issue.id))!.n;
+    if (!left) await run("UPDATE newsletter_issues SET status = 'sent', sent_at = ? WHERE id = ?", nowIso(), issue.id);
   }
   return sent;
 }

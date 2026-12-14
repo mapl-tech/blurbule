@@ -14,13 +14,13 @@ type Row = Pick<PostRow, "id" | "slug" | "title" | "summary" | "body" | "source"
 async function AdminBlog() {
   await requireUser(["admin"], "/admin/blog");
   // Articles shipped with the site arrive here as drafts the first time this page opens.
-  importBundledDrafts();
-  const posts = all<Row>("SELECT id, slug, title, summary, body, source, status, publish_at FROM blog_posts ORDER BY created_at, slug");
+  await importBundledDrafts();
+  const posts = await all<Row>("SELECT id, slug, title, summary, body, source, status, publish_at FROM blog_posts ORDER BY created_at, slug");
   const now = nowIso();
   const drafts = posts.filter((p) => p.status === "draft");
   const queued = posts.filter((p) => p.status === "scheduled" && p.publish_at! > now).sort((a, b) => a.publish_at!.localeCompare(b.publish_at!));
   const out = posts.filter((p) => p.status === "scheduled" && p.publish_at! <= now).sort((a, b) => b.publish_at!.localeCompare(a.publish_at!));
-  const slot = postDate(nextSlot());
+  const slot = postDate(await nextSlot());
 
   return (
     <div className="container-page pt-10">

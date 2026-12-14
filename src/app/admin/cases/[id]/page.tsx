@@ -107,7 +107,7 @@ function Timeline({ cf, tz }: { cf: CaseFile; tz: string }) {
 async function Case({ params }: { params: PageProps<"/admin/cases/[id]">["params"] }) {
   const { id } = await params;
   const me = await requireUser(["admin"], `/admin/cases/${id}`);
-  const cf = caseFile(id, adminZone(me.timezone));
+  const cf = await caseFile(id, adminZone(me.timezone));
   if (!cf) notFound();
   const tz = adminZone(me.timezone);
   const ref = cf.booking?.id ?? cf.payment!.id;

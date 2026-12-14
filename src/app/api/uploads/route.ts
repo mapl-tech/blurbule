@@ -29,13 +29,13 @@ export async function POST(req: Request) {
   }
   const parsed = startSchema.safeParse(body);
   if (!parsed.success) return Response.json({ error: "Choose the video again." }, { status: 400 });
-  const look = getLook(parsed.data.lookId);
+  const look = await getLook(parsed.data.lookId);
   if (!look || look.expert_id !== user.id) return Response.json({ error: "Not found" }, { status: 404 });
   if (tickBeforeUpload(look)) {
-    const ticked = tickForUpload(look.id, user.id, parsed.data.checklist);
+    const ticked = await tickForUpload(look.id, user.id, parsed.data.checklist);
     if ("error" in ticked) return Response.json({ error: ticked.error }, { status: 400 });
   }
-  const started = startUpload(user.id, look.id, parsed.data);
+  const started = await startUpload(user.id, look.id, parsed.data);
   if ("error" in started) return Response.json({ error: started.error }, { status: 400 });
   return Response.json({ id: started.upload.id, received: started.upload.received, chunkBytes: CHUNK_BYTES });
 }

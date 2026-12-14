@@ -164,15 +164,15 @@ function Step({ title, urgent = false, children }: { title: string; urgent?: boo
  * wins. The artist's payment waits meanwhile.
  */
 export async function DisputeNextStep({ disputeId, timezone: tz, where = "d" }: { disputeId: string; timezone: string; where?: "d" | "p" }) {
-  const d = one<Dispute>("SELECT * FROM disputes WHERE id = ?", disputeId);
+  const d = await one<Dispute>("SELECT * FROM disputes WHERE id = ?", disputeId);
   if (!d) return null;
-  const p = d.payment_id ? getPayment(d.payment_id) : undefined;
-  const fix = fixForDispute(d.id);
+  const p = d.payment_id ? await getPayment(d.payment_id) : undefined;
+  const fix = await fixForDispute(d.id);
   const stage = fixStage(fix);
   // Sent: it went to something they owed, or Wise has it. A payout Wise hasn't paid for is stopped instead (stopPayoutFor).
-  const po = p?.payout_id ? one<{ status: string }>("SELECT status FROM payouts WHERE id = ?", p.payout_id) : undefined;
+  const po = p?.payout_id ? await one<{ status: string }>("SELECT status FROM payouts WHERE id = ?", p.payout_id) : undefined;
   const sent = !!p?.transfer_ref && p.transfer_ref !== "none" && (!p.payout_id || po?.status === "sent" || po?.status === "paid");
-  const share = p ? Math.max(0, shareLeft(p.id)) : 0;
+  const share = p ? Math.max(0, await shareLeft(p.id)) : 0;
   const closedInquiry = !d.outcome && d.status === "warning_closed";
   const open = !d.outcome && !closedInquiry;
   // Past its date with nothing sent, the bank decides without our evidence.
@@ -337,8 +337,8 @@ function payoutStatus(p: Payout & { resolved: number }, tz: string): { text: str
 }
 
 /** The latest payouts, the ones that need us first. */
-export function payoutRows(tz: string, limit = 60): PayoutRow[] {
-  return all<Payout & { name: string; resolved: number }>(
+export async function payoutRows(tz: string, limit = 60): Promise<PayoutRow[]> {
+  return (await all<Payout & { name: string; resolved: number }>(
     `SELECT po.*, u.name,
             (po.status IN ('failed','returned') AND po.settled_at IS NOT NULL
              AND EXISTS (SELECT 1 FROM payouts later WHERE later.expert_id = po.expert_id AND later.created_at > po.created_at
@@ -347,7 +347,7 @@ export function payoutRows(tz: string, limit = 60): PayoutRow[] {
       -- Any that failed or came back first, however old, so none that needs us is left out by the limit.
       ORDER BY CASE WHEN po.status IN ('failed','returned') THEN 0 ELSE 1 END, po.created_at DESC LIMIT ?`,
     limit,
-  )
+  ))
     .map((p) => {
       const s = payoutStatus(p, tz);
       return { ...p, status_text: s.text, status_note: s.note, tone: s.tone };
@@ -364,21 +364,23 @@ export type DueRow = { expert_id: string; name: string; email: string; sales: nu
  * (account details, a tax form), for us (backup withholding), to add up to the smallest payout, or for the next hourly
  * run. In the same order the payout run checks them (lib/payouts.ts, payArtist).
  */
-export function duePayouts(): DueRow[] {
-  return all<{ expert_id: string; name: string; email: string; sales: number; cents: number }>(
+export async function duePayouts(): Promise<DueRow[]> {
+  return Promise.all((await all<{ expert_id: string; name: string; email: string; sales: number; cents: number }>(
     `SELECT p.expert_id, u.name, u.email, COUNT(*) AS sales,
-            SUM(MAX(0, (SELECT COALESCE(SUM(l.amount_cents), 0) FROM ledger l WHERE l.payment_id = p.id AND l.type IN ('earning','reversal'))))  AS cents
+            SUM(GREATEST(0, (SELECT COALESCE(SUM(l.amount_cents), 0) FROM ledger l WHERE l.payment_id = p.id AND l.type IN ('earning','reversal'))))  AS cents
        FROM payments p JOIN users u ON u.id = p.expert_id
       WHERE p.kind IN ('video','live') AND p.status IN ('paid','refunded') AND p.transfer_ref IS NULL
         AND EXISTS (SELECT 1 FROM ledger e WHERE e.payment_id = p.id AND e.type = 'earning' AND e.available_at <= ?)
         AND NOT ${ON_HOLD_SQL}
-      GROUP BY p.expert_id, u.name, u.email HAVING cents > 0 ORDER BY cents DESC`,
+      GROUP BY p.expert_id, u.name, u.email
+     HAVING SUM(GREATEST(0, (SELECT COALESCE(SUM(l.amount_cents), 0) FROM ledger l WHERE l.payment_id = p.id AND l.type IN ('earning','reversal')))) > 0
+      ORDER BY cents DESC`,
     nowIso(),
-  ).map((w) => {
-    const account = payoutAccount(w.expert_id);
+  )).map(async (w) => {
+    const account = await payoutAccount(w.expert_id);
     const problem = account ? accountProblem(account) : null;
-    const tax = taxProfile(w.expert_id);
-    const owes = artistDebt(w.expert_id);
+    const tax = await taxProfile(w.expert_id);
+    const owes = await artistDebt(w.expert_id);
     const [why, theirMove] = !account
       ? ["They haven’t saved their account details yet.", true]
       : problem === "returned"
@@ -394,7 +396,7 @@ export function duePayouts(): DueRow[] {
                 : ["Goes with the next hourly run.", false];
     const stage: DueStage = theirMove ? "them" : tax?.backup_withholding ? "us" : w.cents - owes <= WISE_FEE_FLOOR_CENTS ? "small" : "next";
     return { ...w, owes, why: why as string, theirMove: theirMove as boolean, stage };
-  });
+  }));
 }
 
 export type PayoutShow = "all" | "attention" | "waiting" | "arrived" | "stopped";
@@ -568,23 +570,23 @@ export type OwedArtist = {
   email: string;
   reminded: string | null;
   owed: number;
-  card: ReturnType<typeof artistCard>;
-  items: ReturnType<typeof artistDebtItems>;
+  card: Awaited<ReturnType<typeof artistCard>>;
+  items: Awaited<ReturnType<typeof artistDebtItems>>;
   waiting: number;
 };
 export type OwedLearner = { id: string; user_id: string; amount_cents: number; reason: string; created_at: string; reminded_at: string | null; name: string };
 
 /** Everyone who owes Blurbule money: artists (the oldest debts first, the ones to chase), then learners. */
-export function owedPeople(): { artists: OwedArtist[]; learners: OwedLearner[]; total: number } {
-  const artists = all<{ id: string; name: string; email: string; reminded: string | null }>(
+export async function owedPeople(): Promise<{ artists: OwedArtist[]; learners: OwedLearner[]; total: number }> {
+  const debtors = await all<{ id: string; name: string; email: string; reminded: string | null }>(
     `SELECT DISTINCT u.id, u.name, u.email, e.debt_reminded_at AS reminded FROM ledger l JOIN users u ON u.id = l.expert_id
        LEFT JOIN expert_profiles e ON e.user_id = u.id`,
-  )
-    .map((a) => ({ ...a, owed: artistDebt(a.id) }))
-    .filter((a) => a.owed > 0)
-    .map((a) => ({ ...a, card: artistCard(a.id), items: artistDebtItems(a.id), waiting: unsentShares(a.id) }))
-    .sort((a, b) => (a.items.at(-1)?.at ?? "").localeCompare(b.items.at(-1)?.at ?? "") || b.owed - a.owed);
-  const learners = all<OwedLearner>(
+  );
+  const owing = (await Promise.all(debtors.map(async (a) => ({ ...a, owed: await artistDebt(a.id) })))).filter((a) => a.owed > 0);
+  const artists = (
+    await Promise.all(owing.map(async (a) => ({ ...a, card: await artistCard(a.id), items: await artistDebtItems(a.id), waiting: await unsentShares(a.id) })))
+  ).sort((a, b) => (a.items.at(-1)?.at ?? "").localeCompare(b.items.at(-1)?.at ?? "") || b.owed - a.owed);
+  const learners = await all<OwedLearner>(
     `SELECT c.id, c.user_id, c.amount_cents, c.reason, c.created_at, c.reminded_at, u.name FROM learner_charges c JOIN users u ON u.id = c.user_id
       WHERE c.paid_at IS NULL ORDER BY c.created_at`,
   );
@@ -593,17 +595,18 @@ export function owedPeople(): { artists: OwedArtist[]; learners: OwedLearner[]; 
 }
 
 /** The Owed view: what each person owes and since when, with what to do about it on the right. */
-export function OwedView({ owed, tz }: { owed: ReturnType<typeof owedPeople>; tz: string }) {
+export async function OwedView({ owed, tz }: { owed: Awaited<ReturnType<typeof owedPeople>>; tz: string }) {
   const { artists, learners } = owed;
-  const paid = all<{ id: string; price_cents: number; total_cents: number; paid_at: string; settle_side: "artist" | "learner" | null; provider_ref: string | null; name: string }>(
+  const paid = await all<{ id: string; price_cents: number; total_cents: number; paid_at: string; settle_side: "artist" | "learner" | null; provider_ref: string | null; name: string }>(
     `SELECT p.id, p.price_cents, p.total_cents, p.paid_at, p.settle_side, p.provider_ref, u.name FROM payments p JOIN users u ON u.id = p.user_id
       WHERE p.kind = 'settle' AND p.status = 'paid' ORDER BY p.paid_at DESC LIMIT 10`,
   );
-  const declinedAt = (id: string) =>
-    one<{ at: string | null }>(
+  const declinedAt = async (id: string) =>
+    (await one<{ at: string | null }>(
       "SELECT MAX(created_at) AS at FROM payments WHERE kind = 'settle' AND user_id = ? AND settle_side = 'artist' AND provider_ref = 'card-on-file-declined'",
       id,
-    )?.at ?? null;
+    ))?.at ?? null;
+  const declinedAll = new Map(await Promise.all(artists.map(async (a) => [a.id, await declinedAt(a.id)] as const)));
   const Amount = ({ cents }: { cents: number }) => <span className="display block text-[22px] leading-none tabular-nums text-rose-800">{formatUsd(cents)}</span>;
   return (
     <section id="owed" className="mt-5 scroll-mt-24" aria-labelledby="owed-h">
@@ -620,7 +623,7 @@ export function OwedView({ owed, tz }: { owed: ReturnType<typeof owedPeople>; tz
       ) : (
         <ul role="list" className="mt-6 border-t border-line">
           {artists.map((a) => {
-            const declined = declinedAt(a.id);
+            const declined = declinedAll.get(a.id) ?? null;
             const since = a.items.at(-1)?.at;
             return (
               <li key={a.id} className="grid gap-x-10 gap-y-4 border-b border-line py-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
@@ -769,15 +772,15 @@ const PAYMENT_FROM = `FROM payments p JOIN users lu ON lu.id = p.user_id JOIN us
       WHERE p.kind IN ('video','live') AND p.paid_at IS NOT NULL`;
 
 /** How many sales and sessions there are, or match the search. */
-export function paymentCount(query: string) {
+export async function paymentCount(query: string) {
   const q = query.trim().slice(0, 100);
-  return one<{ n: number }>(`SELECT COUNT(*) AS n ${PAYMENT_FROM}${q ? ` AND ${PAYMENT_SEARCH}` : ""}`, ...(q ? [q] : []))!.n;
+  return (await one<{ n: number }>(`SELECT COUNT(*) AS n ${PAYMENT_FROM}${q ? ` AND ${PAYMENT_SEARCH}` : ""}`, ...(q ? [q] : [])))!.n;
 }
 
 /** The Payments view: the latest sales and sessions (or those matching the search), each refundable by hand. */
-export function PaymentsView({ query = "", tz }: { query?: string; tz: string }) {
+export async function PaymentsView({ query = "", tz }: { query?: string; tz: string }) {
   const q = query.trim().slice(0, 100);
-  const payments = all<PaymentRow>(
+  const payments = await all<PaymentRow>(
     `SELECT p.*, lu.name AS learner, au.name AS artist, l.title ${PAYMENT_FROM}${q ? ` AND ${PAYMENT_SEARCH}` : ""}
       ORDER BY p.paid_at DESC LIMIT 40`,
     ...(q ? [q] : []),

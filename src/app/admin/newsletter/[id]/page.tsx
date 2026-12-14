@@ -16,7 +16,7 @@ export const metadata = { title: "Newsletter issue" };
 async function EditIssue({ params }: { params: PageProps<"/admin/newsletter/[id]">["params"] }) {
   const admin = await requireUser(["admin"], "/admin/newsletter");
   const { id } = await params;
-  const issue = one<IssueRow & { sent: number; total: number; approver: string | null; subscribed: number }>(
+  const issue = await one<IssueRow & { sent: number; total: number; approver: string | null; subscribed: number }>(
     `SELECT i.*, (SELECT COUNT(*) FROM newsletter_deliveries d WHERE d.issue_id = i.id AND d.status = 'sent') AS sent,
             (SELECT COUNT(*) FROM newsletter_deliveries d WHERE d.issue_id = i.id) AS total,
             (SELECT name FROM users WHERE id = i.approved_by) AS approver,

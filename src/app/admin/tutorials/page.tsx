@@ -136,9 +136,9 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function TutorialsView({ rows, tz, since }: { rows: LookRow[]; tz: string; since: string }) {
-  const states = new Map(rows.map((r) => [r.id, tutorialCheckState(r, since)]));
-  const badges = new Map(rows.map((r) => [r.id, verifiedBadgeState(r)]));
+async function TutorialsView({ rows, tz, since }: { rows: LookRow[]; tz: string; since: string }) {
+  const states = new Map(await Promise.all(rows.map(async (r) => [r.id, await tutorialCheckState(r, since)] as const)));
+  const badges = new Map(await Promise.all(rows.map(async (r) => [r.id, await verifiedBadgeState(r)] as const)));
   const status = (r: LookRow) => lookStatusWords(r, tz).replace(/^Published .*/, "On sale");
   const video = (r: LookRow) =>
     r.video_file ? (
@@ -243,15 +243,17 @@ function TutorialsView({ rows, tz, since }: { rows: LookRow[]; tz: string; since
   );
 }
 
-function SalesView({ rows, tz, since }: { rows: SaleRow[]; tz: string; since: string }) {
+async function SalesView({ rows, tz, since }: { rows: SaleRow[]; tz: string; since: string }) {
   const states = new Map(
-    rows.map((s) => [
-      s.id,
-      {
-        artist: s.title === null ? null : saleTutorialCheckState({ id: s.ref_id, video_file: s.video_file, published_at: s.published_at, video_at: s.video_at }, s, since),
-        learner: learnerCheckState(s, since),
-      },
-    ]),
+    await Promise.all(
+      rows.map(async (s) => [
+        s.id,
+        {
+          artist: s.title === null ? null : await saleTutorialCheckState({ id: s.ref_id, video_file: s.video_file, published_at: s.published_at, video_at: s.video_at }, s, since),
+          learner: await learnerCheckState(s, since),
+        },
+      ] as const),
+    ),
   );
   const artistChip = (s: SaleRow) => {
     const a = states.get(s.id)!.artist;
@@ -356,7 +358,7 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
   const q = str("q").trim().slice(0, 100);
   const lookId = view === "sales" ? str("look").slice(0, 64) : "";
   const cut = reportWindowStart();
-  const since = checklistsSince();
+  const since = await checklistsSince();
   const params = [cut, since, q, lookId] as const;
 
   const href = (o: { view?: "tutorials" | "sales"; show?: string; q?: string; look?: string }) => {
@@ -373,37 +375,39 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
     return `/admin/tutorials${t ? `?${t}` : ""}`;
   };
 
-  const lookStat = one<{ put_up: number; on_sale: number; with_video: number; ticked: number; legacy: number }>(
+  const lookStat = (await one<{ put_up: number; on_sale: number; with_video: number; ticked: number; legacy: number }>(
     `SELECT COUNT(*) AS put_up, COUNT(CASE WHEN l.status = 'published' THEN 1 END) AS on_sale,
             COUNT(CASE WHEN l.video_file IS NOT NULL THEN 1 END) AS with_video,
             COUNT(CASE WHEN l.video_file IS NOT NULL AND ${TICKED} THEN 1 END) AS ticked,
             COUNT(CASE WHEN l.video_file IS NOT NULL AND NOT ${TICKED} AND l.published_at < ?2 THEN 1 END) AS legacy
        FROM looks l WHERE ${TUTORIAL} AND ?3 IS NOT NULL`,
     ...params.slice(0, 3),
-  )!;
-  const saleStat = one<{ sold: number; kept: number; sent: number; due: number; reported: number; late: number }>(
+  ))!;
+  const saleStat = (await one<{ sold: number; kept: number; sent: number; due: number; reported: number; late: number }>(
     `SELECT COUNT(*) AS sold, COALESCE(SUM(p.total_cents - COALESCE(p.refunded_cents, 0)), 0) AS kept,
             COUNT(CASE WHEN ${SALE_FILTERS.sent.sql} THEN 1 END) AS sent, COUNT(CASE WHEN ${SALE_FILTERS.due.sql} THEN 1 END) AS due,
             COUNT(CASE WHEN ${SALE_FILTERS.reported.sql} THEN 1 END) AS reported, COUNT(CASE WHEN ${SALE_FILTERS.late.sql} THEN 1 END) AS late
        FROM payments p WHERE ${SOLD} AND ?3 IS NOT NULL`,
     ...params.slice(0, 3),
-  )!;
+  ))!;
 
   const lookFrom = `FROM looks l JOIN users u ON u.id = l.expert_id WHERE ${TUTORIAL} AND ${LOOK_SEARCH}`;
   const saleFrom = `FROM payments p JOIN users bu ON bu.id = p.user_id JOIN users se ON se.id = p.expert_id LEFT JOIN looks l ON l.id = p.ref_id
                    WHERE ${SOLD} AND ${SALE_SEARCH}`;
   const counts: Record<string, number> = Object.fromEntries(
-    Object.entries(filters).map(([k, f]) => [
-      k,
-      view === "sales"
-        ? one<{ n: number }>(`SELECT COUNT(*) AS n ${saleFrom} AND ${f.sql}`, ...params)!.n
-        : one<{ n: number }>(`SELECT COUNT(*) AS n ${lookFrom} AND ${f.sql}`, ...params.slice(0, 3))!.n,
-    ]),
+    await Promise.all(
+      Object.entries(filters).map(async ([k, f]) => [
+        k,
+        view === "sales"
+          ? (await one<{ n: number }>(`SELECT COUNT(*) AS n ${saleFrom} AND ${f.sql}`, ...params))!.n
+          : (await one<{ n: number }>(`SELECT COUNT(*) AS n ${lookFrom} AND ${f.sql}`, ...params.slice(0, 3)))!.n,
+      ]),
+    ),
   );
 
   const lookRows =
     view === "tutorials"
-      ? all<LookRow>(
+      ? await all<LookRow>(
           `SELECT l.id, l.title, l.status, l.kind, l.published_at, l.video_file, l.video_seconds, l.left_at, l.removed_at, l.held_at, l.hidden_at, l.review_status,
                   u.id AS artist_id, u.name AS artist, u.password_hash = 'deleted' AS artist_deleted,
                   (SELECT f.created_at FROM files f WHERE f.id = l.video_file) AS video_at,
@@ -422,7 +426,7 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
       : [];
   const saleRows =
     view === "sales"
-      ? all<SaleRow>(
+      ? await all<SaleRow>(
           `SELECT p.id, p.ref_id, p.kind, p.status, p.paid_at, p.created_at, p.total_cents, p.refunded_cents,
                   l.title, l.video_file, l.published_at, (SELECT f.created_at FROM files f WHERE f.id = l.video_file) AS video_at,
                   bu.id AS buyer_id, bu.name AS buyer, bu.password_hash = 'deleted' AS buyer_deleted,
@@ -432,7 +436,7 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
           ...params,
         )
       : [];
-  const lookTitle = lookId ? (one<{ title: string }>("SELECT title FROM looks WHERE id = ?", lookId)?.title ?? "a deleted tutorial") : null;
+  const lookTitle = lookId ? ((await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", lookId))?.title ?? "a deleted tutorial") : null;
   const rows = view === "sales" ? saleRows.length : lookRows.length;
 
   return (

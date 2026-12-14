@@ -117,13 +117,17 @@ async function AdminReminders({ searchParams }: { searchParams: PageProps<"/admi
   const search = q ? "(instr(lower(COALESCE(u.name, '')), lower(?1)) OR instr(lower(COALESCE(u.email, '')), lower(?1)) OR instr(lower(COALESCE(e.subject, '')), lower(?1)))" : "?1 IS NULL";
   const qArg = q || null;
   const from = "FROM reminders r LEFT JOIN email_log e ON e.reminder_id = r.id LEFT JOIN users u ON u.id = r.user_id";
-  const count = (where: string) => one<{ n: number }>(`SELECT COUNT(*) AS n ${from} WHERE (${where}) AND ${search}`, qArg)!.n;
-  const showCounts = Object.fromEntries((Object.keys(SHOW) as Show[]).map((s) => [s, count(`(${SHOW[s].sql})${kind ? ` AND ${KINDS[kind].sql}` : ""}`)])) as Record<Show, number>;
-  const kindCounts = Object.fromEntries((Object.keys(KINDS) as Kind[]).map((k) => [k, count(`(${SHOW[show].sql}) AND ${KINDS[k].sql}`)])) as Record<Kind, number>;
+  const count = async (where: string) => (await one<{ n: number }>(`SELECT COUNT(*) AS n ${from} WHERE (${where}) AND ${search}`, qArg))!.n;
+  const showCounts = Object.fromEntries(
+    await Promise.all((Object.keys(SHOW) as Show[]).map(async (s) => [s, await count(`(${SHOW[s].sql})${kind ? ` AND ${KINDS[kind].sql}` : ""}`)] as const)),
+  ) as Record<Show, number>;
+  const kindCounts = Object.fromEntries(
+    await Promise.all((Object.keys(KINDS) as Kind[]).map(async (k) => [k, await count(`(${SHOW[show].sql}) AND ${KINDS[k].sql}`)] as const)),
+  ) as Record<Kind, number>;
 
   const at = pageOf(str("per"), str("page"), showCounts[show]);
   per = at.per;
-  const entries = all<Row>(
+  const entries = await all<Row>(
     `SELECT r.id, r.kind, r.step, r.ref_id, r.user_id, r.created_at, u.name, e.subject, e.status, e.provider,
             (SELECT b.user_id = r.user_id FROM bookings b WHERE b.id = r.ref_id) AS to_learner,
             EXISTS (SELECT 1 FROM payments p WHERE p.id = r.ref_id) AS is_payment,
@@ -137,7 +141,7 @@ async function AdminReminders({ searchParams }: { searchParams: PageProps<"/admi
   // The figures, in our team's time zone, whatever the filters.
   const now = DateTime.now().setZone(tz);
   const iso = (d: DateTime) => d.toUTC().toISO()!;
-  const stat = one<{ today: number; week: number; weekLearners: number; weekTeam: number; total: number; sessions: number; unsent: number; first: string | null }>(
+  const stat = (await one<{ today: number; week: number; weekLearners: number; weekTeam: number; total: number; sessions: number; unsent: number; first: string | null }>(
     `SELECT COUNT(CASE WHEN ${SENT_SQL} AND r.created_at >= ?1 THEN 1 END) AS today,
             COUNT(CASE WHEN ${SENT_SQL} AND r.created_at >= ?2 THEN 1 END) AS week,
             COUNT(CASE WHEN ${SENT_SQL} AND r.created_at >= ?2 AND (r.kind IN ('tutorial_check','learner_debt')
@@ -150,7 +154,7 @@ async function AdminReminders({ searchParams }: { searchParams: PageProps<"/admi
        FROM reminders r LEFT JOIN email_log e ON e.reminder_id = r.id`,
     iso(now.startOf("day")),
     iso(now.minus({ days: 7 })),
-  )!;
+  ))!;
 
   // Under a heading for each day: today, yesterday, then the date.
   const today = dayKey(now.toJSDate(), tz);

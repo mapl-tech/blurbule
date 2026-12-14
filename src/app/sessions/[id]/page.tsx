@@ -88,26 +88,26 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
   const sp = await searchParams;
   const user = await requireUser(undefined, `/sessions/${id}`);
   await settleBookings();
-  const b = getBooking(id);
+  const b = await getBooking(id);
   if (!b || (b.user_id !== user.id && b.expert_id !== user.id && user.role !== "admin")) notFound();
   const isExpert = user.id === b.expert_id;
   const viewer = isExpert ? "artist" : user.id === b.user_id ? "learner" : "other";
-  const other = one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", isExpert ? b.user_id : b.expert_id)!;
-  const payment = b.payment_id ? getPayment(b.payment_id) : undefined;
+  const other = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", isExpert ? b.user_id : b.expert_id))!;
+  const payment = b.payment_id ? await getPayment(b.payment_id) : undefined;
   const when = (iso: string) => formatWhen(iso, user.timezone);
   // What the artist keeps from it, from the ledger: their share, less anything taken back (a refund, or the part they
   // aren't paid when the learner didn't join). Before it's paid the ledger has nothing yet: their share as it stands.
   const kept = payment
-    ? one<{ n: number; cents: number | null }>(
+    ? await one<{ n: number; cents: number | null }>(
         "SELECT COUNT(*) AS n, SUM(amount_cents) AS cents FROM ledger WHERE payment_id = ? AND type IN ('earning','reversal')",
         payment.id,
       )
     : undefined;
   const owed = !payment ? 0 : kept?.n ? (kept.cents ?? 0) : payment.refunded_cents > 0 ? 0 : payment.expert_net_cents;
   // The refund that came with what happened to the session (a cancellation, a missed session), not one our team made.
-  const autoRefund = payment ? !!one("SELECT 1 FROM refunds WHERE payment_id = ? AND admin_id IS NULL", payment.id) : false;
+  const autoRefund = payment ? !!await one("SELECT 1 FROM refunds WHERE payment_id = ? AND admin_id IS NULL", payment.id) : false;
   // What came out of the artist's share in refunds our team made on the admin page.
-  const staffTaken = payment ? (one<{ c: number }>("SELECT COALESCE(SUM(artist_cents), 0) AS c FROM refunds WHERE payment_id = ? AND admin_id IS NOT NULL", payment.id)?.c ?? 0) : 0;
+  const staffTaken = payment ? ((await one<{ c: number }>("SELECT COALESCE(SUM(artist_cents), 0) AS c FROM refunds WHERE payment_id = ? AND admin_id IS NOT NULL", payment.id))?.c ?? 0) : 0;
   const upcoming = b.status === "confirmed" && !hasEnded(b);
   const started = hasStarted(b);
   const joinable = canJoin(b, isExpert ? "artist" : viewer === "learner" ? "learner" : undefined);
@@ -128,42 +128,42 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
   // What the artist owes for this session (lib/bookings.ts): they cancelled, moved it and no new time was chosen, or
   // didn't join. Sessions from before 2026-12-12 had a deduction instead.
   const owes =
-    one<{ c: number }>(
+    (await one<{ c: number }>(
       "SELECT COALESCE(-SUM(amount_cents), 0) AS c FROM ledger WHERE type = 'charge' AND charge_key IN (?, ?, ?)",
       `cancel:${b.id}`, `not-rebooked:${b.id}`, `no-show:${b.id}`,
-    )!.c + (one<{ cents: number }>("SELECT amount_cents AS cents FROM deductions WHERE booking_id = ?", b.id)?.cents ?? 0);
+    ))!.c + ((await one<{ cents: number }>("SELECT amount_cents AS cents FROM deductions WHERE booking_id = ?", b.id))?.cents ?? 0);
   // A time the learner asked for that waits for the artist (the user, 2026-12-11): the card held until they confirm.
   const requested = b.status === "requested";
   const answerBy = requested ? requestDeadline(b) : null;
   const notBooked = b.status === "not_confirmed" || b.status === "withdrawn";
   // Not booked after all: whether the learner can choose another time with the same artist.
   const rebook =
-    viewer === "learner" && notBooked && !!one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1 AND hidden_at IS NULL", b.expert_id);
+    viewer === "learner" && notBooked && !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1 AND hidden_at IS NULL", b.expert_id);
   const total = payment ? formatUsd(payment.total_cents) : "";
-  const segments = all<{ file_id: string }>("SELECT file_id FROM recordings WHERE booking_id = ? ORDER BY created_at", b.id);
+  const segments = await all<{ file_id: string }>("SELECT file_id FROM recordings WHERE booking_id = ? ORDER BY created_at", b.id);
   // The fees, as they'd be: cancelling more than 24 hours before, and an artist's no-show (lib/booking-rules.ts).
   const priced = payment ?? { price_cents: 0, total_cents: 0 };
   // The artist's checklists (lib/checklists.ts): they say they're ready before joining, and tick off the session after.
   const sessionOn = b.status === "confirmed" && !hasEnded(b);
-  const ready = isExpert && sessionOn ? readyToTeach(b.id) : true;
+  const ready = isExpert && sessionOn ? await readyToTeach(b.id) : true;
   const wentAhead = b.status === "completed" || b.status === "no_show_user";
-  const afterDue = wentAhead && afterChecklistDue(b.id);
-  const afterSent = wentAhead && viewer !== "learner" ? sessionChecklist(b.id, "session_after") : null;
+  const afterDue = wentAhead && await afterChecklistDue(b.id);
+  const afterSent = wentAhead && viewer !== "learner" ? await sessionChecklist(b.id, "session_after") : null;
   // Where the artist's pay for it stands (payouts.saleStates).
-  const pay = isExpert && payment && (b.status === "completed" || b.status === "no_show_user") ? shareState(b.expert_id, payment.id) : null;
+  const pay = isExpert && payment && (b.status === "completed" || b.status === "no_show_user") ? await shareState(b.expert_id, payment.id) : null;
   const payNote = pay ? shareWords(pay.state, when) : "";
   // The learner's REPORT_HOURS after the session to tell us something went wrong (lib/problem-reports.ts).
-  const report = payment && viewer === "learner" ? reportFor(payment.id) : undefined;
-  const reportable = !!payment && viewer === "learner" && canReport(payment, user.id);
-  const reportBy = payment ? reportDeadline(payment) : null;
+  const report = payment && viewer === "learner" ? await reportFor(payment.id) : undefined;
+  const reportable = !!payment && viewer === "learner" && await canReport(payment, user.id);
+  const reportBy = payment ? await reportDeadline(payment) : null;
   // The learner's checklist for it (lib/learner-checks.ts), once they've sent it.
-  const checked = payment && viewer === "learner" ? learnerCheck(payment.id) : null;
+  const checked = payment && viewer === "learner" ? await learnerCheck(payment.id) : null;
   const artistFault = b.status === "cancelled_by_expert" || b.status === "cancelled_by_expert_late" || b.status === "no_show_expert";
   // The look it's booked for (the user, 2026-12-12), and its products: the learner gets them once the session is
   // scheduled, that is confirmed by the artist, and keeps them after.
-  const look = b.look_id ? one<{ id: string; title: string }>("SELECT id, title FROM looks WHERE id = ?", b.look_id) : undefined;
+  const look = b.look_id ? await one<{ id: string; title: string }>("SELECT id, title FROM looks WHERE id = ?", b.look_id) : undefined;
   const scheduled = ["confirmed", "completed", "no_show_user"].includes(b.status);
-  const products = look && scheduled ? getProducts(look.id) : [];
+  const products = look && scheduled ? await getProducts(look.id) : [];
 
   return (
     <div className="container-page max-w-[760px] pt-6 md:pt-10">
@@ -365,7 +365,7 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                   <PickTimeForm
                     bookingId={b.id}
                     timezone={user.timezone}
-                    choices={pickChoices(b).map((c) => ({ iso: c.startsAt, label: when(c.startsAt), free: c.free }))}
+                    choices={(await pickChoices(b)).map((c) => ({ iso: c.startsAt, label: when(c.startsAt), free: c.free }))}
                   />
                 </ZoneFirst>
                 <div className="border-t border-line pt-5">
@@ -537,7 +537,7 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                   : "The session didn’t go ahead. The learner was refunded, less the card processing fee and their service fee, and the artist wasn’t charged."}
             </p>
             {viewer === "learner" && (
-              <Link href={bookAgainHref(b.id, b.expert_id)} className="btn btn-primary self-start">
+              <Link href={await bookAgainHref(b.id, b.expert_id)} className="btn btn-primary self-start">
                 Book another time
               </Link>
             )}

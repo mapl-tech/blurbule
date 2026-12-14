@@ -40,7 +40,7 @@ function fieldErrors(err: z.ZodError) {
 
 async function ownLook(lookId: string) {
   const user = await requireUser(["expert"]);
-  const look = getLook(lookId);
+  const look = await getLook(lookId);
   if (!look || (look.expert_id !== user.id && user.role !== "admin")) throw new Error("Not your look");
   return { user, look };
 }
@@ -72,7 +72,7 @@ export async function saveExpertProfile(_prev: FormState, formData: FormData): P
   const specialties = formData.getAll("specialties").map(String).filter((s) => STYLE_TAGS.includes(s));
   if (!specialties.length) return { fieldErrors: { specialties: "Pick at least one style you're known for." } };
   if (specialties.length > STYLES_MAX) return { fieldErrors: { specialties: `Pick up to ${STYLES_MAX} styles.` } };
-  run(
+  await run(
     "UPDATE expert_profiles SET bio = ?, years_experience = ?, specialties = ? WHERE user_id = ?",
     parsed.data.bio, parsed.data.years, JSON.stringify(specialties), user.id,
   );
@@ -85,7 +85,7 @@ export async function saveExpertProfile(_prev: FormState, formData: FormData): P
 export async function createLook() {
   const user = await requireUser(["expert"]);
   const id = newId();
-  run("INSERT INTO looks (id, expert_id, title) VALUES (?, ?, 'Untitled look')", id, user.id);
+  await run("INSERT INTO looks (id, expert_id, title) VALUES (?, ?, 'Untitled look')", id, user.id);
   redirect(`/studio/looks/${id}`);
 }
 
@@ -130,7 +130,7 @@ export async function saveLookDetails(lookId: string, _prev: FormState, formData
     errors.teach = "To sell it as a video tutorial too, unpublish it first, upload the video, then publish it again.";
   }
   // A published look taught only live needs live sessions on, or there'd be nothing to book.
-  if (published && sellLive && !sellTutorial && !errors.teach && !one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1", look.expert_id)) {
+  if (published && sellLive && !sellTutorial && !errors.teach && !await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1", look.expert_id)) {
     errors.teach = "Turn on live sessions on your Availability page first, so learners can book it.";
   }
   const price = sellTutorial ? priceField(formData.get("price")) : null;
@@ -145,7 +145,7 @@ export async function saveLookDetails(lookId: string, _prev: FormState, formData
   if (Object.keys(errors).length) return { fieldErrors: errors };
 
   // Unticked, a way of teaching keeps its price for next time (and a buyer's tutorial stays theirs).
-  run(
+  await run(
     `UPDATE looks SET title = ?, kind = ?, difficulty = ?, style_tags = ?, sell_tutorial = ?, sell_live = ?,
             price_cents = CASE WHEN ? THEN ? ELSE price_cents END,
             live_minutes = CASE WHEN ? THEN ? ELSE live_minutes END,
@@ -181,7 +181,7 @@ export async function noteVideoLength(lookId: string, seconds: number) {
   const { look } = await ownLook(lookId);
   const parsed = videoSeconds.safeParse(Math.round(seconds));
   if (!look.video_file || !parsed.success || parsed.data === look.video_seconds) return;
-  run("UPDATE looks SET video_seconds = ? WHERE id = ?", parsed.data, lookId);
+  await run("UPDATE looks SET video_seconds = ? WHERE id = ?", parsed.data, lookId);
 }
 
 /**
@@ -218,19 +218,19 @@ export async function saveChapters(lookId: string, _prev: FormState, formData: F
   const late = duration ? chapters.find((c) => c.start >= duration) : undefined;
   if (late) return { error: `“${late.title}” starts at ${videoTime(late.start)}, after the video ends (${videoTime(duration!)}).` };
 
-  tx(() => {
-    const existing = new Set(all<{ id: string }>("SELECT id FROM look_chapters WHERE look_id = ?", lookId).map((c) => c.id));
+  await tx(async () => {
+    const existing = new Set((await all<{ id: string }>("SELECT id FROM look_chapters WHERE look_id = ?", lookId)).map((c) => c.id));
     const kept = new Set<string>();
     for (const c of chapters) {
       if (c.id && existing.has(c.id) && !kept.has(c.id)) {
-        run("UPDATE look_chapters SET start_sec = ?, title = ? WHERE id = ?", c.start, c.title, c.id);
+        await run("UPDATE look_chapters SET start_sec = ?, title = ? WHERE id = ?", c.start, c.title, c.id);
         kept.add(c.id);
       } else {
-        run("INSERT INTO look_chapters (id, look_id, start_sec, title) VALUES (?, ?, ?, ?)", newId(), lookId, c.start, c.title);
+        await run("INSERT INTO look_chapters (id, look_id, start_sec, title) VALUES (?, ?, ?, ?)", newId(), lookId, c.start, c.title);
       }
     }
-    for (const id of existing) if (!kept.has(id)) run("DELETE FROM look_chapters WHERE id = ?", id);
-    if (length.success) run("UPDATE looks SET video_seconds = ? WHERE id = ?", length.data, lookId);
+    for (const id of existing) if (!kept.has(id)) await run("DELETE FROM look_chapters WHERE id = ?", id);
+    if (length.success) await run("UPDATE looks SET video_seconds = ? WHERE id = ?", length.data, lookId);
   });
   refresh();
   return { ok: chapters.length ? "Timestamps saved." : "Timestamps removed." };
@@ -270,14 +270,14 @@ export async function saveTranscript(lookId: string, _prev: FormState, formData:
     if (notInEnglish(l.text)) return { error: `Write the caption at ${videoTime(l.start)} in English.` };
     if (notInEnglish(l.text)) return { error: `Write the caption at ${videoTime(l.start)} in English.` };
   }
-  run("UPDATE looks SET transcript = ? WHERE id = ?", JSON.stringify({ video: look.video_file, lines }), lookId);
+  await run("UPDATE looks SET transcript = ? WHERE id = ?", JSON.stringify({ video: look.video_file, lines }), lookId);
   refresh();
   return { ok: "Captions saved. Learners can turn them on once they unlock this look." };
 }
 
 export async function deleteTranscript(lookId: string) {
   await ownLook(lookId);
-  run("UPDATE looks SET transcript = NULL WHERE id = ?", lookId);
+  await run("UPDATE looks SET transcript = NULL WHERE id = ?", lookId);
   refresh();
 }
 
@@ -297,16 +297,16 @@ export async function addProduct(lookId: string, _prev: FormState, formData: For
   const d = parsed.data;
   const cleaned = cleanProductUrl(d.url);
   if (!cleaned.ok) return { fieldErrors: { url: cleaned.error } };
-  const chapterOk = d.chapterId && one("SELECT 1 FROM look_chapters WHERE id = ? AND look_id = ?", d.chapterId, lookId);
+  const chapterOk = d.chapterId && await one("SELECT 1 FROM look_chapters WHERE id = ? AND look_id = ?", d.chapterId, lookId);
   const id = newId();
-  run(
+  await run(
     `INSERT INTO look_products (id, look_id, chapter_id, category, brand, name, shade, submitted_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     id, lookId, chapterOk ? d.chapterId : null, d.category, d.brand, d.name, d.shade, d.url,
   );
-  reviewAgain(lookId);
+  await reviewAgain(lookId);
   await verifyStoredProduct(id);
   refresh();
-  const status = one<{ verify_status: string }>("SELECT verify_status FROM look_products WHERE id = ?", id)!.verify_status;
+  const status = (await one<{ verify_status: string }>("SELECT verify_status FROM look_products WHERE id = ?", id))!.verify_status;
   return { ok: status === "verified" ? "Product added and its link verified." : "Product added. Check its link status below." };
 }
 
@@ -318,20 +318,20 @@ export async function recheckProduct(lookId: string, productId: string) {
 
 export async function deleteProduct(lookId: string, productId: string) {
   await ownLook(lookId);
-  const gone = run("DELETE FROM look_products WHERE id = ? AND look_id = ?", productId, lookId);
-  if (gone.changes) reviewAgain(lookId);
+  const gone = await run("DELETE FROM look_products WHERE id = ? AND look_id = ?", productId, lookId);
+  if (gone.changes) await reviewAgain(lookId);
   refresh();
 }
 
 export async function publishLook(lookId: string, _prev: FormState): Promise<FormState> {
   await ownLook(lookId);
-  const problems = publishProblems(lookId);
+  const problems = await publishProblems(lookId);
   if (problems.length) return { error: problems.join(" ") };
-  run("UPDATE looks SET status = 'published', published_at = COALESCE(published_at, ?) WHERE id = ?", nowIso(), lookId);
+  await run("UPDATE looks SET status = 'published', published_at = COALESCE(published_at, ?) WHERE id = ?", nowIso(), lookId);
   // An artist's first published look is when they start appearing in matches: tell the learners they now match.
   // Only full looks are matched (the user, 2026-12-12), so it's their first full look that counts.
-  const { expert_id, kind } = one<{ expert_id: string; kind: string }>("SELECT expert_id, kind FROM looks WHERE id = ?", lookId)!;
-  const published = one<{ n: number }>("SELECT COUNT(*) AS n FROM looks WHERE expert_id = ? AND status = 'published' AND kind = 'full'", expert_id)!.n;
+  const { expert_id, kind } = (await one<{ expert_id: string; kind: string }>("SELECT expert_id, kind FROM looks WHERE id = ?", lookId))!;
+  const published = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM looks WHERE expert_id = ? AND status = 'published' AND kind = 'full'", expert_id))!.n;
   if (kind === "full" && published === 1) after(() => notifyNewMatch(expert_id));
   refresh();
   return { ok: kind === "full" ? "Published. Matched learners can now find this look." : "Published. Learners can find it on your page." };
@@ -339,18 +339,18 @@ export async function publishLook(lookId: string, _prev: FormState): Promise<For
 
 export async function unpublishLook(lookId: string) {
   await ownLook(lookId);
-  run("UPDATE looks SET status = 'draft' WHERE id = ?", lookId);
+  await run("UPDATE looks SET status = 'draft' WHERE id = ?", lookId);
   refresh();
 }
 
 export async function deleteLook(lookId: string) {
   const { look } = await ownLook(lookId);
-  if (one("SELECT 1 FROM purchases WHERE look_id = ?", lookId)) {
+  if (await one("SELECT 1 FROM purchases WHERE look_id = ?", lookId)) {
     // People who paid keep access forever, so a purchased look can only be unpublished.
-    run("UPDATE looks SET status = 'draft' WHERE id = ?", lookId);
+    await run("UPDATE looks SET status = 'draft' WHERE id = ?", lookId);
   } else {
-    run("DELETE FROM looks WHERE id = ?", lookId);
-    for (const f of [look.photo_before, look.photo_front, look.photo_left, look.photo_right, look.video_file]) deleteFile(f);
+    await run("DELETE FROM looks WHERE id = ?", lookId);
+    for (const f of [look.photo_before, look.photo_front, look.photo_left, look.photo_right, look.video_file]) await deleteFile(f);
   }
   redirect("/studio/looks");
 }
@@ -366,7 +366,7 @@ export async function saveLiveSettings(_prev: FormState, formData: FormData): Pr
   const enabled = formData.get("enabled") === "on";
   // Off: the agreement is greyed out and not sent, so the saved one stays for next time.
   if (!enabled) {
-    run("UPDATE expert_profiles SET live_enabled = 0 WHERE user_id = ?", user.id);
+    await run("UPDATE expert_profiles SET live_enabled = 0 WHERE user_id = ?", user.id);
     refresh();
     return { ok: "Settings saved. Live sessions are off." };
   }
@@ -374,12 +374,12 @@ export async function saveLiveSettings(_prev: FormState, formData: FormData): Pr
     return { fieldErrors: { recordingConsent: "Live sessions are always recorded so learners can rewatch them. Please agree to turn them on." } };
   }
   // A card for any cancellation fee they may owe (the user, 2026-12-12: "artists must save a card").
-  if (!hasCard(user.id)) return { error: "Save a card on the Payouts page first. It’s charged only if you cancel a session or don’t join one." };
-  const free = one("SELECT 1 FROM available_hours WHERE expert_id = ? AND date >= ?", user.id, hoursWindow(user.timezone).first);
+  if (!await hasCard(user.id)) return { error: "Save a card on the Payouts page first. It’s charged only if you cancel a session or don’t join one." };
+  const free = await one("SELECT 1 FROM available_hours WHERE expert_id = ? AND date >= ?", user.id, hoursWindow(user.timezone).first);
   if (!free) return { error: "Add the hours you're free on at least one date in the calendar below, then turn on live sessions." };
-  run("UPDATE expert_profiles SET live_enabled = 1, recording_consent_at = COALESCE(recording_consent_at, ?) WHERE user_id = ?", nowIso(), user.id);
+  await run("UPDATE expert_profiles SET live_enabled = 1, recording_consent_at = COALESCE(recording_consent_at, ?) WHERE user_id = ?", nowIso(), user.id);
   refresh();
-  const looks = one<{ n: number }>("SELECT COUNT(*) AS n FROM looks l WHERE l.expert_id = ? AND l.status = 'published' AND l.sell_live = 1", user.id)!.n;
+  const looks = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM looks l WHERE l.expert_id = ? AND l.status = 'published' AND l.sell_live = 1", user.id))!.n;
   return {
     ok: looks
       ? "Live sessions are on. Learners can book your open times."
@@ -410,7 +410,7 @@ export async function saveHours(_prev: FormState, formData: FormData): Promise<F
   const user = await requireUser(["expert"]);
   // Hours are kept in the artist's own time zone, so they confirm which it is before they can save any (the user,
   // 2026-12-12: "make sure someone cant save hours without noting their timezone"). The form sends the one it showed.
-  const zone = one<{ timezone: string; timezone_set_at: string | null }>("SELECT timezone, timezone_set_at FROM users WHERE id = ?", user.id);
+  const zone = await one<{ timezone: string; timezone_set_at: string | null }>("SELECT timezone, timezone_set_at FROM users WHERE id = ?", user.id);
   if (!zone?.timezone_set_at) return { error: "Confirm your time zone first, above the calendar, so learners see your hours at the right times." };
   if (formData.get("timezone") !== zone.timezone) return { error: "Your time zone changed after this page opened. Check your hours, then save them again." };
   const sent = calendarDates(formData, user.timezone);
@@ -431,12 +431,12 @@ export async function saveHours(_prev: FormState, formData: FormData): Promise<F
   }
   if ([...plan.values()].some((list) => list.length > 24)) return { error: "That’s more times on one date than we can save. Join some together." };
   const saved = new Map<string, Block[]>();
-  tx(() => {
+  await tx(async () => {
     for (const [date, list] of plan) {
-      run("DELETE FROM available_hours WHERE expert_id = ? AND date = ?", user.id, date);
+      await run("DELETE FROM available_hours WHERE expert_id = ? AND date = ?", user.id, date);
       const merged = mergeBlocks(list);
       for (const b of merged) {
-        run("INSERT INTO available_hours (id, expert_id, date, start_min, end_min) VALUES (?, ?, ?, ?, ?)", newId(), user.id, date, b.start_min, b.end_min);
+        await run("INSERT INTO available_hours (id, expert_id, date, start_min, end_min) VALUES (?, ?, ?, ?, ?)", newId(), user.id, date, b.start_min, b.end_min);
       }
       saved.set(date, merged);
     }
@@ -487,11 +487,11 @@ export async function savePayoutDetails(_prev: FormState, formData: FormData): P
   });
   if ("errors" in checked) return { fieldErrors: checked.errors as Record<string, string> };
   const key = `confirm-send:payout:${user.id}`;
-  if (recentAttempts(key, 60) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
+  if ((await recentAttempts(key, 60)) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
   const made = await makeRecipient(user.id, checked.account, checked.method);
   if ("error" in made) return { error: made.error };
-  noteAttempt(key);
-  const current = payoutAccount(user.id);
+  await noteAttempt(key);
+  const current = await payoutAccount(user.id);
   const details = { kind: "payout" as const, account: made.account, replacing: current ? accountWords(current) : null };
   if (!(await askToConfirm(user, details, await siteOrigin()))) return { error: `The email didn’t go through just now, so nothing has changed. Try again in a few minutes, or write to us at ${CONTACT_EMAIL} if it keeps happening.` };
   const w = changeWords(details, user.email);
@@ -509,7 +509,7 @@ export async function saveTaxDetails(_prev: FormState, formData: FormData): Prom
   if (!form) return { fieldErrors: { usPerson: "Choose whether you’re a US person for tax." } };
   const checked = form === "w9" ? checkW9(input) : checkW8ben(input);
   if ("errors" in checked) return { fieldErrors: checked.errors };
-  saveTaxProfile(user.id, checked.ok, await clientIp());
+  await saveTaxProfile(user.id, checked.ok, await clientIp());
   refresh();
   if (checked.ok.values.backup_withholding) {
     after(() =>
@@ -544,7 +544,7 @@ export async function startCardSetup(): Promise<string | null> {
 export async function saveCardTestMode(_prev: FormState, formData: FormData): Promise<FormState> {
   const user = await requireUser(["expert"]);
   if (formData.get("agree") !== "on") return { fieldErrors: { agree: "Please agree to how the card is used to save it." } };
-  const saved = saveTestCard(user.id, {
+  const saved = await saveTestCard(user.id, {
     number: String(formData.get("number") ?? ""),
     exp: String(formData.get("exp") ?? ""),
     cvc: String(formData.get("cvc") ?? ""),

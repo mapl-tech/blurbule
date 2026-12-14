@@ -179,9 +179,9 @@ export function bookingLabel(b: Pick<Booking, "status" | "move_asked_at" | "free
  * The times an artist isn't free: booked sessions, requests waiting for their answer, and times held while a learner
  * checks out (first come, first served). `exceptId`: a booking whose own time doesn't count (it's the one being moved).
  */
-function blockingBookings(expertId: string, fromIso: string, toIso: string, exceptId = "") {
+async function blockingBookings(expertId: string, fromIso: string, toIso: string, exceptId = "") {
   const holdCutoff = DateTime.utc().minus({ minutes: PAYMENT_HOLD_MINUTES }).toISO();
-  return all<{ starts_at: string; ends_at: string }>(
+  return await all<{ starts_at: string; ends_at: string }>(
     `SELECT starts_at, ends_at FROM bookings
       WHERE expert_id = ? AND id != ? AND starts_at < ? AND ends_at > ?
         AND (status IN ('confirmed','requested') OR (status = 'pending_payment' AND created_at > ?))`,
@@ -193,8 +193,8 @@ function blockingBookings(expertId: string, fromIso: string, toIso: string, exce
  * Bookable start times (UTC ISO) for an expert over the coming weeks, for a session of `minutes`: each look taught live
  * has its own length (the user, 2026-12-12), and a session being moved keeps the length it was booked for.
  */
-export function openSlots(expertId: string, minutes: number): { startsAt: string; endsAt: string }[] {
-  const expert = one<{ timezone: string; live_enabled: number }>(
+export async function openSlots(expertId: string, minutes: number): Promise<{ startsAt: string; endsAt: string }[]> {
+  const expert = await one<{ timezone: string; live_enabled: number }>(
     `SELECT u.timezone, e.live_enabled FROM users u JOIN expert_profiles e ON e.user_id = u.id WHERE u.id = ?`,
     expertId,
   );
@@ -204,12 +204,12 @@ export function openSlots(expertId: string, minutes: number): { startsAt: string
   const startDay = DateTime.now().setZone(expert.timezone).startOf("day");
   const lastDay = startDay.plus({ days: BOOKING_WINDOW_DAYS });
   // The dates the artist has said they're free, in their own time zone.
-  const windows = all<{ date: string; start_min: number; end_min: number }>(
+  const windows = await all<{ date: string; start_min: number; end_min: number }>(
     "SELECT date, start_min, end_min FROM available_hours WHERE expert_id = ? AND date >= ? AND date < ? ORDER BY date, start_min",
     expertId, startDay.toISODate(), lastDay.toISODate(),
   );
   if (!windows.length) return [];
-  const busy = blockingBookings(expertId, startDay.toUTC().toISO()!, lastDay.toUTC().toISO()!).map((b) => ({
+  const busy = (await blockingBookings(expertId, startDay.toUTC().toISO()!, lastDay.toUTC().toISO()!)).map((b) => ({
     s: Date.parse(b.starts_at),
     e: Date.parse(b.ends_at),
   }));
@@ -237,8 +237,8 @@ export class BookingError extends Error {}
  * A look learners can book live now (the user, 2026-12-12: sessions are booked for a look, at its own length and price):
  * on sale live, its artist taking live sessions and not hidden. Undefined otherwise.
  */
-export function liveLook(lookId: string) {
-  return one<{ id: string; expert_id: string; title: string; live_minutes: number; live_price_cents: number }>(
+export async function liveLook(lookId: string) {
+  return await one<{ id: string; expert_id: string; title: string; live_minutes: number; live_price_cents: number }>(
     `SELECT l.id, l.expert_id, l.title, l.live_minutes, l.live_price_cents
        FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id
       WHERE l.id = ? AND l.status = 'published' AND l.sell_live = 1 AND l.live_minutes > 0 AND l.live_price_cents > 0
@@ -249,42 +249,42 @@ export function liveLook(lookId: string) {
 }
 
 /** Where to choose another time for a booking: its look's booking page, or the artist's list for an older booking. */
-export function bookAgainHref(bookingId: string, expertId: string) {
-  const look = one<{ look_id: string | null }>("SELECT look_id FROM bookings WHERE id = ?", bookingId)?.look_id;
+export async function bookAgainHref(bookingId: string, expertId: string) {
+  const look = (await one<{ look_id: string | null }>("SELECT look_id FROM bookings WHERE id = ?", bookingId))?.look_id;
   return `/experts/${expertId}/book${look ? `?look=${look}` : ""}`;
 }
 
 /** Holds a slot for PAYMENT_HOLD_MINUTES and creates the payment for it: a session of one look, at its length and price. */
-export function createBooking(input: { lookId: string; userId: string; startsAt: string; recordingConsent: boolean }) {
+export async function createBooking(input: { lookId: string; userId: string; startsAt: string; recordingConsent: boolean }) {
   if (!input.recordingConsent) throw new BookingError("Please agree to the session being recorded so you can keep the replay.");
-  return tx(() => {
+  return await tx(async () => {
     // A hidden artist (hideArtist), or a look no longer taught live, takes no new bookings.
-    const look = liveLook(input.lookId);
+    const look = await liveLook(input.lookId);
     if (!look) throw new BookingError("This look isn’t being taught live right now.");
     if (look.expert_id === input.userId) throw new BookingError("That’s you! Live sessions are booked with other artists.");
-    const slot = openSlots(look.expert_id, look.live_minutes).find((s) => s.startsAt === input.startsAt);
+    const slot = (await openSlots(look.expert_id, look.live_minutes)).find((s) => s.startsAt === input.startsAt);
     if (!slot) throw new BookingError("That time was just taken or is no longer available. Please pick another.");
 
     const bookingId = newId();
-    run(
+    await run(
       `INSERT INTO bookings (id, expert_id, user_id, look_id, starts_at, ends_at, minutes, status, recording_consent, artist_timezone)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_payment', 1, (SELECT timezone FROM users WHERE id = ?))`,
       bookingId, look.expert_id, input.userId, look.id, slot.startsAt, slot.endsAt, look.live_minutes, look.expert_id,
     );
-    const payment = createPayment({
+    const payment = await createPayment({
       userId: input.userId,
       expertId: look.expert_id,
       kind: "live",
       refId: bookingId,
       priceCents: look.live_price_cents,
     });
-    run("UPDATE bookings SET payment_id = ? WHERE id = ?", payment.id, bookingId);
+    await run("UPDATE bookings SET payment_id = ? WHERE id = ?", payment.id, bookingId);
     return { bookingId, payment };
   });
 }
 
-export function getBooking(id: string) {
-  return one<Booking>("SELECT * FROM bookings WHERE id = ?", id);
+export async function getBooking(id: string) {
+  return await one<Booking>("SELECT * FROM bookings WHERE id = ?", id);
 }
 
 export const hasStarted = (b: Pick<Booking, "starts_at">) => Date.parse(b.starts_at) <= Date.now();
@@ -348,14 +348,16 @@ export function freeTimeChoices(b: Pick<Booking, "starts_at" | "ends_at" | "minu
 }
 
 /** The learner's times for the artist to pick from, each marked free or not (another session of theirs then). */
-export function pickChoices(b: Booking) {
+export async function pickChoices(b: Booking) {
   const len = b.minutes * 60_000;
-  return freeTimesOf(b)
-    .filter((t) => Date.parse(t) > Date.now())
-    .map((startsAt) => {
-      const endsAt = new Date(Date.parse(startsAt) + len).toISOString();
-      return { startsAt, free: blockingBookings(b.expert_id, startsAt, endsAt, b.id).length === 0 };
-    });
+  return Promise.all(
+    freeTimesOf(b)
+      .filter((t) => Date.parse(t) > Date.now())
+      .map(async (startsAt) => {
+        const endsAt = new Date(Date.parse(startsAt) + len).toISOString();
+        return { startsAt, free: (await blockingBookings(b.expert_id, startsAt, endsAt, b.id)).length === 0 };
+      }),
+  );
 }
 
 /**
@@ -417,7 +419,7 @@ export function cancelPreview(b: Booking, by: "user" | "expert", payment: { pric
 }
 
 export async function cancelBooking(bookingId: string, actorId: string) {
-  const b = getBooking(bookingId);
+  const b = await getBooking(bookingId);
   if (!b || (b.status !== "confirmed" && b.status !== "requested")) throw new BookingError("Only confirmed upcoming sessions can be cancelled.");
   const by = actorId === b.expert_id ? "expert" : actorId === b.user_id ? "user" : null;
   if (!by) throw new BookingError("Not your session.");
@@ -425,7 +427,7 @@ export async function cancelBooking(bookingId: string, actorId: string) {
   if (b.status === "requested") {
     if (by === "expert") throw new BookingError("Use Decline to turn down a request.");
     const withdrawn = Number(
-      run("UPDATE bookings SET status = 'withdrawn', cancelled_at = ? WHERE id = ? AND status = 'requested'", nowIso(), b.id).changes,
+      (await run("UPDATE bookings SET status = 'withdrawn', cancelled_at = ? WHERE id = ? AND status = 'requested'", nowIso(), b.id)).changes,
     );
     if (!withdrawn) throw new BookingError("The artist has just answered this request. Refresh the page to see it.");
     await logEvent("booking", b.id, "withdrawn", actorId);
@@ -444,24 +446,24 @@ export async function cancelBooking(bookingId: string, actorId: string) {
         : "Your artist can’t make this time. Send the times you’re free, or keep the booked time: if your artist can’t make it, it’s up to them to cancel, and you get everything back.",
     );
   }
-  const payment = b.payment_id ? getPayment(b.payment_id) : undefined;
+  const payment = b.payment_id ? await getPayment(b.payment_id) : undefined;
   const preview = cancelPreview(b, by, payment);
   if (!preview.allowed) throw new BookingError(preview.message);
   const status = by === "user" ? "cancelled_by_user" : "cancelled_by_expert";
   // A new time still waiting for the artist goes with it, and so does an artist's ask to move it.
   const done =
     Number(
-      run(
+      (await run(
         `UPDATE bookings SET status = ?, cancelled_at = ?, proposed_starts_at = NULL, proposed_ends_at = NULL, proposed_at = NULL, move_asked_at = NULL
           WHERE id = ? AND status = 'confirmed'`,
         status,
         nowIso(),
         b.id,
-      ).changes,
+      )).changes,
     ) > 0;
   if (!done) throw new BookingError("Only confirmed upcoming sessions can be cancelled.");
   await logEvent("booking", b.id, "cancelled", actorId, { by: by === "user" ? "learner" : "artist", starts_at: b.starts_at, refund_cents: preview.refundCents ?? null, fee_cents: preview.feeCents ?? null });
-  const learner = one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.user_id)?.name ?? "a learner";
+  const learner = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.user_id))?.name ?? "a learner";
   if (by === "user") {
     // The artist isn't paid; their earnings line never says what the learner got back.
     if (b.payment_id) {
@@ -482,7 +484,7 @@ export async function cancelBooking(bookingId: string, actorId: string) {
       memo: `You cancelled your session with ${learner}`,
       fault: "artist",
     });
-    chargeArtist(b.expert_id, {
+    await chargeArtist(b.expert_id, {
       key: `cancel:${b.id}`,
       cents: preview.feeCents ?? 0,
       memo: `Cancellation fee: you cancelled your session with ${learner} (${CANCEL_PERCENT}% of the price, and the card payment’s cost)`,
@@ -499,7 +501,7 @@ export async function cancelBooking(bookingId: string, actorId: string) {
  * the artist is paid in full, as for any session. The learner can still join if they make it after all. Once.
  */
 export async function cantMakeIt(bookingId: string, userId: string) {
-  const b = getBooking(bookingId);
+  const b = await getBooking(bookingId);
   if (!b || b.user_id !== userId) throw new BookingError("Not your session.");
   if (b.learner_away_at) return;
   if (b.status === "confirmed" && !b.move_asked_at && beforeCutoff(b)) {
@@ -507,10 +509,10 @@ export async function cantMakeIt(bookingId: string, userId: string) {
   }
   if (!canSayCantMakeIt(b)) throw new BookingError("This session has just changed. Refresh the page to see it.");
   const marked = Number(
-    run(
+    (await run(
       "UPDATE bookings SET learner_away_at = ? WHERE id = ? AND status = 'confirmed' AND learner_away_at IS NULL AND user_joined_at IS NULL",
       nowIso(), b.id,
-    ).changes,
+    )).changes,
   );
   if (!marked) throw new BookingError("This session has just changed. Refresh the page to see it.");
   await logEvent("booking", b.id, "learner_cant_make_it", userId, { starts_at: b.starts_at });
@@ -523,17 +525,17 @@ export async function cantMakeIt(bookingId: string, userId: string) {
  * charged, the request is off instead, and the learner is asked to choose another time.
  */
 export async function answerRequest(bookingId: string, artistId: string) {
-  const b = getBooking(bookingId);
+  const b = await getBooking(bookingId);
   if (!b || b.expert_id !== artistId) throw new BookingError("Not your session.");
   if (b.status !== "requested") throw new BookingError(answeredAlready(b));
   if (Date.parse(requestDeadline(b)!) <= Date.now()) {
     await refuseRequest(b);
     throw new BookingError(`The ${CONFIRM_HOURS} hours to confirm it have passed, so it was declined for you.`);
   }
-  const claimed = Number(run("UPDATE bookings SET status = 'confirmed' WHERE id = ? AND status = 'requested'", b.id).changes);
-  if (!claimed) throw new BookingError(answeredAlready(getBooking(b.id) ?? b));
+  const claimed = Number((await run("UPDATE bookings SET status = 'confirmed' WHERE id = ? AND status = 'requested'", b.id)).changes);
+  if (!claimed) throw new BookingError(answeredAlready(await getBooking(b.id) ?? b));
   if (!b.payment_id || !(await capturePayment(b.payment_id))) {
-    run("UPDATE bookings SET status = 'not_confirmed', cancelled_at = ? WHERE id = ? AND status = 'confirmed'", nowIso(), b.id);
+    await run("UPDATE bookings SET status = 'not_confirmed', cancelled_at = ? WHERE id = ? AND status = 'confirmed'", nowIso(), b.id);
     if (b.payment_id) await releasePayment(b.payment_id);
     await logEvent("booking", b.id, "card_failed", artistId);
     await notifyBooking("booking_not_confirmed", b.id, b.user_id);
@@ -546,9 +548,9 @@ export async function answerRequest(bookingId: string, artistId: string) {
 
 /** The artist turns a request down: nothing is charged, and the learner is asked to choose another time. */
 export async function declineRequest(bookingId: string, artistId: string) {
-  const b = getBooking(bookingId);
+  const b = await getBooking(bookingId);
   if (!b || b.expert_id !== artistId) throw new BookingError("Not your session.");
-  if (b.status !== "requested" || !(await refuseRequest(b, artistId))) throw new BookingError(answeredAlready(getBooking(b.id) ?? b));
+  if (b.status !== "requested" || !(await refuseRequest(b, artistId))) throw new BookingError(answeredAlready(await getBooking(b.id) ?? b));
 }
 
 const answeredAlready = (b: Booking) =>
@@ -559,7 +561,7 @@ const answeredAlready = (b: Booking) =>
  * learner is asked to choose another time. Once: false when it was already answered.
  */
 async function refuseRequest(b: Booking, artistId: string | null = null) {
-  const off = Number(run("UPDATE bookings SET status = 'not_confirmed', cancelled_at = ? WHERE id = ? AND status = 'requested'", nowIso(), b.id).changes);
+  const off = Number((await run("UPDATE bookings SET status = 'not_confirmed', cancelled_at = ? WHERE id = ? AND status = 'requested'", nowIso(), b.id)).changes);
   if (!off) return false;
   await logEvent("booking", b.id, artistId ? "declined" : "not_answered", artistId);
   if (b.payment_id) await releasePayment(b.payment_id);
@@ -572,21 +574,21 @@ async function refuseRequest(b: Booking, artistId: string | null = null) {
  * BOOKING_WINDOW_DAYS (openSlots), and the session moves there at once. Both are told, and it can't move again.
  */
 export async function rescheduleBooking(bookingId: string, userId: string, startsAt: string) {
-  const b = getBooking(bookingId);
+  const b = await getBooking(bookingId);
   if (!b || b.user_id !== userId) throw new BookingError("Not your session.");
   if (b.status !== "confirmed") throw new BookingError("Only confirmed upcoming sessions can be moved.");
   if (b.moved_at) throw new BookingError("This session has already been moved once, so it can’t be moved again.");
   if (b.move_asked_at) throw new BookingError("Your artist can’t make this time and is sorting out a new one with you.");
   if (!beforeCutoff(b)) throw new BookingError(`It starts in less than ${CUTOFF_HOURS} hours, so it can’t be moved now.`);
-  const moved = tx(() => {
-    const slot = openSlots(b.expert_id, b.minutes).find((s) => s.startsAt === startsAt);
+  const moved = await tx(async () => {
+    const slot = (await openSlots(b.expert_id, b.minutes)).find((s) => s.startsAt === startsAt);
     if (!slot) throw new BookingError("That time was just taken or is no longer available. Please pick another.");
     return Number(
-      run(
+      (await run(
         `UPDATE bookings SET starts_at = ?, ends_at = ?, moved_at = ?, reschedules = reschedules + 1, reminded_3d_at = NULL, reminded_1d_at = NULL
           WHERE id = ? AND status = 'confirmed' AND moved_at IS NULL AND move_asked_at IS NULL`,
         slot.startsAt, slot.endsAt, nowIso(), b.id,
-      ).changes,
+      )).changes,
     );
   });
   if (!moved) throw new BookingError("This session has just changed. Refresh the page to see it.");
@@ -601,7 +603,7 @@ export async function rescheduleBooking(bookingId: string, userId: string, start
  * or someone cancels. Once per booking.
  */
 export async function askToMove(bookingId: string, artistId: string) {
-  const b = getBooking(bookingId);
+  const b = await getBooking(bookingId);
   if (!b || b.expert_id !== artistId) throw new BookingError("Not your session.");
   if (b.status !== "confirmed") throw new BookingError("Only confirmed upcoming sessions can be moved.");
   if (b.moved_at) throw new BookingError("This session has already been moved once, so it can’t be moved again.");
@@ -609,10 +611,10 @@ export async function askToMove(bookingId: string, artistId: string) {
   if (b.artist_moves >= MAX_ARTIST_MOVES) throw new BookingError("You’ve already asked to move this session once, so it can’t be asked again.");
   if (!beforeCutoff(b)) throw new BookingError(`It starts in less than ${CUTOFF_HOURS} hours, so it can’t be moved now.`);
   const asked = Number(
-    run(
+    (await run(
       "UPDATE bookings SET move_asked_at = ?, artist_moves = artist_moves + 1 WHERE id = ? AND status = 'confirmed' AND move_asked_at IS NULL AND moved_at IS NULL",
       nowIso(), b.id,
-    ).changes,
+    )).changes,
   );
   if (asked) {
     await logEvent("booking", b.id, "move_asked", artistId, { starts_at: b.starts_at });
@@ -622,19 +624,19 @@ export async function askToMove(bookingId: string, artistId: string) {
 
 /** The learner sends the times they're free (from freeTimeChoices), and the artist has MOVE_ANSWER_HOURS to pick one. */
 export async function sendFreeTimes(bookingId: string, userId: string, times: string[]) {
-  const b = getBooking(bookingId);
+  const b = await getBooking(bookingId);
   if (!b || b.user_id !== userId) throw new BookingError("Not your session.");
   if (!awaitingFreeTimes(b)) throw new BookingError("This session isn’t waiting for your free times any more. Refresh the page to see it.");
   if (Date.parse(freeTimesDeadline(b)!) <= Date.now()) throw new BookingError("The time to send your free times has passed, so the session stays as booked.");
-  const timezone = one<{ timezone: string }>("SELECT timezone FROM users WHERE id = ?", userId)?.timezone ?? "UTC";
+  const timezone = (await one<{ timezone: string }>("SELECT timezone FROM users WHERE id = ?", userId))?.timezone ?? "UTC";
   const allowed = new Set(freeTimeChoices(b, timezone).flatMap((d) => d.times));
   const picked = [...new Set(times)].filter((t) => allowed.has(t)).sort();
   if (!picked.length) throw new BookingError("Choose at least one time you’re free.");
   const sent = Number(
-    run(
+    (await run(
       "UPDATE bookings SET free_times = ?, free_times_at = ? WHERE id = ? AND status = 'confirmed' AND move_asked_at IS NOT NULL AND free_times_at IS NULL",
       JSON.stringify(picked), nowIso(), b.id,
-    ).changes,
+    )).changes,
   );
   if (!sent) throw new BookingError("This session has just changed. Refresh the page to see it.");
   await logEvent("booking", b.id, "free_times_sent", userId, { times: picked, timezone });
@@ -643,7 +645,7 @@ export async function sendFreeTimes(bookingId: string, userId: string, times: st
 
 /** The learner isn't free in the next BOOKING_WINDOW_DAYS: the session stays as booked, and the artist is told. */
 export async function notFreeForMove(bookingId: string, userId: string) {
-  const b = getBooking(bookingId);
+  const b = await getBooking(bookingId);
   if (!b || b.user_id !== userId) throw new BookingError("Not your session.");
   if (!awaitingFreeTimes(b) || !(await lapseMove(b, false, userId))) throw new BookingError("This session has just changed. Refresh the page to see it.");
 }
@@ -654,10 +656,10 @@ export async function notFreeForMove(bookingId: string, userId: string) {
  */
 async function lapseMove(b: Booking, timedOut: boolean, actorId: string | null = null) {
   const lapsed = Number(
-    run(
+    (await run(
       "UPDATE bookings SET move_lapsed_at = ?, move_asked_at = NULL WHERE id = ? AND status = 'confirmed' AND move_asked_at IS NOT NULL AND free_times_at IS NULL",
       nowIso(), b.id,
-    ).changes,
+    )).changes,
   );
   if (!lapsed) return false;
   await logEvent("booking", b.id, timedOut ? "free_times_deadline_passed" : "learner_not_free", actorId, { starts_at: b.starts_at });
@@ -671,23 +673,23 @@ async function lapseMove(b: Booking, timedOut: boolean, actorId: string | null =
  * again. None suits them: they cancel instead, for the cancellation fee (cancelBooking).
  */
 export async function pickFreeTime(bookingId: string, artistId: string, startsAt: string) {
-  const b = getBooking(bookingId);
+  const b = await getBooking(bookingId);
   if (!b || b.expert_id !== artistId) throw new BookingError("Not your session.");
   if (!awaitingPick(b)) throw new BookingError("There are no times waiting for you to pick from. Refresh the page to see the session.");
   if (Date.parse(pickDeadline(b)!) <= Date.now()) {
     await endMovedSession(b);
     throw new BookingError("The time to pick a new time has passed, so the session is off and counts as you cancelling.");
   }
-  const choice = pickChoices(b).find((c) => c.startsAt === startsAt);
+  const choice = (await pickChoices(b)).find((c) => c.startsAt === startsAt);
   if (!choice) throw new BookingError("Pick one of the times the learner sent.");
   if (!choice.free) throw new BookingError("You have another session then. Pick another time, or cancel.");
   const endsAt = new Date(Date.parse(startsAt) + b.minutes * 60_000).toISOString();
   const moved = Number(
-    run(
+    (await run(
       `UPDATE bookings SET starts_at = ?, ends_at = ?, moved_at = ?, move_asked_at = NULL, reminded_3d_at = NULL, reminded_1d_at = NULL
         WHERE id = ? AND status = 'confirmed' AND move_asked_at IS NOT NULL AND free_times_at IS NOT NULL`,
       startsAt, endsAt, nowIso(), b.id,
-    ).changes,
+    )).changes,
   );
   if (!moved) throw new BookingError("This session has just changed. Refresh the page to see it.");
   await logEvent("booking", b.id, "moved_by_artist", artistId, { from: b.starts_at, to: startsAt, offered: freeTimesOf(b) });
@@ -701,22 +703,22 @@ export async function pickFreeTime(bookingId: string, artistId: string, startsAt
  */
 async function endMovedSession(b: Booking) {
   const ended = Number(
-    run(
+    (await run(
       `UPDATE bookings SET status = 'cancelled_by_expert', cancelled_at = ?, proposed_starts_at = NULL, proposed_ends_at = NULL, proposed_at = NULL
         WHERE id = ? AND status = 'confirmed' AND move_asked_at IS NOT NULL AND free_times_at IS NOT NULL`,
       nowIso(), b.id,
-    ).changes,
+    )).changes,
   );
   if (!ended) return false;
   await logEvent("booking", b.id, "pick_deadline_passed", null, { starts_at: b.starts_at, offered: freeTimesOf(b) });
-  const p = b.payment_id ? getPayment(b.payment_id) : undefined;
-  const learner = one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.user_id)?.name ?? "a learner";
+  const p = b.payment_id ? await getPayment(b.payment_id) : undefined;
+  const learner = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.user_id))?.name ?? "a learner";
   if (b.payment_id && p) {
     await refundPayment(b.payment_id, "No new time chosen after the artist asked to move", {
       memo: "No new time was chosen after you moved it, so the learner was refunded",
       fault: "artist",
     });
-    chargeArtist(b.expert_id, {
+    await chargeArtist(b.expert_id, {
       key: `not-rebooked:${b.id}`,
       cents: cancelFee(p).total,
       memo: `Cancellation fee: no new time was chosen for the session you moved with ${learner} (${CANCEL_PERCENT}% of the price, and the card payment’s cost)`,
@@ -729,17 +731,17 @@ async function endMovedSession(b: Booking) {
 }
 
 /** Hides an artist from learners after they missed a session: no matches, profile, sales or new bookings. Once. */
-export function hideArtist(expertId: string, bookingId: string) {
-  run("UPDATE expert_profiles SET hidden_at = ?, hidden_booking_id = ? WHERE user_id = ? AND hidden_at IS NULL", nowIso(), bookingId, expertId);
+export async function hideArtist(expertId: string, bookingId: string) {
+  await run("UPDATE expert_profiles SET hidden_at = ?, hidden_booking_id = ? WHERE user_id = ? AND hidden_at IS NULL", nowIso(), bookingId, expertId);
 }
 
 /**
  * Our team looked into a missed session, or a report (lib/moderation.ts), and lets learners see the artist again. What
  * they owe for a missed session still comes off.
  */
-export function showArtistAgain(expertId: string) {
+export async function showArtistAgain(expertId: string) {
   // Never one who deleted their artist profile (lib/profile-delete.ts): they stay hidden until they start teaching again.
-  run("UPDATE expert_profiles SET hidden_at = NULL, hidden_booking_id = NULL, hidden_note = NULL WHERE user_id = ? AND left_at IS NULL", expertId);
+  await run("UPDATE expert_profiles SET hidden_at = NULL, hidden_booking_id = NULL, hidden_note = NULL WHERE user_id = ? AND left_at IS NULL", expertId);
 }
 
 /**
@@ -749,20 +751,20 @@ export function showArtistAgain(expertId: string) {
 export async function settleBookings() {
   const now = nowIso();
   const holdCutoff = DateTime.utc().minus({ minutes: PAYMENT_HOLD_MINUTES }).toISO();
-  run(
+  await run(
     `UPDATE payments SET status='expired' WHERE status='pending' AND kind='live'
        AND ref_id IN (SELECT id FROM bookings WHERE status='pending_payment' AND created_at <= ?)`,
     holdCutoff,
   );
-  run("UPDATE bookings SET status='expired' WHERE status='pending_payment' AND created_at <= ?", holdCutoff);
+  await run("UPDATE bookings SET status='expired' WHERE status='pending_payment' AND created_at <= ?", holdCutoff);
 
   // Requests the artist didn't answer in CONFIRM_HOURS: declined for them, the hold let go, the learner asked to choose again.
   const answerBy = new Date(Date.now() - CONFIRM_HOURS * 3_600_000).toISOString();
-  for (const b of all<Booking>("SELECT * FROM bookings WHERE status='requested' AND requested_at <= ?", answerBy)) await refuseRequest(b);
+  for (const b of await all<Booking>("SELECT * FROM bookings WHERE status='requested' AND requested_at <= ?", answerBy)) await refuseRequest(b);
 
   // Moves under way (the artist can't make it). No free times from the learner in time: the session stays as booked
   // (lapseMove). Times sent, but the artist didn't pick one in time: it counts as the artist cancelling (endMovedSession).
-  for (const b of all<Booking>("SELECT * FROM bookings WHERE status='confirmed' AND move_asked_at IS NOT NULL")) {
+  for (const b of await all<Booking>("SELECT * FROM bookings WHERE status='confirmed' AND move_asked_at IS NOT NULL")) {
     if (!b.free_times_at && Date.parse(freeTimesDeadline(b)!) <= Date.now()) await lapseMove(b, true);
     else if (b.free_times_at && Date.parse(pickDeadline(b)!) <= Date.now()) await endMovedSession(b);
   }
@@ -772,17 +774,17 @@ export async function settleBookings() {
   // 2026-12-13): the artist carries on, and it's settled when it ends, below. While the learner is choosing a new time,
   // the booked time is off: those wait for the learner instead.
   const graceOver = new Date(Date.now() - JOIN_GRACE_MINUTES * 60_000).toISOString();
-  for (const b of all<Booking>("SELECT * FROM bookings WHERE status='confirmed' AND move_asked_at IS NULL AND starts_at <= ? AND expert_joined_at IS NULL", graceOver)) {
+  for (const b of await all<Booking>("SELECT * FROM bookings WHERE status='confirmed' AND move_asked_at IS NULL AND starts_at <= ? AND expert_joined_at IS NULL", graceOver)) {
     await markNoShow(b);
   }
   // Sessions now over: both were there (completed), or the artist recorded it for a learner who wasn't ('no_show_user').
-  for (const b of all<Booking>("SELECT * FROM bookings WHERE status='confirmed' AND move_asked_at IS NULL AND ends_at <= ?", now)) {
+  for (const b of await all<Booking>("SELECT * FROM bookings WHERE status='confirmed' AND move_asked_at IS NULL AND ends_at <= ?", now)) {
     if (!b.expert_joined_at) {
       await markNoShow(b);
       continue;
     }
     const recorded = !b.user_joined_at;
-    const done = Number(run("UPDATE bookings SET status = ? WHERE id = ? AND status = 'confirmed'", recorded ? "no_show_user" : "completed", b.id).changes) > 0;
+    const done = Number((await run("UPDATE bookings SET status = ? WHERE id = ? AND status = 'confirmed'", recorded ? "no_show_user" : "completed", b.id)).changes) > 0;
     if (!done) continue;
     await logEvent("booking", b.id, recorded ? "recorded_for_learner" : "completed", null, {
       learner_joined: b.user_joined_at,
@@ -790,8 +792,8 @@ export async function settleBookings() {
       ...(recorded ? { learner_said_away: b.learner_away_at } : {}),
     });
     // Paid in full either way, once the learner's REPORT_HOURS are up (the user, 2026-12-13: no refund, no fee).
-    if (b.payment_id) startReportWindow(b);
-    const learner = one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.user_id)?.name ?? "the learner";
+    if (b.payment_id) await startReportWindow(b);
+    const learner = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.user_id))?.name ?? "the learner";
     await notifyPayout(b.expert_id, {
       title: recorded ? `${learner} didn’t join, so it was recorded for them` : "How did your session go?",
       body: recorded
@@ -804,7 +806,7 @@ export async function settleBookings() {
     if (recorded) {
       await notifyBooking("session_missed", b.id, b.user_id).catch((err) => console.error("[bookings] Couldn't tell the learner about their recording.", err));
     } else if (b.payment_id) {
-      const artist = one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id)?.name ?? "the artist";
+      const artist = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id))?.name ?? "the artist";
       await notifyPayout(b.user_id, {
         title: `How was your session with ${artist}?`,
         body: `Tick its checklist within ${REPORT_HOURS} hours, so we know it had everything. If something was missing, tell us there, and ${artist} isn’t paid for the session until our team has looked into it.`,
@@ -813,12 +815,12 @@ export async function settleBookings() {
     }
   }
   // Sessions from before 2026-12-12 whose pay waited for our team to check the recording: the 72 hours instead.
-  for (const b of all<Booking>(
+  for (const b of await all<Booking>(
     `SELECT b.* FROM bookings b JOIN ledger l ON l.payment_id = b.payment_id AND l.type = 'earning' AND l.available_at = ?
       WHERE b.status IN ('completed','no_show_user') AND b.recording_checked_at IS NULL`,
     SESSION_HOLD,
   )) {
-    startReportWindow(b);
+    await startReportWindow(b);
   }
   await sendReminders();
 }
@@ -827,10 +829,10 @@ export async function settleBookings() {
  * The learner's REPORT_HOURS to report a problem start when the session ends: the artist's share is theirs, and sent,
  * after that (lib/payouts.ts).
  */
-function startReportWindow(b: Booking) {
+async function startReportWindow(b: Booking) {
   if (!b.payment_id) return;
   const at = reportWindowEnd(b.ends_at < nowIso() ? b.ends_at : nowIso());
-  run("UPDATE ledger SET available_at = ? WHERE payment_id = ? AND available_at = ?", at, b.payment_id, SESSION_HOLD);
+  await run("UPDATE ledger SET available_at = ? WHERE payment_id = ? AND available_at = ?", at, b.payment_id, SESSION_HOLD);
 }
 
 /**
@@ -842,14 +844,14 @@ function startReportWindow(b: Booking) {
 async function markNoShow(b: Booking) {
   if (b.expert_joined_at) return;
   if (!b.user_joined_at && !b.learner_away_at) return missedByBoth(b);
-  const marked = Number(run("UPDATE bookings SET status='no_show_expert' WHERE id=? AND status='confirmed'", b.id).changes) > 0;
+  const marked = Number((await run("UPDATE bookings SET status='no_show_expert' WHERE id=? AND status='confirmed'", b.id)).changes) > 0;
   if (!marked) return;
   await logEvent("booking", b.id, "artist_no_show", null, { learner_joined: b.user_joined_at, learner_said_away: b.learner_away_at });
-  const p = b.payment_id ? getPayment(b.payment_id) : undefined;
+  const p = b.payment_id ? await getPayment(b.payment_id) : undefined;
   if (b.payment_id && p) {
     await refundPayment(b.payment_id, "Artist didn’t join the session", { memo: "You didn’t join, so the learner was refunded", fault: "artist" });
-    const learner = one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.user_id)?.name ?? "a learner";
-    chargeArtist(b.expert_id, {
+    const learner = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.user_id))?.name ?? "a learner";
+    await chargeArtist(b.expert_id, {
       key: `no-show:${b.id}`,
       cents: noShowFee(p).total,
       memo: `No-show fee: you didn’t join your session with ${learner} (${NO_SHOW_FEE_PERCENT}% of the price, and the card payment’s cost)`,
@@ -857,7 +859,7 @@ async function markNoShow(b: Booking) {
     });
     void mailNoShowRefund(b.id);
   }
-  hideArtist(b.expert_id, b.id);
+  await hideArtist(b.expert_id, b.id);
   await notifyBooking("session_missed", b.id, b.expert_id);
 }
 
@@ -867,10 +869,10 @@ async function markNoShow(b: Booking) {
  * stay visible. Both are told; the artist never hears what the learner got back. Marked once.
  */
 async function missedByBoth(b: Booking) {
-  const marked = Number(run("UPDATE bookings SET status='no_show_both' WHERE id=? AND status='confirmed'", b.id).changes) > 0;
+  const marked = Number((await run("UPDATE bookings SET status='no_show_both' WHERE id=? AND status='confirmed'", b.id)).changes) > 0;
   if (!marked) return;
   await logEvent("booking", b.id, "neither_joined", null, { starts_at: b.starts_at });
-  const p = b.payment_id ? getPayment(b.payment_id) : undefined;
+  const p = b.payment_id ? await getPayment(b.payment_id) : undefined;
   if (b.payment_id && p) {
     await refundPayment(b.payment_id, "Neither the learner nor the artist joined", {
       amountCents: missedByBothRefund(p),
@@ -892,7 +894,7 @@ async function sendReminders() {
   const [first, second] = REMINDER_DAYS;
   const now = Date.now();
   const iso = (ms: number) => new Date(ms).toISOString();
-  const due = all<Booking & { which: string }>(
+  const due = await all<Booking & { which: string }>(
     `SELECT *, 'first' AS which FROM bookings
       WHERE status = 'confirmed' AND move_asked_at IS NULL AND reminded_3d_at IS NULL AND starts_at > ? AND starts_at <= ?
         AND COALESCE(requested_at, created_at) <= strftime('%Y-%m-%dT%H:%M:%fZ', starts_at, ?)
@@ -905,15 +907,15 @@ async function sendReminders() {
   for (const b of due) {
     const column = b.which === "first" ? "reminded_3d_at" : "reminded_1d_at";
     // Claimed first, so two page loads at once send one reminder.
-    if (!Number(run(`UPDATE bookings SET ${column} = ? WHERE id = ? AND ${column} IS NULL`, nowIso(), b.id).changes)) continue;
+    if (!Number((await run(`UPDATE bookings SET ${column} = ? WHERE id = ? AND ${column} IS NULL`, nowIso(), b.id)).changes)) continue;
     // A session booked inside the first reminder's window never gets it: marked as sent with the second.
-    if (b.which === "second") run("UPDATE bookings SET reminded_3d_at = COALESCE(reminded_3d_at, ?) WHERE id = ?", nowIso(), b.id);
+    if (b.which === "second") await run("UPDATE bookings SET reminded_3d_at = COALESCE(reminded_3d_at, ?) WHERE id = ?", nowIso(), b.id);
     // Kept as evidence (lib/reminders.ts), one for each of them, for this time: a session moved later is reminded again.
     const step = `${b.which === "first" ? `${first}d` : `${second}d`}:${b.starts_at}`;
     for (const to of [b.user_id, b.expert_id]) {
-      const reminder = claimReminder({ kind: "session", refId: b.id, userId: to, step, deadline: b.starts_at });
+      const reminder = await claimReminder({ kind: "session", refId: b.id, userId: to, step, deadline: b.starts_at });
       await notifyBooking("session_reminder", b.id, to, { reminder: reminder ?? undefined });
-      forgetUnsent(reminder);
+      await forgetUnsent(reminder);
     }
   }
 }

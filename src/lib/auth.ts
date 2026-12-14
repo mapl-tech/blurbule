@@ -48,8 +48,8 @@ export const NO_PASSWORD = "none";
 export const isPasswordHash = (stored: string | null | undefined) => !!stored?.startsWith("scrypt:");
 
 /** Whether someone can log in with a password, as well as or instead of Google. */
-export function hasPassword(userId: string) {
-  return isPasswordHash(one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", userId)?.password_hash);
+export async function hasPassword(userId: string) {
+  return isPasswordHash((await one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", userId))?.password_hash);
 }
 
 export function verifyPassword(password: string, stored: string): boolean {
@@ -63,7 +63,7 @@ export function verifyPassword(password: string, stored: string): boolean {
 export async function startSession(userId: string) {
   const token = randomBytes(32).toString("base64url");
   const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000);
-  run("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)", token, userId, expires.toISOString());
+  await run("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)", token, userId, expires.toISOString());
   (await cookies()).set(COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
@@ -82,13 +82,13 @@ export async function currentSessionKey() {
 /** Logs the account out on every other device, keeping this one signed in. */
 export async function endOtherSessions(userId: string) {
   const token = (await cookies()).get(COOKIE)?.value ?? "";
-  run("DELETE FROM sessions WHERE user_id = ? AND id != ?", userId, token);
+  await run("DELETE FROM sessions WHERE user_id = ? AND id != ?", userId, token);
 }
 
 export async function endSession() {
   const jar = await cookies();
   const token = jar.get(COOKIE)?.value;
-  if (token) run("DELETE FROM sessions WHERE id = ?", token);
+  if (token) await run("DELETE FROM sessions WHERE id = ?", token);
   jar.delete(COOKIE);
 }
 
@@ -108,7 +108,7 @@ export async function getCurrentUser(): Promise<User | null> {
   await io();
   if (!token) return null;
   const now = new Date().toISOString();
-  const row = one<Omit<User, "learns" | "teaches"> & { learns: number; teaches: number; last_seen_at: string | null }>(
+  const row = await one<Omit<User, "learns" | "teaches"> & { learns: number; teaches: number; last_seen_at: string | null }>(
     `SELECT u.id, u.email, u.name, u.first_name, u.last_name, u.display_name, u.role, u.timezone, u.timezone_set_at, u.created_at, u.email_verified_at, u.last_seen_at,
             u.learner_since IS NOT NULL AS learns, u.artist_since IS NOT NULL AS teaches
        FROM sessions s JOIN users u ON u.id = s.user_id
@@ -118,7 +118,7 @@ export async function getCurrentUser(): Promise<User | null> {
   );
   if (!row) return null;
   // The day they were last here, recorded once a day: face data is deleted after FACE_DATA_YEARS (lib/legal.ts) without a visit.
-  if (row.last_seen_at?.slice(0, 10) !== now.slice(0, 10)) run("UPDATE users SET last_seen_at = ? WHERE id = ?", now, row.id);
+  if (row.last_seen_at?.slice(0, 10) !== now.slice(0, 10)) await run("UPDATE users SET last_seen_at = ? WHERE id = ?", now, row.id);
   after(housekeeping);
   const { last_seen_at: _seen, learns, teaches, ...rest } = row;
   const user = { ...rest, learns: !!learns, teaches: !!teaches };

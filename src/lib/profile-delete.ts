@@ -44,10 +44,10 @@ const fmtDay = (iso: string, timezone: string) =>
   new Intl.DateTimeFormat("en-US", { timeZone: timezone, weekday: "short", month: "short", day: "numeric" }).format(new Date(iso));
 
 /** What stops them deleting their learner side. */
-export function learnerBlockers(userId: string, timezone: string): Blocker[] {
+export async function learnerBlockers(userId: string, timezone: string): Promise<Blocker[]> {
   const now = nowIso();
   const out: Blocker[] = [];
-  const upcoming = all<{ id: string; status: string; starts_at: string; artist: string }>(
+  const upcoming = await all<{ id: string; status: string; starts_at: string; artist: string }>(
     `SELECT b.id, b.status, b.starts_at, u.display_name AS artist FROM bookings b JOIN users u ON u.id = b.expert_id
       WHERE b.user_id = ? AND b.status IN ('confirmed','requested') AND b.ends_at > ? ORDER BY b.starts_at`,
     userId, now,
@@ -60,20 +60,20 @@ export function learnerBlockers(userId: string, timezone: string): Blocker[] {
     );
   }
   // A problem they reported is still open: it's settled first (it may mean a refund for them).
-  if (one("SELECT 1 FROM problem_reports WHERE user_id = ? AND status = 'open'", userId)) {
+  if (await one("SELECT 1 FROM problem_reports WHERE user_id = ? AND status = 'open'", userId)) {
     out.push({ text: "Our team is still looking into a problem you reported. You can delete once it’s settled, usually within 2 working days." });
   }
   // What they owe after a bank dispute our team ruled wasn't valid.
-  const owes = learnerOwes(userId);
+  const owes = await learnerOwes(userId);
   if (owes > 0) out.push({ text: `You owe Blurbule ${formatUsd(owes)} after a bank dispute. Pay it on your Payments page first.`, href: "/payments", linkText: "Payments" });
   return out;
 }
 
 /** What stops them deleting their artist side. */
-export function artistBlockers(userId: string, timezone: string): Blocker[] {
+export async function artistBlockers(userId: string, timezone: string): Promise<Blocker[]> {
   const now = nowIso();
   const out: Blocker[] = [];
-  const upcoming = all<{ id: string; status: string; starts_at: string; learner: string }>(
+  const upcoming = await all<{ id: string; status: string; starts_at: string; learner: string }>(
     `SELECT b.id, b.status, b.starts_at, u.display_name AS learner FROM bookings b JOIN users u ON u.id = b.user_id
       WHERE b.expert_id = ? AND b.status IN ('confirmed','requested') AND b.ends_at > ? ORDER BY b.starts_at`,
     userId, now,
@@ -87,7 +87,7 @@ export function artistBlockers(userId: string, timezone: string): Blocker[] {
       linkText: "Live sessions",
     });
   }
-  const owes = artistOwes(userId);
+  const owes = await artistOwes(userId);
   if (owes > 0) {
     out.push({
       text: `You owe Blurbule ${formatUsd(owes)}: fees for sessions you cancelled or didn’t join, or refunds that were your fault. Pay it by card to delete now.`,
@@ -95,14 +95,14 @@ export function artistBlockers(userId: string, timezone: string): Blocker[] {
     });
   } else {
     // Shares not sent yet (in their 72 hours, on hold, or waiting for their account or tax form), and payouts on their way.
-    const sending = one<{ c: number }>(
+    const sending = (await one<{ c: number }>(
       "SELECT COALESCE(SUM(amount_cents), 0) AS c FROM payouts WHERE expert_id = ? AND (status = 'sending' OR (status = 'failed' AND settled_at IS NULL))",
       userId,
-    )!.c;
-    const total = unsentShares(userId) + sending;
+    ))!.c;
+    const total = await unsentShares(userId) + sending;
     if (total > 0) {
-      const account = !!payoutAccount(userId);
-      const tax = taxReady(userId);
+      const account = !!await payoutAccount(userId);
+      const tax = await taxReady(userId);
       const how = !account
         ? "Add the account to send it to on your Payouts page."
         : !tax
@@ -118,38 +118,38 @@ export function artistBlockers(userId: string, timezone: string): Blocker[] {
 }
 
 /** Everything that stops this choice going ahead: both sides' for the whole account. */
-export function blockersFor(user: { id: string; learns: boolean; teaches: boolean; timezone: string }, choice: DeleteChoice): Blocker[] {
+export async function blockersFor(user: { id: string; learns: boolean; teaches: boolean; timezone: string }, choice: DeleteChoice): Promise<Blocker[]> {
   const learner = choice === "learner" || (choice === "account" && user.learns);
   const artist = choice === "artist" || (choice === "account" && user.teaches);
-  return [...(learner ? learnerBlockers(user.id, user.timezone) : []), ...(artist ? artistBlockers(user.id, user.timezone) : [])];
+  return [...(learner ? await learnerBlockers(user.id, user.timezone) : []), ...(artist ? await artistBlockers(user.id, user.timezone) : [])];
 }
 
 /** The files only the learner side uses: their learner face photos, and recordings of the sessions they took. */
-function learnerFiles(userId: string) {
-  return all<{ id: string | null }>(
+async function learnerFiles(userId: string) {
+  return (await all<{ id: string | null }>(
     `SELECT photo_front AS id FROM face_profiles WHERE user_id = ? AND side = 'learner'
      UNION ALL SELECT photo_left FROM face_profiles WHERE user_id = ? AND side = 'learner'
      UNION ALL SELECT photo_right FROM face_profiles WHERE user_id = ? AND side = 'learner'
      UNION ALL SELECT r.file_id FROM recordings r JOIN bookings b ON b.id = r.booking_id WHERE b.user_id = ?`,
     userId, userId, userId, userId,
-  ).flatMap((r) => (r.id ? [r.id] : []));
+  )).flatMap((r) => (r.id ? [r.id] : []));
 }
 
 /** Deletes the learner side: their learner photos, unlocked tutorials, recordings of their sessions, saved artists. */
-function removeLearnerSide(userId: string) {
-  const files = learnerFiles(userId);
-  run("DELETE FROM face_profiles WHERE user_id = ? AND side = 'learner'", userId);
-  run("DELETE FROM purchases WHERE user_id = ?", userId);
-  run("DELETE FROM artist_picks WHERE user_id = ?", userId);
+async function removeLearnerSide(userId: string) {
+  const files = await learnerFiles(userId);
+  await run("DELETE FROM face_profiles WHERE user_id = ? AND side = 'learner'", userId);
+  await run("DELETE FROM purchases WHERE user_id = ?", userId);
+  await run("DELETE FROM artist_picks WHERE user_id = ?", userId);
   // Their notices about learning: matches, tutorials and the sessions they took.
-  run(
+  await run(
     `DELETE FROM notifications WHERE user_id = ? AND (kind = 'new_match'
         OR booking_id IN (SELECT id FROM bookings WHERE user_id = ?)
         OR (look_id IS NOT NULL AND look_id NOT IN (SELECT id FROM looks WHERE expert_id = ?)))`,
     userId, userId, userId,
   );
-  run("UPDATE payments SET status = 'expired' WHERE user_id = ? AND kind != 'settle' AND status = 'pending' AND (provider_ref IS NULL OR provider_ref NOT LIKE 'ppc:%')", userId);
-  run("UPDATE bookings SET status = 'expired' WHERE user_id = ? AND status = 'pending_payment'", userId);
+  await run("UPDATE payments SET status = 'expired' WHERE user_id = ? AND kind != 'settle' AND status = 'pending' AND (provider_ref IS NULL OR provider_ref NOT LIKE 'ppc:%')", userId);
+  await run("UPDATE bookings SET status = 'expired' WHERE user_id = ? AND status = 'pending_payment'", userId);
   return files;
 }
 
@@ -158,8 +158,8 @@ function removeLearnerSide(userId: string) {
  * off sale for good (left_at); the profile row stays too, emptied and hidden, so those looks still say who made them.
  * Booked sessions in the past, payments and the ledger are kept for the records.
  */
-function removeArtistSide(userId: string, now: string) {
-  const looks = all<{ id: string; sold: number; photo_before: string | null; photo_front: string | null; photo_left: string | null; photo_right: string | null; video_file: string | null }>(
+async function removeArtistSide(userId: string, now: string) {
+  const looks = await all<{ id: string; sold: number; photo_before: string | null; photo_front: string | null; photo_left: string | null; photo_right: string | null; video_file: string | null }>(
     `SELECT l.id, EXISTS (SELECT 1 FROM purchases p WHERE p.look_id = l.id) AS sold, l.photo_before, l.photo_front, l.photo_left, l.photo_right, l.video_file
        FROM looks l WHERE l.expert_id = ?`,
     userId,
@@ -167,28 +167,28 @@ function removeArtistSide(userId: string, now: string) {
   const unsold = looks.filter((l) => !l.sold);
   const files = [
     ...unsold.flatMap((l) => [l.photo_before, l.photo_front, l.photo_left, l.photo_right, l.video_file]),
-    ...unsold.flatMap((l) => all<{ id: string | null }>("SELECT source_file AS id FROM video_jobs WHERE look_id = ?", l.id).map((j) => j.id)),
-    ...all<{ id: string | null }>(
+    ...(await Promise.all(unsold.map(async (l) => (await all<{ id: string | null }>("SELECT source_file AS id FROM video_jobs WHERE look_id = ?", l.id)).map((j) => j.id)))).flat(),
+    ...(await all<{ id: string | null }>(
       `SELECT photo_front AS id FROM face_profiles WHERE user_id = ? AND side = 'artist'
        UNION ALL SELECT photo_left FROM face_profiles WHERE user_id = ? AND side = 'artist'
        UNION ALL SELECT photo_right FROM face_profiles WHERE user_id = ? AND side = 'artist'`,
       userId, userId, userId,
-    ).map((r) => r.id),
+    )).map((r) => r.id),
   ].flatMap((id) => (id ? [id] : []));
-  for (const l of unsold) run("DELETE FROM looks WHERE id = ?", l.id);
-  run("UPDATE looks SET status = 'draft', left_at = ? WHERE expert_id = ? AND left_at IS NULL", now, userId);
-  run("DELETE FROM face_profiles WHERE user_id = ? AND side = 'artist'", userId);
-  run("DELETE FROM available_hours WHERE expert_id = ?", userId);
+  for (const l of unsold) await run("DELETE FROM looks WHERE id = ?", l.id);
+  await run("UPDATE looks SET status = 'draft', left_at = ? WHERE expert_id = ? AND left_at IS NULL", now, userId);
+  await run("DELETE FROM face_profiles WHERE user_id = ? AND side = 'artist'", userId);
+  await run("DELETE FROM available_hours WHERE expert_id = ?", userId);
   // Learners' saved and passed artists, and their notices about this artist.
-  run("DELETE FROM artist_picks WHERE expert_id = ?", userId);
-  run("DELETE FROM notifications WHERE expert_id = ? AND user_id != ?", userId, userId);
+  await run("DELETE FROM artist_picks WHERE expert_id = ?", userId);
+  await run("DELETE FROM notifications WHERE expert_id = ? AND user_id != ?", userId, userId);
   // Their own notices about teaching: their looks, payouts, and the sessions they gave.
-  run(
+  await run(
     `DELETE FROM notifications WHERE user_id = ? AND (kind IN ('look_verified','look_changes','look_video','payout','moderation')
         OR booking_id IN (SELECT id FROM bookings WHERE expert_id = ?))`,
     userId, userId,
   );
-  run(
+  await run(
     `UPDATE expert_profiles SET bio = '', years_experience = 0, specialties = '[]', verified = 0, verified_at = NULL,
             live_enabled = 0, live_minutes = NULL, live_price_cents = NULL, payout_country = NULL, payout_status = 'none',
             paypal_email = NULL, payout_bank = NULL, payout_due = NULL, payout_synced_at = NULL,
@@ -198,57 +198,57 @@ function removeArtistSide(userId: string, now: string) {
     now, now, userId,
   );
   // Where they were paid (their signed tax form is kept as long as tax law requires).
-  run("DELETE FROM payout_accounts WHERE expert_id = ?", userId);
+  await run("DELETE FROM payout_accounts WHERE expert_id = ?", userId);
   // Checkouts learners hadn't finished for this artist, and any settling-up not paid.
-  run("UPDATE payments SET status = 'expired' WHERE expert_id = ? AND status = 'pending' AND (provider_ref IS NULL OR provider_ref NOT LIKE 'ppc:%')", userId);
-  run("UPDATE bookings SET status = 'expired' WHERE expert_id = ? AND status = 'pending_payment'", userId);
+  await run("UPDATE payments SET status = 'expired' WHERE expert_id = ? AND status = 'pending' AND (provider_ref IS NULL OR provider_ref NOT LIKE 'ppc:%')", userId);
+  await run("UPDATE bookings SET status = 'expired' WHERE expert_id = ? AND status = 'pending_payment'", userId);
   return files;
 }
 
 /** Ends the profile they chose to delete, or the whole account. Check blockersFor first: this doesn't. */
-export function deleteProfile(userId: string, choice: DeleteChoice) {
-  const user = one<{ learns: number; teaches: number; email: string }>(
+export async function deleteProfile(userId: string, choice: DeleteChoice) {
+  const user = await one<{ learns: number; teaches: number; email: string }>(
     "SELECT learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches, email FROM users WHERE id = ?",
     userId,
   );
   if (!user) return;
   const now = nowIso();
-  const files = tx(() => {
+  const files = await tx(async () => {
     if (choice === "learner") {
-      const f = removeLearnerSide(userId);
-      run("UPDATE users SET learner_since = NULL, learner_left_at = ?, role = CASE WHEN role = 'learner' THEN 'expert' ELSE role END WHERE id = ?", now, userId);
+      const f = await removeLearnerSide(userId);
+      await run("UPDATE users SET learner_since = NULL, learner_left_at = ?, role = CASE WHEN role = 'learner' THEN 'expert' ELSE role END WHERE id = ?", now, userId);
       return f;
     }
     if (choice === "artist") {
-      const f = removeArtistSide(userId, now);
-      run("UPDATE users SET artist_since = NULL, artist_left_at = ?, role = CASE WHEN role = 'expert' THEN 'learner' ELSE role END WHERE id = ?", now, userId);
+      const f = await removeArtistSide(userId, now);
+      await run("UPDATE users SET artist_since = NULL, artist_left_at = ?, role = CASE WHEN role = 'expert' THEN 'learner' ELSE role END WHERE id = ?", now, userId);
       return f;
     }
-    const f = [...(user.learns ? removeLearnerSide(userId) : []), ...(user.teaches ? removeArtistSide(userId, now) : [])];
+    const f = [...(user.learns ? await removeLearnerSide(userId) : []), ...(user.teaches ? await removeArtistSide(userId, now) : [])];
     // Any other photo they uploaded that nothing uses. Tutorial videos and look photos learners kept stay, as do session
     // recordings, which belong to the learner who took the session.
     f.push(
-      ...all<{ id: string }>(
+      ...(await all<{ id: string }>(
         `SELECT id FROM files f WHERE f.owner_id = ? AND f.kind != 'recording'
             AND NOT EXISTS (SELECT 1 FROM looks l WHERE f.id IN (l.photo_before, l.photo_front, l.photo_left, l.photo_right, l.video_file))`,
         userId,
-      ).map((r) => r.id),
+      )).map((r) => r.id),
     );
-    run("DELETE FROM notifications WHERE user_id = ?", userId);
-    run("DELETE FROM push_subscriptions WHERE user_id = ?", userId);
-    run("DELETE FROM email_tokens WHERE user_id = ?", userId);
-    run("DELETE FROM confirmations WHERE user_id = ?", userId);
-    run("DELETE FROM sessions WHERE user_id = ?", userId);
+    await run("DELETE FROM notifications WHERE user_id = ?", userId);
+    await run("DELETE FROM push_subscriptions WHERE user_id = ?", userId);
+    await run("DELETE FROM email_tokens WHERE user_id = ?", userId);
+    await run("DELETE FROM confirmations WHERE user_id = ?", userId);
+    await run("DELETE FROM sessions WHERE user_id = ?", userId);
     // Their Google sign-in goes too: signing in with that Google account again starts a new account.
-    run("DELETE FROM sign_in_links WHERE user_id = ?", userId);
-    run("DELETE FROM oauth_states WHERE user_id = ?", userId);
-    run("DELETE FROM contact_messages WHERE user_id = ?", userId);
+    await run("DELETE FROM sign_in_links WHERE user_id = ?", userId);
+    await run("DELETE FROM oauth_states WHERE user_id = ?", userId);
+    await run("DELETE FROM contact_messages WHERE user_id = ?", userId);
     // A newsletter subscription on the same address goes too.
-    run("DELETE FROM newsletter_subscribers WHERE email = ?", user.email);
+    await run("DELETE FROM newsletter_subscribers WHERE email = ?", user.email);
     // The name left on past sessions and on the tutorials learners kept: an artist's if they ever made or gave any.
-    const taught = !!one("SELECT 1 FROM looks WHERE expert_id = ? UNION ALL SELECT 1 FROM bookings WHERE expert_id = ? LIMIT 1", userId, userId);
+    const taught = !!await one("SELECT 1 FROM looks WHERE expert_id = ? UNION ALL SELECT 1 FROM bookings WHERE expert_id = ? LIMIT 1", userId, userId);
     const former = user.teaches || taught ? "Former artist" : "Former learner";
-    run(
+    await run(
       `UPDATE users SET email = ?, name = 'Deleted account', first_name = ?, last_name = '', display_name = ?,
                         password_hash = 'deleted', email_verified_at = NULL, last_seen_at = NULL,
                         learner_left_at = CASE WHEN learner_since IS NOT NULL THEN ? ELSE learner_left_at END,
@@ -259,5 +259,5 @@ export function deleteProfile(userId: string, choice: DeleteChoice) {
     );
     return f;
   });
-  for (const id of new Set(files)) deleteFile(id);
+  for (const id of new Set(files)) await deleteFile(id);
 }

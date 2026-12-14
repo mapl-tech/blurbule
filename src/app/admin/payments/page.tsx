@@ -36,16 +36,16 @@ async function AdminPayments({ searchParams }: { searchParams: PageProps<"/admin
     return `/admin/payments${t ? `?${t}` : ""}${hash ? `#${hash}` : ""}`;
   };
 
-  const due = duePayouts();
-  const rows = payoutRows(tz);
-  const owed = owedPeople();
+  const due = await duePayouts();
+  const rows = await payoutRows(tz);
+  const owed = await owedPeople();
   const attention = payoutShown(rows, "attention");
   const dueCents = due.reduce((s, w) => s + w.cents, 0);
-  const sent = one<{ c: number; f: number; n: number }>(
+  const sent = (await one<{ c: number; f: number; n: number }>(
     "SELECT COALESCE(SUM(amount_cents), 0) AS c, COALESCE(SUM(fee_cents), 0) AS f, COUNT(*) AS n FROM payouts WHERE status IN ('sending','sent','paid') AND sent_at >= ?",
     new Date(Date.parse(nowIso()) - 30 * 86_400_000).toISOString(),
-  )!;
-  const payoutsTotal = one<{ n: number }>("SELECT COUNT(*) AS n FROM payouts")!.n;
+  ))!;
+  const payoutsTotal = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM payouts"))!.n;
   const people = owed.artists.length + owed.learners.length;
 
   // What to look at first: a payout that needs us, else the biggest one due.
@@ -134,7 +134,7 @@ async function AdminPayments({ searchParams }: { searchParams: PageProps<"/admin
           items={[
             { label: "Payouts", count: payoutsTotal, href: href({ view: "payouts" }), current: view === "payouts" },
             { label: "Owed to Blurbule", count: people, href: href({ view: "owed" }), current: view === "owed" },
-            { label: "Payments", count: paymentCount(view === "payments" ? q : ""), href: href({ view: "payments" }), current: view === "payments" },
+            { label: "Payments", count: await paymentCount(view === "payments" ? q : ""), href: href({ view: "payments" }), current: view === "payments" },
           ]}
         />
         {view === "payouts" ? (

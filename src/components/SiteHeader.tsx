@@ -59,7 +59,7 @@ export async function SiteHeader() {
       return { href: l.href, label: l.label, icon: <Icon className="size-5" />, count: l.count, countLabel: l.countLabel };
     };
     for (const side of both ? (["learner", "artist"] as const) : [initial]) {
-      const portal = getPortal(user.id, side, both, user.role === "admin");
+      const portal = await getPortal(user.id, side, both, user.role === "admin");
       const all = [...portal.main, ...portal.you];
       views[side] = {
         tabs: portal.tabs.flatMap((href) => all.filter((l) => l.href === href)).map(toTab),

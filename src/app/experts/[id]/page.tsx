@@ -25,7 +25,7 @@ const yearsDoingMakeup = (n: number) => (n < 1 ? "Under a year doing makeup" : `
 
 export async function generateMetadata({ params }: PageProps<"/experts/[id]">) {
   const { id } = await params;
-  return { title: getExpertCard(id)?.name ?? "Artist" };
+  return { title: (await getExpertCard(id))?.name ?? "Artist" };
 }
 
 async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["params"] }) {
@@ -34,12 +34,12 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
   // Someone who learns and teaches, looking at their own artist page, isn't scored against themselves.
   const self = viewer?.id === id;
   // A hidden artist's page is only for themselves and our team.
-  const expert = getExpertCard(id, { includeHidden: self || viewer?.role === "admin" });
+  const expert = await getExpertCard(id, { includeHidden: self || viewer?.role === "admin" });
   if (!expert) notFound();
-  const face = getFaceProfile(id, "artist")!;
+  const face = (await getFaceProfile(id, "artist"))!;
   const first = expert.name;
 
-  const learnerFace = viewer?.learns && !self ? getFaceProfile(viewer.id, "learner") : undefined;
+  const learnerFace = viewer?.learns && !self ? await getFaceProfile(viewer.id, "learner") : undefined;
   const learner = learnerFace ? toMatchProfile(learnerFace) : null;
   const match = learner ? matchScore(learner, toMatchProfile(face)) : null;
   const rows = compareFeatures(learner, toMatchProfile(face));
@@ -48,7 +48,7 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
   const sameCount = known.filter((r) => r.likeness === "same").length;
   const tips = learner ? rows.flatMap((row) => (featureTip(row) ? [{ row, tip: featureTip(row)! }] : [])) : [];
 
-  const published = all<Look & { owned: number; chapters: number }>(
+  const published = await all<Look & { owned: number; chapters: number }>(
     `SELECT l.*, EXISTS(SELECT 1 FROM purchases p WHERE p.look_id = l.id AND p.user_id = ?) AS owned,
             (SELECT COUNT(*) FROM look_chapters c WHERE c.look_id = l.id) AS chapters
        FROM looks l WHERE l.expert_id = ? AND l.status = 'published' ORDER BY ${VERIFIED_FIRST}`,
@@ -63,7 +63,7 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
   // One or two tutorials get a wide card each, with their steps (the user's choice, 2026-12-11); more make a grid.
   const wide = looks.length > 0 && looks.length <= 2;
   const steps = wide
-    ? all<{ look_id: string; title: string }>(
+    ? await all<{ look_id: string; title: string }>(
         `SELECT look_id, title FROM look_chapters WHERE look_id IN (${looks.map(() => "?").join(", ")}) ORDER BY start_sec`,
         ...looks.map((l) => l.id),
       )
@@ -79,7 +79,7 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
   // The card beside the name (the user's choice, 2026-12-11): the match, for a learner who has one; an invitation, for
   // anyone who could learn and hasn't matched yet; and for the artist themselves, how learners see the page.
   // The heart on the match card: whether this learner has saved them already (swiped right or pressed it before).
-  const saved = !!match && !!one("SELECT 1 FROM artist_picks WHERE user_id = ? AND expert_id = ? AND choice = 'saved'", viewer!.id, id);
+  const saved = !!match && !!await one("SELECT 1 FROM artist_picks WHERE user_id = ? AND expert_id = ? AND choice = 'saved'", viewer!.id, id);
 
   const matchCard = match ? (
     <section aria-labelledby="match-h" className="card p-5 md:p-6">

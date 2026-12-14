@@ -38,13 +38,13 @@ function Section({ id, title, children }: { id: string; title: string; children:
 
 async function Account({ searchParams }: { searchParams: PageProps<"/account">["searchParams"] }) {
   const user = await requireUser(undefined, "/account");
-  const pending = pendingEmail(user.id);
+  const pending = await pendingEmail(user.id);
   const moving = pending && pending.toLowerCase() !== user.email.toLowerCase() ? pending : null;
   // Signing in: a password, Google, or both (lib/google.ts). Without a password, changing the email address or deleting
   // the account asks for a check with Google instead, which counts for a few minutes on this device.
   const { google, deleted, settled } = await searchParams;
-  const withPassword = hasPassword(user.id);
-  const link = googleLinkOf(user.id);
+  const withPassword = await hasPassword(user.id);
+  const link = await googleLinkOf(user.id);
   const identity: Identity = withPassword ? "password" : (await confirmedWithGoogle(user.id)) ? "confirmed" : "google";
   const googleNote = googleProblemText(typeof google === "string" ? google : null, { email: user.email, google: link?.email });
   // Deleting (lib/profile-delete.ts): with both profiles, either one or everything; with one, the account.
@@ -52,11 +52,11 @@ async function Account({ searchParams }: { searchParams: PageProps<"/account">["
   const both = choices.length > 1;
   const options: DeleteOption[] = choices.map((choice: DeleteChoice) => ({ choice, ...deleteWords(user, choice) }));
   // A move to a new address waits for the current one to approve it first (lib/confirmations.ts).
-  const approving = waitingChange(user.id, "email");
+  const approving = await waitingChange(user.id, "email");
   const approvingTo = approving?.details.kind === "email" ? approving.details.newEmail : null;
-  const blockers = Object.fromEntries(choices.map((c) => [c, blockersFor(user, c)]));
+  const blockers = Object.fromEntries(await Promise.all(choices.map(async (c) => [c, await blockersFor(user, c)] as const)));
   const justDeleted = deleted === "learner" && !user.learns ? "learner" : deleted === "artist" && !user.teaches ? "artist" : null;
-  const justSettled = settled === "1" && user.teaches && artistOwes(user.id) === 0;
+  const justSettled = settled === "1" && user.teaches && (await artistOwes(user.id)) === 0;
 
   return (
     <div className="container-page flex max-w-[820px] flex-col gap-8 pt-8 md:pt-14">

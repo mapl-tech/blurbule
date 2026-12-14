@@ -14,11 +14,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: path === "/" ? 1 : 0.6,
   }));
   // Not a hidden artist's page or looks (bookings.hideArtist): learners can't open those.
-  const looks = all<{ id: string; published_at: string | null }>(
+  const looks = await all<{ id: string; published_at: string | null }>(
     `SELECT l.id, l.published_at FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id
       WHERE l.status = 'published' AND e.hidden_at IS NULL`,
   );
-  const artists = all<{ id: string; latest: string | null }>(
+  const artists = await all<{ id: string; latest: string | null }>(
     `SELECT l.expert_id AS id, MAX(l.published_at) AS latest FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id
       WHERE l.status = 'published' AND e.hidden_at IS NULL GROUP BY l.expert_id`,
   );

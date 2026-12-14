@@ -16,7 +16,7 @@ export async function confirmTimezone(tz: string): Promise<{ error?: string }> {
   } catch {
     return { error: "Choose your time zone from the list." };
   }
-  run("UPDATE users SET timezone = ?, timezone_set_at = ? WHERE id = ?", tz, nowIso(), user.id);
+  await run("UPDATE users SET timezone = ?, timezone_set_at = ? WHERE id = ?", tz, nowIso(), user.id);
   await logEvent("user", user.id, "timezone_confirmed", user.id, { timezone: tz, before: user.timezone });
   return {};
 }

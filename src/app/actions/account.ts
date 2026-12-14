@@ -31,12 +31,12 @@ export type AccountState = { error?: string; fieldErrors?: Record<string, string
 const emailSchema = z.string().trim().toLowerCase().email("Enter a full email address, like name@example.com.").max(254);
 
 /** Checks someone's current password before a change that needs it, allowing 5 wrong tries in 15 minutes. */
-function checkPassword(userId: string, password: string): string | null {
+async function checkPassword(userId: string, password: string): Promise<string | null> {
   const key = `password:${userId}`;
-  if (recentAttempts(key, 15) >= 5) return "Too many wrong passwords. Wait 15 minutes, then try again.";
-  const row = one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", userId);
+  if (await recentAttempts(key, 15) >= 5) return "Too many wrong passwords. Wait 15 minutes, then try again.";
+  const row = await one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", userId);
   if (row && verifyPassword(password, row.password_hash)) return null;
-  noteAttempt(key);
+  await noteAttempt(key);
   return "That isn't your current password.";
 }
 
@@ -45,7 +45,7 @@ function checkPassword(userId: string, password: string): string | null {
  * Google), a check with Google on this device in the last few minutes (lib/google.ts).
  */
 async function checkIdentity(userId: string, password: string): Promise<string | null> {
-  if (hasPassword(userId)) return checkPassword(userId, password);
+  if (await hasPassword(userId)) return await checkPassword(userId, password);
   if (await confirmedWithGoogle(userId)) return null;
   // The check ran out while the form was open: the page shows the Google button again.
   refresh();
@@ -55,11 +55,11 @@ async function checkIdentity(userId: string, password: string): Promise<string |
 /** Sends the confirmation link again: to the new address someone is moving to, or else to their own. 3 an hour. */
 export async function resendVerification(_prev: AccountState): Promise<AccountState> {
   const user = await requireUser();
-  const to = pendingEmail(user.id) ?? (user.email_verified_at ? null : user.email);
+  const to = await pendingEmail(user.id) ?? (user.email_verified_at ? null : user.email);
   if (!to) return { ok: "Your email is already confirmed." };
   const key = `verify-send:${user.id}`;
-  if (recentAttempts(key, 60) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
-  noteAttempt(key);
+  if ((await recentAttempts(key, 60)) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
+  await noteAttempt(key);
   const sent = await sendVerification(user, to, await siteOrigin(), { change: to !== user.email });
   return sent ? { ok: `Sent. Check ${to} for the link.` } : { error: "The email didn’t go through just now. Try again in a few minutes." };
 }
@@ -75,14 +75,14 @@ export async function requestPasswordReset(_prev: ResetRequestState, formData: F
   if (!parsed.success) return { fieldErrors: { email: parsed.error.issues[0].message } };
   const email = parsed.data;
   const ipKey = `reset-ip:${await clientIp()}`;
-  if (recentAttempts(ipKey, 60) >= 10) return { error: "Too many requests from this connection. Try again in an hour." };
-  noteAttempt(ipKey);
-  const user = one<{ id: string; email: string; display_name: string; role: string }>(
+  if (await recentAttempts(ipKey, 60) >= 10) return { error: "Too many requests from this connection. Try again in an hour." };
+  await noteAttempt(ipKey);
+  const user = await one<{ id: string; email: string; display_name: string; role: string }>(
     "SELECT id, email, display_name, role FROM users WHERE email = ? AND password_hash != 'deleted'",
     email,
   );
-  if (user && recentAttempts(`reset:${user.id}`, 60) < 3) {
-    noteAttempt(`reset:${user.id}`);
+  if (user && await recentAttempts(`reset:${user.id}`, 60) < 3) {
+    await noteAttempt(`reset:${user.id}`);
     const origin = await siteOrigin();
     after(() => sendPasswordReset(user, origin));
   }
@@ -100,15 +100,15 @@ export async function resetPassword(token: string, _prev: ResetState, formData: 
   // The same rules as signing up (lib/password-rules.ts), and not a password leaked in a data breach.
   const problem = await newPasswordProblem(password);
   if (problem) return { fieldErrors: { password: problem } };
-  const result = spendResetToken(token, hashPassword(password));
+  const result = await spendResetToken(token, hashPassword(password));
   if (!result) return { expired: true };
-  const user = one<{ email: string; display_name: string; role: Role; learns: number; teaches: number; face: number }>(
+  const user = (await one<{ email: string; display_name: string; role: Role; learns: number; teaches: number; face: number }>(
     `SELECT email, display_name, role, learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches,
             EXISTS (SELECT 1 FROM face_profiles WHERE user_id = users.id AND side = 'learner') AS face
        FROM users WHERE id = ?`,
     result.userId,
-  )!;
-  clearAttempts(`login:${user.email}`);
+  ))!;
+  await clearAttempts(`login:${user.email}`);
   await startSession(result.userId);
   const origin = await siteOrigin();
   after(() => sendPasswordChangedNotice(user, origin));
@@ -133,7 +133,7 @@ export async function saveNames(_prev: AccountState, formData: FormData): Promis
   }
   const { firstName, lastName } = parsed.data;
   // Other people see the first name only, so it's what display_name holds (lib/names.ts).
-  run(
+  await run(
     "UPDATE users SET name = ?, first_name = ?, last_name = ?, display_name = ? WHERE id = ?",
     joinName(firstName, lastName), firstName, lastName, firstName, user.id,
   );
@@ -147,12 +147,12 @@ export async function saveNames(_prev: AccountState, formData: FormData): Promis
  */
 async function emailTheLink(user: { id: string; email: string; display_name: string }, details: ChangeDetails): Promise<AccountState> {
   const key = `confirm-send:${details.kind}:${user.id}`;
-  if (recentAttempts(key, 60) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
-  noteAttempt(key);
+  if ((await recentAttempts(key, 60)) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
+  await noteAttempt(key);
   const sent = await askToConfirm(user, details, await siteOrigin());
   if (!sent) return { error: `The email didn’t go through just now, so nothing has changed. Try again in a few minutes, or write to us at ${CONTACT_EMAIL} if it keeps happening.` };
   // A check with Google counts once: the next change asks again.
-  if (!hasPassword(user.id)) await spendConfirmation(user.id);
+  if (!(await hasPassword(user.id))) await spendConfirmation(user.id);
   const w = changeWords(details, user.email);
   return {
     ok:
@@ -174,8 +174,8 @@ export async function changeEmail(_prev: AccountState, formData: FormData): Prom
   if (email === user.email.toLowerCase()) return { fieldErrors: { email: "That's already your email address." } };
   if (isSampleEmail(email) && sampleAccountsLocked()) return { fieldErrors: { email: SAMPLE_EMAIL_ERROR } };
   const wrong = await checkIdentity(user.id, String(formData.get("password") ?? ""));
-  if (wrong) return hasPassword(user.id) ? { fieldErrors: { password: wrong } } : { error: wrong };
-  if (one("SELECT 1 FROM users WHERE email = ?", email)) return { fieldErrors: { email: "There's already an account with this email address." } };
+  if (wrong) return (await hasPassword(user.id)) ? { fieldErrors: { password: wrong } } : { error: wrong };
+  if (await one("SELECT 1 FROM users WHERE email = ?", email)) return { fieldErrors: { email: "There’s already an account with this email address." } };
   const answer = await emailTheLink(user, { kind: "email", newEmail: email });
   refresh();
   return answer;
@@ -183,13 +183,13 @@ export async function changeEmail(_prev: AccountState, formData: FormData): Prom
 
 export async function changePassword(_prev: AccountState, formData: FormData): Promise<AccountState> {
   const user = await requireUser();
-  if (!hasPassword(user.id)) return { error: "You don’t have a password yet. Use the button below to choose one." };
-  const wrong = checkPassword(user.id, String(formData.get("current") ?? ""));
+  if (!await hasPassword(user.id)) return { error: "You don’t have a password yet. Use the button below to choose one." };
+  const wrong = await checkPassword(user.id, String(formData.get("current") ?? ""));
   if (wrong) return { fieldErrors: { current: wrong } };
   const next = String(formData.get("password") ?? "");
   const problem = await newPasswordProblem(next);
   if (problem) return { fieldErrors: { password: problem } };
-  run("UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(next), user.id);
+  await run("UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(next), user.id);
   await endOtherSessions(user.id);
   const origin = await siteOrigin();
   after(() => sendPasswordChangedNotice(user, origin));
@@ -211,8 +211,8 @@ export async function deleteAccount(_prev: AccountState, formData: FormData): Pr
   if (!choices.includes(choice)) return { fieldErrors: { what: "Choose what to delete." } };
   if (formData.get("confirm") !== "yes") return { fieldErrors: { confirm: "Tick the box to confirm." } };
   const wrong = await checkIdentity(user.id, String(formData.get("password") ?? ""));
-  if (wrong) return hasPassword(user.id) ? { fieldErrors: { password: wrong } } : { error: wrong };
-  const blockers = blockersFor(user, choice);
+  if (wrong) return await hasPassword(user.id) ? { fieldErrors: { password: wrong } } : { error: wrong };
+  const blockers = await blockersFor(user, choice);
   if (blockers.length) {
     return { error: blockers.length === 1 ? blockers[0].text : "Not yet: the things listed above need sorting out first." };
   }
@@ -222,7 +222,7 @@ export async function deleteAccount(_prev: AccountState, formData: FormData): Pr
 /** An artist pays what they owe Blurbule by card, Stripe's fee added, so they can delete their artist profile. */
 export async function settleUp() {
   const user = await requireUser(["expert"], "/account#delete");
-  const p = createSettlement(user.id);
+  const p = await createSettlement(user.id);
   redirect(p ? `/checkout/${p.id}` : "/account#delete");
 }
 
@@ -233,8 +233,8 @@ export async function settleUp() {
 export async function sendPasswordSetupLink(_prev: AccountState): Promise<AccountState> {
   const user = await requireUser();
   const key = `reset:${user.id}`;
-  if (recentAttempts(key, 60) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
-  noteAttempt(key);
+  if ((await recentAttempts(key, 60)) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
+  await noteAttempt(key);
   const sent = await sendPasswordReset(user, await siteOrigin());
   return sent ? { ok: `Sent. Follow the link we sent to ${user.email} to choose your password.` } : { error: "The email didn’t go through just now. Try again in a few minutes." };
 }
@@ -242,11 +242,11 @@ export async function sendPasswordSetupLink(_prev: AccountState): Promise<Accoun
 /** Disconnects Google, for someone who has a password to log in with instead. Asks for it, as a change to signing in. */
 export async function disconnectGoogle(_prev: AccountState, formData: FormData): Promise<AccountState> {
   const user = await requireUser();
-  if (!googleLinkOf(user.id)) return { ok: "Google isn’t connected." };
-  if (!hasPassword(user.id)) return { error: "Choose a password first, so you can still log in once Google is disconnected." };
-  const wrong = checkPassword(user.id, String(formData.get("current") ?? ""));
+  if (!await googleLinkOf(user.id)) return { ok: "Google isn’t connected." };
+  if (!await hasPassword(user.id)) return { error: "Choose a password first, so you can still log in once Google is disconnected." };
+  const wrong = await checkPassword(user.id, String(formData.get("current") ?? ""));
   if (wrong) return { fieldErrors: { current: wrong } };
-  unlinkGoogle(user.id);
+  await unlinkGoogle(user.id);
   refresh();
   return { ok: "Google is disconnected. Log in with your email address and password from now on." };
 }

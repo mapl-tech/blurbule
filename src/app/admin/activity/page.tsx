@@ -49,36 +49,40 @@ async function AdminActivity({ searchParams }: { searchParams: PageProps<"/admin
   const search = q ? "(instr(lower(a.summary), lower(?1)) OR instr(lower(COALESCE(u.name, '')), lower(?1)))" : "?1 IS NULL";
   const qArg = q || null;
   const from = "FROM admin_log a LEFT JOIN users u ON u.id = a.admin_id";
-  const count = (where: string) => one<{ n: number }>(`SELECT COUNT(*) AS n ${from} WHERE ${where} AND ${search}`, qArg)!.n;
+  const count = async (where: string) => (await one<{ n: number }>(`SELECT COUNT(*) AS n ${from} WHERE ${where} AND ${search}`, qArg))!.n;
 
   // How many each pill holds, with the other filters applied.
-  const whoCounts = Object.fromEntries((Object.keys(WHO) as Who[]).map((w) => [w, count(`${WHO_SQL[w]}${kind ? ` AND ${KINDS[kind].sql}` : ""}`)])) as Record<Who, number>;
-  const kindCounts = Object.fromEntries((Object.keys(KINDS) as Kind[]).map((k) => [k, count(`${WHO_SQL[who]} AND ${KINDS[k].sql}`)])) as Record<Kind, number>;
+  const whoCounts = Object.fromEntries(
+    await Promise.all((Object.keys(WHO) as Who[]).map(async (w) => [w, await count(`${WHO_SQL[w]}${kind ? ` AND ${KINDS[kind].sql}` : ""}`)] as const)),
+  ) as Record<Who, number>;
+  const kindCounts = Object.fromEntries(
+    await Promise.all((Object.keys(KINDS) as Kind[]).map(async (k) => [k, await count(`${WHO_SQL[who]} AND ${KINDS[k].sql}`)] as const)),
+  ) as Record<Kind, number>;
   const allKinds = whoCounts[who];
   const at = pageOf(str("per"), str("page"), allKinds);
   per = at.per;
 
   const where = `${WHO_SQL[who]}${kind ? ` AND ${KINDS[kind].sql}` : ""} AND ${search}`;
-  const entries = all<ActivityEntry>(`${ACTIVITY_SELECT} WHERE ${where} ORDER BY a.created_at DESC, a.rowid DESC LIMIT ${at.per} OFFSET ${at.offset}`, qArg);
+  const entries = await all<ActivityEntry>(`${ACTIVITY_SELECT} WHERE ${where} ORDER BY a.created_at DESC, a.rowid DESC LIMIT ${at.per} OFFSET ${at.offset}`, qArg);
 
   // The figures, in our team's time zone, whatever the filters.
   const now = DateTime.now().setZone(tz);
   const iso = (d: DateTime) => d.toUTC().toISO()!;
-  const stat = one<{ week: number; weekTeam: number; money: number }>(
+  const stat = (await one<{ week: number; weekTeam: number; money: number }>(
     `SELECT COUNT(CASE WHEN created_at >= ?1 THEN 1 END) AS week,
             COUNT(CASE WHEN created_at >= ?1 AND admin_id IS NOT NULL THEN 1 END) AS weekTeam,
             COUNT(CASE WHEN created_at >= ?2 AND (action IN ('refund','artist_card_charged','dispute_ruled','report_decided') OR action GLOB 'debt_*') THEN 1 END) AS money
        FROM admin_log`,
     iso(now.minus({ days: 7 })),
     iso(now.minus({ days: 30 })),
-  )!;
-  const reminders = one<{ sent: number; unsent: number }>(
+  ))!;
+  const reminders = (await one<{ sent: number; unsent: number }>(
     `SELECT COUNT(CASE WHEN e.status = 'sent' AND COALESCE(e.provider, '') != 'log' THEN 1 END) AS sent,
             COUNT(CASE WHEN NOT (e.status = 'sent' AND COALESCE(e.provider, '') != 'log') OR e.id IS NULL THEN 1 END) AS unsent
        FROM reminders r LEFT JOIN email_log e ON e.reminder_id = r.id WHERE r.created_at >= ?`,
     iso(now.minus({ days: 7 })),
-  )!;
-  const last = one<{ created_at: string; who: string | null; admin_id: string | null }>(
+  ))!;
+  const last = await one<{ created_at: string; who: string | null; admin_id: string | null }>(
     "SELECT a.created_at, u.name AS who, a.admin_id FROM admin_log a LEFT JOIN users u ON u.id = a.admin_id ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1",
   );
   const ago = (at: string) => {

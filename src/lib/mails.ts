@@ -26,16 +26,16 @@ async function origin() {
 }
 
 type Person = { email: string; display_name: string; timezone: string };
-const person = (id: string) => one<Person>("SELECT email, display_name, timezone FROM users WHERE id = ? AND password_hash != 'deleted'", id);
+const person = async (id: string) => await one<Person>("SELECT email, display_name, timezone FROM users WHERE id = ? AND password_hash != 'deleted'", id);
 
 /** The learner's receipt once a payment goes through: for a tutorial, or for a live session they booked. */
 export async function mailReceipt(paymentId: string) {
-  const p = one<{ user_id: string; expert_id: string; kind: "video" | "live" | "settle"; ref_id: string; total_cents: number; paid_at: string; instant_access_at: string | null; authorized_at: string | null }>(
+  const p = await one<{ user_id: string; expert_id: string; kind: "video" | "live" | "settle"; ref_id: string; total_cents: number; paid_at: string; instant_access_at: string | null; authorized_at: string | null }>(
     "SELECT user_id, expert_id, kind, ref_id, total_cents, paid_at, instant_access_at, authorized_at FROM payments WHERE id = ? AND status = 'paid'",
     paymentId,
   );
-  const learner = p && person(p.user_id);
-  const artist = p && one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", p.expert_id);
+  const learner = p && await person(p.user_id);
+  const artist = p && await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", p.expert_id);
   if (!p || !learner || !artist) return;
   const site = await origin();
   const lines = [
@@ -63,7 +63,7 @@ export async function mailReceipt(paymentId: string) {
   }
 
   if (p.kind === "video") {
-    const look = one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id);
+    const look = await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id);
     if (!look) return;
     await sendEmail({
       ref: paymentId,
@@ -86,7 +86,7 @@ export async function mailReceipt(paymentId: string) {
     return;
   }
 
-  const b = one<{ starts_at: string; minutes: number }>("SELECT starts_at, minutes FROM bookings WHERE id = ?", p.ref_id);
+  const b = await one<{ starts_at: string; minutes: number }>("SELECT starts_at, minutes FROM bookings WHERE id = ?", p.ref_id);
   if (!b) return;
   // Held first, then charged when the artist confirmed (authorized_at); a checkout from before holds was charged outright.
   const confirmed = !!p.authorized_at;
@@ -114,13 +114,13 @@ export async function mailReceipt(paymentId: string) {
  * hold goes through (payments.authorizePayment).
  */
 export async function mailRequestSent(bookingId: string) {
-  const b = one<{ user_id: string; expert_id: string; starts_at: string; minutes: number; total_cents: number }>(
+  const b = await one<{ user_id: string; expert_id: string; starts_at: string; minutes: number; total_cents: number }>(
     `SELECT b.user_id, b.expert_id, b.starts_at, b.minutes, p.total_cents FROM bookings b JOIN payments p ON p.id = b.payment_id
       WHERE b.id = ? AND b.status = 'requested'`,
     bookingId,
   );
-  const learner = b && person(b.user_id);
-  const artist = b && one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id);
+  const learner = b && await person(b.user_id);
+  const artist = b && await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id);
   if (!b || !learner || !artist) return;
   await sendEmail({
     ref: bookingId,
@@ -139,7 +139,7 @@ export async function mailRequestSent(bookingId: string) {
 
 /** A booking notice by email, with the same words as the push message and the Notifications page. */
 export async function mailBookingNotice(toUserId: string, notice: { title: string; body: string }, path: string, keep: { ref?: string; reminder?: string } = {}) {
-  const to = person(toUserId);
+  const to = await person(toUserId);
   if (!to) return;
   await sendEmail({
     to: to.email,
@@ -155,7 +155,7 @@ export async function mailBookingNotice(toUserId: string, notice: { title: strin
 
 /** A payout notice (notifications.notifyPayout), by email, with the same words as the Notifications page. */
 export async function mailPayoutNotice(toUserId: string, notice: { title: string; body: string; path: string; ref?: string | null; reminder?: string }) {
-  const to = person(toUserId);
+  const to = await person(toUserId);
   if (!to) return;
   await sendEmail({
     to: to.email,
@@ -182,7 +182,7 @@ export async function mailPayoutNotice(toUserId: string, notice: { title: string
 
 /** Our team's check of an artist's video, by email, with the same words as the push message and the Notifications page. */
 export async function mailLookReview(toUserId: string, notice: { title: string; body: string }, path: string) {
-  const to = person(toUserId);
+  const to = await person(toUserId);
   if (!to) return;
   await sendEmail({
     to: to.email,
@@ -195,7 +195,7 @@ export async function mailLookReview(toUserId: string, notice: { title: string; 
 
 /** Our team acting on a report about an artist or one of their looks (notifications.notifyModeration), by email. */
 export async function mailModerationNotice(toUserId: string, notice: { title: string; body: string }, path: string, label: string) {
-  const to = person(toUserId);
+  const to = await person(toUserId);
   if (!to) return;
   await sendEmail({
     to: to.email,
@@ -231,15 +231,15 @@ export async function mailTeamAlert(
 
 /** Confirms a learner's own cancellation and what they get back. */
 export async function mailLearnerCancelled(bookingId: string) {
-  const b = one<{ user_id: string; expert_id: string; starts_at: string; status: string; refunded_cents: number; total_cents: number }>(
+  const b = await one<{ user_id: string; expert_id: string; starts_at: string; status: string; refunded_cents: number; total_cents: number }>(
     `SELECT b.user_id, b.expert_id, b.starts_at, b.status,
             COALESCE((SELECT r.amount_cents FROM refunds r WHERE r.payment_id = p.id AND r.admin_id IS NULL), p.refunded_cents, 0) AS refunded_cents,
             COALESCE(p.total_cents, 0) AS total_cents
        FROM bookings b LEFT JOIN payments p ON p.id = b.payment_id WHERE b.id = ?`,
     bookingId,
   );
-  const learner = b && person(b.user_id);
-  const artist = b && one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id);
+  const learner = b && await person(b.user_id);
+  const artist = b && await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id);
   if (!b || !learner || !artist) return;
   await sendEmail({
     ref: bookingId,
@@ -259,12 +259,12 @@ export async function mailLearnerCancelled(bookingId: string) {
 
 /** Tells the learner they're getting everything back because the artist didn't join. */
 export async function mailNoShowRefund(bookingId: string) {
-  const b = one<{ user_id: string; expert_id: string; starts_at: string; refunded_cents: number }>(
+  const b = await one<{ user_id: string; expert_id: string; starts_at: string; refunded_cents: number }>(
     "SELECT b.user_id, b.expert_id, b.starts_at, COALESCE(p.refunded_cents, 0) AS refunded_cents FROM bookings b LEFT JOIN payments p ON p.id = b.payment_id WHERE b.id = ?",
     bookingId,
   );
-  const learner = b && person(b.user_id);
-  const artist = b && one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id);
+  const learner = b && await person(b.user_id);
+  const artist = b && await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id);
   if (!b || !learner || !artist || b.refunded_cents <= 0) return;
   await sendEmail({
     ref: bookingId,
@@ -286,13 +286,13 @@ export async function mailNoShowRefund(bookingId: string) {
  * their service fee (booking-rules.missedByBothRefund).
  */
 export async function mailMissedByBoth(bookingId: string) {
-  const b = one<{ user_id: string; expert_id: string; starts_at: string; refunded_cents: number; total_cents: number }>(
+  const b = await one<{ user_id: string; expert_id: string; starts_at: string; refunded_cents: number; total_cents: number }>(
     `SELECT b.user_id, b.expert_id, b.starts_at, COALESCE(p.refunded_cents, 0) AS refunded_cents, COALESCE(p.total_cents, 0) AS total_cents
        FROM bookings b LEFT JOIN payments p ON p.id = b.payment_id WHERE b.id = ?`,
     bookingId,
   );
-  const learner = b && person(b.user_id);
-  const artist = b && one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id);
+  const learner = b && await person(b.user_id);
+  const artist = b && await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id);
   if (!b || !learner || !artist) return;
   await sendEmail({
     ref: bookingId,
@@ -316,16 +316,16 @@ export async function mailMissedByBoth(bookingId: string) {
  * stays with our team. To the card it was paid with (or PayPal, for payments from before Blurbule stopped taking it).
  */
 export async function mailRefund(paymentId: string, cents: number) {
-  const p = one<{ user_id: string; expert_id: string; kind: "video" | "live"; ref_id: string; total_cents: number; refunded_cents: number; provider: string }>(
+  const p = await one<{ user_id: string; expert_id: string; kind: "video" | "live"; ref_id: string; total_cents: number; refunded_cents: number; provider: string }>(
     "SELECT user_id, expert_id, kind, ref_id, total_cents, refunded_cents, provider FROM payments WHERE id = ?",
     paymentId,
   );
-  const learner = p && person(p.user_id);
-  const artist = p && one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", p.expert_id);
+  const learner = p && await person(p.user_id);
+  const artist = p && await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", p.expert_id);
   if (!p || !learner || !artist || cents <= 0) return;
   const what =
     p.kind === "video"
-      ? `${one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id)?.title ?? "your tutorial"} by ${artist.name}`
+      ? `${(await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title ?? "your tutorial"} by ${artist.name}`
       : `your live session with ${artist.name}`;
   const all = p.refunded_cents >= p.total_cents;
   await sendEmail({

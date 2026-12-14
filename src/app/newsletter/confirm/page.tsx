@@ -26,7 +26,7 @@ export default function ConfirmPage(props: PageProps<"/newsletter/confirm">) {
 async function Confirm({ searchParams }: { searchParams: PageProps<"/newsletter/confirm">["searchParams"] }) {
   const { token } = await searchParams;
   const t = typeof token === "string" ? token : "";
-  const sub = t ? findSubscriber(t) : null;
+  const sub = t ? await findSubscriber(t) : null;
 
   if (!sub) {
     return (

@@ -51,9 +51,9 @@ function SessionList({ items, timezone, viewer }: { items: Row[]; timezone: stri
 }
 
 /** For a learner with nothing booked: the closest matches who teach live, one tap from their open times. */
-function Bookable({ userId }: { userId: string }) {
-  const profile = getFaceProfile(userId, "learner");
-  const live = profile ? shortlist(toMatchProfile(profile), userId).filter((m) => m.live_enabled && m.live_from_cents).slice(0, 3) : [];
+async function Bookable({ userId }: { userId: string }) {
+  const profile = await getFaceProfile(userId, "learner");
+  const live = profile ? (await shortlist(toMatchProfile(profile), userId)).filter((m) => m.live_enabled && m.live_from_cents).slice(0, 3) : [];
   // Sessions are booked with a match who teaches live: say which of the two is missing.
   if (live.length === 0) {
     return profile ? (
@@ -118,7 +118,7 @@ async function Sessions() {
   await settleBookings();
   // Sessions they teach in the Artist portal, sessions they booked in the Learner portal (someone on both has both).
   const isExpert = (await currentSide(user)) === "artist";
-  const rows = all<Row>(
+  const rows = await all<Row>(
     `SELECT b.*, u.display_name AS other_name FROM bookings b JOIN users u ON u.id = ${isExpert ? "b.user_id" : "b.expert_id"}
       WHERE ${isExpert ? "b.expert_id" : "b.user_id"} = ? AND b.status NOT IN ('pending_payment','expired')
       ORDER BY b.starts_at`,

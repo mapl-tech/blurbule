@@ -10,6 +10,6 @@ import { getFaceProfile } from "./queries";
  */
 export async function requireArtist(next: string) {
   const user = await requireUser(["expert"], next);
-  if (user.role !== "admin" && !getFaceProfile(user.id, "artist")) redirect("/studio/onboarding");
+  if (user.role !== "admin" && !await getFaceProfile(user.id, "artist")) redirect("/studio/onboarding");
   return user;
 }

@@ -8,7 +8,7 @@ const gone = () => Response.json({ error: "That upload has expired. Choose the v
 async function ownUpload(ctx: RouteContext<"/api/uploads/[id]">): Promise<Upload | Response> {
   const [{ id }, user] = await Promise.all([ctx.params, getCurrentUser()]);
   if (!user) return signedOut();
-  const upload = getUpload(id);
+  const upload = await getUpload(id);
   return upload && upload.owner_id === user.id ? upload : gone();
 }
 
@@ -40,7 +40,7 @@ export async function PUT(req: Request, ctx: RouteContext<"/api/uploads/[id]">) 
     return Response.json({ received: upload.received }, { status: 409 });
   }
   if (chunk.length !== length) return Response.json({ received: upload.received }, { status: 409 });
-  const added = addChunk(upload, offset, chunk);
+  const added = await addChunk(upload, offset, chunk);
   if ("conflict" in added) return Response.json({ received: added.conflict }, { status: 409 });
   if ("error" in added) return Response.json({ error: added.error }, { status: added.status });
   return Response.json(added);
@@ -49,6 +49,6 @@ export async function PUT(req: Request, ctx: RouteContext<"/api/uploads/[id]">) 
 /** Stops an upload and throws away what arrived. */
 export async function DELETE(_req: Request, ctx: RouteContext<"/api/uploads/[id]">) {
   const upload = await ownUpload(ctx);
-  if (!(upload instanceof Response)) removeUpload(upload.id);
+  if (!(upload instanceof Response)) await removeUpload(upload.id);
   return Response.json({ ok: true });
 }

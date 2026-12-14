@@ -11,12 +11,12 @@ export const metadata = { title: "Your face profile" };
 async function Onboarding({ searchParams }: { searchParams: PageProps<"/studio/onboarding">["searchParams"] }) {
   const user = await requireUser(["expert"], "/studio/onboarding");
   const sp = await searchParams;
-  const existing = getFaceProfile(user.id, "artist");
+  const existing = await getFaceProfile(user.id, "artist");
   if (existing && sp.retake !== "1") redirect("/studio");
   // Shades confirmed on the skin tone finder before signing up come along in the address: `depth=5&depth=6`.
   const fromFinder = parseShades(sp.depth);
   // Teaching after learning: their learner answers carry over, and the photo is a new one, private like the first.
-  const carried = user.learns && !existing ? getFaceProfile(user.id, "learner") : undefined;
+  const carried = user.learns && !existing ? await getFaceProfile(user.id, "learner") : undefined;
   return (
     <FaceProfileWizard
       mode="expert"

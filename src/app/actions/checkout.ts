@@ -11,7 +11,7 @@ type Answer<T> = T & { error?: string };
 
 async function ownPayment(paymentId: string) {
   const user = await requireUser(undefined, `/checkout/${paymentId}`);
-  const p = typeof paymentId === "string" ? getPayment(paymentId) : undefined;
+  const p = typeof paymentId === "string" ? await getPayment(paymentId) : undefined;
   return p && p.user_id === user.id ? p : null;
 }
 
@@ -28,7 +28,7 @@ function closedReason(p: Payment | null) {
 /** Opens Stripe's form: the secret it starts with. */
 export async function openCardCheckout(paymentId: string): Promise<Answer<{ clientSecret?: string }>> {
   const p = await ownPayment(paymentId);
-  if (!p || !stillPayable(p)) return { error: closedReason(p) };
+  if (!p || !await stillPayable(p)) return { error: closedReason(p) };
   try {
     const clientSecret = await stripeClientSecret(p.id, await siteOrigin());
     return clientSecret ? { clientSecret } : { error: "Card payments aren’t available right now. Try again in a few minutes." };

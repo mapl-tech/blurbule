@@ -100,7 +100,7 @@ export async function saveUpload(owner: User, kind: FileKind, file: File): Promi
     const abs = join(STORAGE_DIR, rel);
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, photo);
-    run("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, ?, ?, 'image/jpeg', ?)", id, owner.id, kind, rel, photo.length);
+    await run("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, ?, ?, 'image/jpeg', ?)", id, owner.id, kind, rel, photo.length);
     return { id, owner_id: owner.id, kind, path: rel, mime: "image/jpeg", size: photo.length };
   }
   // A plain string rather than join(): a join() over request values made Turbopack trace the whole project into the
@@ -114,21 +114,21 @@ export async function saveUpload(owner: User, kind: FileKind, file: File): Promi
     unlinkSync(abs);
     throw new UploadError(size === 0 ? "That file is empty." : tooLarge(limit.maxBytes));
   }
-  run("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, ?, ?, ?, ?)", id, owner.id, kind, rel, mime, size);
+  await run("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, ?, ?, ?, ?)", id, owner.id, kind, rel, mime, size);
   return { id, owner_id: owner.id, kind, path: rel, mime, size };
 }
 
-export function getFile(id: string | null | undefined): StoredFile | undefined {
+export async function getFile(id: string | null | undefined): Promise<StoredFile | undefined> {
   if (!id) return undefined;
-  return one<StoredFile>("SELECT id, owner_id, kind, path, mime, size FROM files WHERE id = ?", id);
+  return await one<StoredFile>("SELECT id, owner_id, kind, path, mime, size FROM files WHERE id = ?", id);
 }
 
 export function absolutePath(file: StoredFile) {
   return join(STORAGE_DIR, file.path);
 }
 
-export function deleteFile(id: string | null | undefined) {
-  const file = getFile(id);
+export async function deleteFile(id: string | null | undefined) {
+  const file = await getFile(id);
   if (!file) return;
   const abs = absolutePath(file);
   if (existsSync(abs)) unlinkSync(abs);
@@ -136,7 +136,7 @@ export function deleteFile(id: string | null | undefined) {
   if (existsSync(VARIANTS_DIR)) {
     for (const name of readdirSync(VARIANTS_DIR)) if (name.startsWith(`${file.id}-`)) unlinkSync(join(VARIANTS_DIR, name));
   }
-  run("DELETE FROM files WHERE id = ?", id!);
+  await run("DELETE FROM files WHERE id = ?", id!);
 }
 
 export { mediaUrl } from "./media";
@@ -151,14 +151,14 @@ export { mediaUrl } from "./media";
  * - session recordings: the two people in that session
  * Admins can see everything, to help people and look into problems.
  */
-export function canAccessFile(file: StoredFile, viewer: User | null): boolean {
+export async function canAccessFile(file: StoredFile, viewer: User | null): Promise<boolean> {
   if (viewer?.id === file.owner_id) return true;
   if (viewer?.role === "admin") return true;
   switch (file.kind) {
     case "bare_photo":
       return false;
     case "look_photo":
-      return !!one(
+      return !!await one(
         // Not a hidden artist's (bookings.hideArtist), except for those who bought the look.
         `SELECT 1 FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id
           WHERE ? IN (l.photo_before, l.photo_front, l.photo_left, l.photo_right)
@@ -169,7 +169,7 @@ export function canAccessFile(file: StoredFile, viewer: User | null): boolean {
     case "video":
       return (
         !!viewer &&
-        !!one(
+        !!await one(
           `SELECT 1 FROM looks l JOIN purchases p ON p.look_id = l.id WHERE l.video_file = ? AND p.user_id = ?`,
           file.id,
           viewer.id,
@@ -178,7 +178,7 @@ export function canAccessFile(file: StoredFile, viewer: User | null): boolean {
     case "recording":
       return (
         !!viewer &&
-        !!one(
+        !!await one(
           `SELECT 1 FROM recordings r JOIN bookings b ON b.id = r.booking_id WHERE r.file_id = ? AND (b.user_id = ? OR b.expert_id = ?)`,
           file.id,
           viewer.id,

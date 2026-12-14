@@ -15,10 +15,10 @@ async function Return({ params, searchParams }: { params: PageProps<"/checkout/[
   const { id } = await params;
   const sp = await searchParams;
   const user = await requireUser();
-  const p = getPayment(id);
+  const p = await getPayment(id);
   if (!p || p.user_id !== user.id) redirect("/");
   if (typeof sp.session_id === "string") await confirmStripeSession(id, sp.session_id);
-  const fresh = getPayment(id)!;
+  const fresh = (await getPayment(id))!;
   const settleHome = fresh.settle_side === "learner" ? "/payments" : "/account";
   if (fresh.status === "paid") {
     redirect(
@@ -42,7 +42,7 @@ async function Return({ params, searchParams }: { params: PageProps<"/checkout/[
           We keep a time reserved for {PAYMENT_HOLD_MINUTES} minutes while you check out, and this one ran out, so nothing is
           reserved or charged. Choose a time again.
         </p>
-        <Link href={bookAgainHref(fresh.ref_id, fresh.expert_id)} className="btn btn-primary mt-8">
+        <Link href={await bookAgainHref(fresh.ref_id, fresh.expert_id)} className="btn btn-primary mt-8">
           Choose a time
         </Link>
       </div>
@@ -54,7 +54,7 @@ async function Return({ params, searchParams }: { params: PageProps<"/checkout/[
         <h1 className="display display-2 text-ink">That payment didn’t go through</h1>
         <p className="lede mt-4">Nothing was charged. You can start again, with the same card or another.</p>
         <Link
-          href={fresh.kind === "settle" ? settleHome : fresh.kind === "video" ? `/looks/${fresh.ref_id}` : bookAgainHref(fresh.ref_id, fresh.expert_id)}
+          href={fresh.kind === "settle" ? settleHome : fresh.kind === "video" ? `/looks/${fresh.ref_id}` : await bookAgainHref(fresh.ref_id, fresh.expert_id)}
           className="btn btn-primary mt-8"
         >
           Start again

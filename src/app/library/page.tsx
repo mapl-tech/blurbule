@@ -33,7 +33,7 @@ function ago(iso: string) {
 async function Library() {
   const user = await requireUser(["learner"], "/library");
   await settleBookings();
-  const looks = all<Owned>(
+  const looks = await all<Owned>(
     `SELECT l.id, l.title, u.display_name AS name, l.photo_before AS before, l.photo_front AS after,
             (SELECT COUNT(*) FROM look_chapters c WHERE c.look_id = l.id) AS chapters,
             p.last_viewed_at, p.created_at, l.video_file, l.video_seconds
@@ -41,7 +41,7 @@ async function Library() {
       WHERE p.user_id = ? ORDER BY COALESCE(p.last_viewed_at, p.created_at) DESC`,
     user.id,
   );
-  const recordings = all<{ id: string; starts_at: string; name: string }>(
+  const recordings = await all<{ id: string; starts_at: string; name: string }>(
     `SELECT b.id, b.starts_at, u.display_name AS name FROM bookings b JOIN users u ON u.id = b.expert_id
       WHERE b.user_id = ? AND b.recording_file IS NOT NULL ORDER BY b.starts_at DESC`,
     user.id,

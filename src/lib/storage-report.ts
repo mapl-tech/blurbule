@@ -76,17 +76,17 @@ const SENT: Record<TrafficKind, string> = { photo: "Photos", video: "Tutorial vi
 export type HostingPrices = { storage: number | null; traffic: number | null };
 
 /** What hosting costs, as our team entered it: per GB kept for a month, and per GB sent. */
-export function hostingPrices(): HostingPrices {
-  const price = (key: string) => {
-    const v = getSetting(key);
+export async function hostingPrices(): Promise<HostingPrices> {
+  const price = async (key: string) => {
+    const v = await getSetting(key);
     const n = v === null ? NaN : Number(v);
     return Number.isFinite(n) ? n : null;
   };
-  return { storage: price("price_storage_gb_month"), traffic: price("price_traffic_gb") };
+  return { storage: await price("price_storage_gb_month"), traffic: await price("price_traffic_gb") };
 }
 
 /** Saves the hosting prices from the admin form. An empty box clears that price; anything that isn't a price is ignored. */
-export function saveHostingPrices(storage: FormDataEntryValue | null, traffic: FormDataEntryValue | null) {
+export async function saveHostingPrices(storage: FormDataEntryValue | null, traffic: FormDataEntryValue | null) {
   const clean = (v: FormDataEntryValue | null) => {
     const s = String(v ?? "").trim().replace(/^\$/, "");
     if (!s) return null;
@@ -95,16 +95,16 @@ export function saveHostingPrices(storage: FormDataEntryValue | null, traffic: F
   };
   const s = clean(storage);
   const t = clean(traffic);
-  if (s !== undefined) setSetting("price_storage_gb_month", s);
-  if (t !== undefined) setSetting("price_traffic_gb", t);
+  if (s !== undefined) await setSetting("price_storage_gb_month", s);
+  if (t !== undefined) await setSetting("price_traffic_gb", t);
 }
 
 /** Everything the admin page shows about storage and traffic. */
 export async function storageReport() {
-  flushTraffic();
+  await flushTraffic();
   const disk = diskSpace();
 
-  const byKind = all<{ kind: keyof typeof STORED; files: number; bytes: number }>("SELECT kind, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM files GROUP BY kind");
+  const byKind = await all<{ kind: keyof typeof STORED; files: number; bytes: number }>("SELECT kind, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM files GROUP BY kind");
   const stored = (Object.keys(STORED) as (keyof typeof STORED)[]).map((k) => {
     const row = byKind.find((b) => b.kind === k);
     return { label: STORED[k], files: row?.files ?? 0, bytes: row?.bytes ?? 0 };
@@ -121,7 +121,7 @@ export async function storageReport() {
   const thisMonth = now.toISOString().slice(0, 7);
   const lastMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
   const lastMonth = lastMonthStart.toISOString().slice(0, 7);
-  const rows = all<{ kind: TrafficKind; month: string; bytes: number }>(
+  const rows = await all<{ kind: TrafficKind; month: string; bytes: number }>(
     "SELECT kind, substr(day, 1, 7) AS month, SUM(bytes) AS bytes FROM traffic_daily WHERE day >= ? GROUP BY kind, month",
     lastMonthStart.toISOString().slice(0, 10),
   );
@@ -138,30 +138,30 @@ export async function storageReport() {
   const daysSoFar = (now.getTime() - monthStart) / 86_400_000;
   const sentByMonthEnd = daysSoFar >= 1 ? (sentThisMonth * daysInMonth) / daysSoFar : null;
 
-  const prices = hostingPrices();
+  const prices = await hostingPrices();
   const cost = {
     storage: prices.storage === null ? null : (storedBytes / GB) * prices.storage,
     traffic: prices.traffic === null || sentByMonthEnd === null ? null : (sentByMonthEnd / GB) * prices.traffic,
   };
 
   const weekAgo = new Date(now.getTime() - 7 * 86_400_000).toISOString();
-  const queue = one<{ waiting: number; failed: number; done: number }>(
+  const queue = (await one<{ waiting: number; failed: number; done: number }>(
     `SELECT COUNT(CASE WHEN status = 'queued' THEN 1 END) AS waiting,
             COUNT(CASE WHEN status = 'failed' AND finished_at > ?1 THEN 1 END) AS failed,
             COUNT(CASE WHEN status = 'done' AND finished_at > ?1 THEN 1 END) AS done
        FROM video_jobs`,
     weekAgo,
-  )!;
-  const running = one<{ title: string; progress: number | null }>(
+  ))!;
+  const running = await one<{ title: string; progress: number | null }>(
     "SELECT l.title, j.progress FROM video_jobs j JOIN looks l ON l.id = j.look_id WHERE j.status = 'running' LIMIT 1",
   );
   // Session recordings made smaller once our team has checked them (video-jobs.ts), and what that saved.
-  const recordings = one<{ waiting: number; shrunk: number; saved: number }>(
+  const recordings = (await one<{ waiting: number; shrunk: number; saved: number }>(
     `SELECT COUNT(CASE WHEN r.shrunk_at IS NULL AND r.shrink_attempts < 3 AND b.recording_checked_at IS NOT NULL THEN 1 END) AS waiting,
             COUNT(r.original_size) AS shrunk,
             COALESCE(SUM(r.original_size - f.size), 0) AS saved
        FROM recordings r JOIN bookings b ON b.id = r.booking_id JOIN files f ON f.id = r.file_id`,
-  )!;
+  ))!;
 
   return {
     disk,
@@ -182,9 +182,9 @@ export async function storageReport() {
 export async function alertIfDiskLow() {
   const d = diskSpace();
   if (!diskLow(d)) return;
-  const last = getSetting("disk_alert_at");
+  const last = await getSetting("disk_alert_at");
   if (last && Date.now() - Date.parse(last) < 86_400_000) return;
-  setSetting("disk_alert_at", new Date().toISOString());
+  await setSetting("disk_alert_at", new Date().toISOString());
   await mailTeamAlert("Blurbule’s server is running out of space", [
     `Only ${sizeText(d.free)} of ${sizeText(d.total)} is free on the server that keeps people’s photos and videos.`,
     "When there isn’t room for a new video, the upload is turned away and the artist is asked to try again later. Add space soon, or move videos to other storage.",

@@ -20,7 +20,7 @@ async function Profile({ searchParams }: { searchParams: PageProps<"/profile">["
   const { link } = await searchParams;
   // The learner's face, unless they only teach: an artist's own is retaken in their set-up.
   const side = profileSide(user);
-  const p = getFaceProfile(user.id, side);
+  const p = await getFaceProfile(user.id, side);
   if (!p) redirect(side === "artist" ? "/studio/onboarding" : "/start");
   // One photo, straight on. Side photos taken before that are shown until it's retaken, so nothing kept is hidden.
   const shots = (

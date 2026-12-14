@@ -69,12 +69,12 @@ export const bankReasonWords = (reason: string | null) => BANK_REASONS[reason ??
 /** A dispute Stripe told us about (charge.dispute.created, .updated, .closed): recorded, or brought up to date. */
 export async function recordStripeDispute(d: Stripe.Dispute) {
   const pi = typeof d.payment_intent === "string" ? d.payment_intent : d.payment_intent?.id;
-  const payment = pi ? one<{ id: string }>("SELECT id FROM payments WHERE provider_ref = ?", `pi:${pi}`) : undefined;
+  const payment = pi ? await one<{ id: string }>("SELECT id FROM payments WHERE provider_ref = ?", `pi:${pi}`) : undefined;
   const outcome = d.status === "won" ? "won" : d.status === "lost" ? "lost" : null;
   const due = d.evidence_details?.due_by ? new Date(d.evidence_details.due_by * 1000).toISOString() : null;
   const answered = (d.evidence_details?.submission_count ?? 0) > 0 ? 1 : 0;
-  const isNew = !one("SELECT 1 FROM disputes WHERE id = ?", d.id);
-  run(
+  const isNew = !await one("SELECT 1 FROM disputes WHERE id = ?", d.id);
+  await run(
     `INSERT INTO disputes (id, provider, payment_id, amount_cents, reason, status, outcome, evidence_due_at, answered)
      VALUES (?, 'stripe', ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET status = excluded.status, outcome = COALESCE(excluded.outcome, disputes.outcome),
@@ -89,11 +89,11 @@ export async function recordStripeDispute(d: Stripe.Dispute) {
     // (lib/team-reminders.ts), with what the artist's fix came to.
     return;
   }
-  const p = payment ? getPayment(payment.id) : undefined;
+  const p = payment ? await getPayment(payment.id) : undefined;
   await mailTeamAlert(
     "A learner’s bank disputed a payment",
     [
-      `${p ? describePayment(p) : "A payment"}, ${formatUsd(d.amount)}: “${(d.reason ?? "no reason given").replaceAll("_", " ")}”.`,
+      `${p ? await describePayment(p) : "A payment"}, ${formatUsd(d.amount)}: “${(d.reason ?? "no reason given").replaceAll("_", " ")}”.`,
       due ? `Answer it with evidence in Stripe’s dashboard by ${new Date(due).toUTCString()}.` : "Answer it with evidence in Stripe’s dashboard.",
       "The artist’s payment for the sale waits until it’s decided, if it hasn’t been sent yet.",
     ],
@@ -101,8 +101,8 @@ export async function recordStripeDispute(d: Stripe.Dispute) {
     "orders",
   ).catch(() => {});
   if (p) await takeOverReport(p, d.id);
-  if (p && !p.transfer_ref && shareLeft(p.id) > 0) {
-    const what = describePayment(p);
+  if (p && !p.transfer_ref && await shareLeft(p.id) > 0) {
+    const what = await describePayment(p);
     await notifyPayout(p.expert_id, {
       title: "A payment is on hold: the learner’s bank disputed it",
       body: `The learner’s bank disputed their payment for ${what.charAt(0).toLowerCase()}${what.slice(1)}. Your payment for it waits until the bank has decided; we’ll be in touch if we need anything from you.`,
@@ -113,8 +113,8 @@ export async function recordStripeDispute(d: Stripe.Dispute) {
 }
 
 /** Disputes for the admin page: those to answer or rule on first. */
-export function disputesForAdmin(limit = 50) {
-  return all<Dispute & { learner: string | null; artist: string | null; total_cents: number | null; kind: string | null }>(
+export async function disputesForAdmin(limit = 50) {
+  return await all<Dispute & { learner: string | null; artist: string | null; total_cents: number | null; kind: string | null }>(
     `SELECT d.*, lu.name AS learner, au.name AS artist, p.total_cents, p.kind
        FROM disputes d LEFT JOIN payments p ON p.id = d.payment_id
        LEFT JOIN users lu ON lu.id = p.user_id LEFT JOIN users au ON au.id = p.expert_id
@@ -142,18 +142,18 @@ export function rulingCost(d: Pick<Dispute, "outcome" | "amount_cents" | "answer
  * artist's fix under way for it carries on as the dispute's, with the dispute's rules, and they're told what changed.
  */
 async function takeOverReport(p: Payment, disputeId: string) {
-  const fix = one<{ id: string }>(
+  const fix = await one<{ id: string }>(
     `SELECT f.id FROM fix_requests f JOIN problem_reports r ON r.id = f.report_id
       WHERE r.payment_id = ? AND r.status = 'open' AND f.closed_at IS NULL`,
     p.id,
   );
-  if (!fix || fixForDispute(disputeId)) return;
+  if (!fix || await fixForDispute(disputeId)) return;
   const moved = Number(
-    run("UPDATE fix_requests SET report_id = NULL, dispute_id = ? WHERE id = ? AND closed_at IS NULL AND dispute_id IS NULL", disputeId, fix.id).changes,
+    (await run("UPDATE fix_requests SET report_id = NULL, dispute_id = ? WHERE id = ? AND closed_at IS NULL AND dispute_id IS NULL", disputeId, fix.id)).changes,
   );
   if (!moved) return;
-  const title = one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id)?.title ?? "your tutorial";
-  const learner = one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", p.user_id)?.name ?? "The learner";
+  const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title ?? "your tutorial";
+  const learner = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", p.user_id))?.name ?? "The learner";
   await notifyPayout(p.expert_id, {
     title: `“${title}” is now in a bank dispute`,
     body: `${learner}’s bank has disputed their payment for it. You still have until the same time to fix it. If it isn’t fixed and their bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card payment’s cost and the bank’s fees, charged to your card.`,
@@ -167,14 +167,14 @@ async function takeOverReport(p: Payment, disputeId: string) {
  * money back, at the fault our team ruled; the artist paid when Blurbule won. Its pay hold goes with it, and a fix still
  * open for it closes.
  */
-function settleReport(paymentId: string, outcome: "won" | "lost", ruling: "learner" | "artist" | "nobody", adminId: string | null) {
-  const fix = one<{ id: string; ready_at: string | null }>(
+async function settleReport(paymentId: string, outcome: "won" | "lost", ruling: "learner" | "artist" | "nobody", adminId: string | null) {
+  const fix = await one<{ id: string; ready_at: string | null }>(
     `SELECT f.id, f.ready_at FROM fix_requests f JOIN problem_reports r ON r.id = f.report_id
       WHERE r.payment_id = ? AND r.status = 'open' AND f.closed_at IS NULL`,
     paymentId,
   );
-  if (fix) closeFix(fix.id, fix.ready_at ? "fixed" : "missed");
-  run(
+  if (fix) await closeFix(fix.id, fix.ready_at ? "fixed" : "missed");
+  await run(
     `UPDATE problem_reports SET status = 'resolved', outcome = ?, fault = ?, note = COALESCE(note, ?), resolved_at = ?, resolved_by = ?, claimed_at = NULL
       WHERE payment_id = ? AND status = 'open'`,
     outcome === "lost" ? "refunded" : "paid", outcome === "lost" ? ruling : null, "Settled with the learner’s bank dispute.", nowIso(), adminId, paymentId,
@@ -186,27 +186,27 @@ function settleReport(paymentId: string, outcome: "won" | "lost", ruling: "learn
  * charged and told; with 'nobody', Blurbule pays and the artist is paid as usual.
  */
 export async function ruleDispute(disputeId: string, adminId: string | null, ruling: "learner" | "artist" | "nobody"): Promise<{ ok: true } | { error: string }> {
-  const d = one<Dispute>("SELECT * FROM disputes WHERE id = ?", disputeId);
+  const d = await one<Dispute>("SELECT * FROM disputes WHERE id = ?", disputeId);
   if (!d) return { error: "That dispute isn’t here." };
   if (!d.outcome) return { error: "Stripe hasn’t decided this dispute yet. Rule on it once it’s won or lost." };
   if (d.ruling) return { error: "This dispute has already been ruled on." };
   if (d.outcome === "won" && ruling === "artist") return { error: "Blurbule won this one, so nothing is lost but the $15: it’s the learner’s, or Blurbule’s." };
-  const p = d.payment_id ? getPayment(d.payment_id) : undefined;
+  const p = d.payment_id ? await getPayment(d.payment_id) : undefined;
   if (!p && ruling !== "nobody") return { error: "This dispute isn’t linked to a payment here, so only Blurbule can pay it." };
   // A tutorial's artist gets their FIX_HOURS first (the user, 2026-12-12): theirs only when it wasn't fixed.
-  const fix = fixForDispute(d.id);
+  const fix = await fixForDispute(d.id);
   if (ruling === "artist" && p?.kind === "video" && !(fix?.outcome === "missed" || fix?.outcome === "not_fixed")) {
     return { error: fix && !fix.closed_at ? "The artist still has time to fix it, or you still have to check their fix." : `Give the artist ${FIX_HOURS} hours to fix the tutorial first.` };
   }
-  const done = Number(run("UPDATE disputes SET ruling = ?, ruled_at = ?, ruled_by = ? WHERE id = ? AND ruling IS NULL", ruling, nowIso(), adminId, d.id).changes);
+  const done = Number((await run("UPDATE disputes SET ruling = ?, ruled_at = ?, ruled_by = ? WHERE id = ? AND ruling IS NULL", ruling, nowIso(), adminId, d.id)).changes);
   if (!done) return { error: "This dispute has already been ruled on." };
-  if (fix && !fix.closed_at) closeFix(fix.id, fix.ready_at ? "fixed" : "missed");
-  if (p) settleReport(p.id, d.outcome, ruling, adminId);
-  const what = p ? describePayment(p) : "a payment";
+  if (fix && !fix.closed_at) await closeFix(fix.id, fix.ready_at ? "fixed" : "missed");
+  if (p) await settleReport(p.id, d.outcome, ruling, adminId);
+  const what = p ? await describePayment(p) : "a payment";
   const sale = `${what.charAt(0).toLowerCase()}${what.slice(1)}`;
   if (p && ruling === "learner") {
     const cents = rulingCost(d, p, "learner");
-    run(
+    await run(
       "INSERT OR IGNORE INTO learner_charges (id, user_id, payment_id, dispute_id, amount_cents, reason) VALUES (?, ?, ?, ?, ?, ?)",
       newId(), p.user_id, p.id, d.id, cents,
       d.outcome === "won" ? `The $15 bank fee for a dispute of ${sale}` : `A dispute of ${sale}: what your bank took back, and the bank’s fees`,
@@ -220,7 +220,7 @@ export async function ruleDispute(disputeId: string, adminId: string | null, rul
   }
   if (p && ruling === "artist") await recoverFromArtist({ ...d, ruling }, p, faultWords(fix));
   const whose = ruling === "learner" ? "the learner’s" : ruling === "artist" ? "the artist’s" : "Blurbule’s";
-  logAdmin(adminId, "dispute_ruled", `${adminId ? "" : "Automatically: "}Dispute of ${what} (${d.outcome}): ${whose} to pay`, p ? { type: "payment", id: p.id } : undefined);
+  await logAdmin(adminId, "dispute_ruled", `${adminId ? "" : "Automatically: "}Dispute of ${what} (${d.outcome}): ${whose} to pay`, p ? { type: "payment", id: p.id } : undefined);
   return { ok: true };
 }
 
@@ -242,16 +242,16 @@ async function recoverFromArtist(d: Dispute, p: Payment, why: string): Promise<b
   const since = new Date(Date.now() - RECOVERY_HOLD_MINUTES * 60_000).toISOString();
   const mine =
     Number(
-      run(
+      (await run(
         "UPDATE disputes SET recovering_at = ? WHERE id = ? AND recovered_at IS NULL AND (recovering_at IS NULL OR recovering_at < ?)",
         nowIso(), d.id, since,
-      ).changes,
+      )).changes,
     ) > 0;
-  if (!mine) return !!one("SELECT 1 FROM disputes WHERE id = ? AND recovered_at IS NOT NULL", d.id);
+  if (!mine) return !!await one("SELECT 1 FROM disputes WHERE id = ? AND recovered_at IS NOT NULL", d.id);
   try {
     return await recoverHeld(d, p, why);
   } finally {
-    run("UPDATE disputes SET recovering_at = NULL WHERE id = ?", d.id);
+    await run("UPDATE disputes SET recovering_at = NULL WHERE id = ?", d.id);
   }
 }
 
@@ -262,30 +262,30 @@ const RECOVERY_HOLD_MINUTES = 15;
 async function recoverHeld(d: Dispute, p: Payment, why: string): Promise<boolean> {
   const stop = await stopPayoutFor(p.id);
   if (stop === "pending") {
-    run("UPDATE disputes SET recovery = ? WHERE id = ? AND recovered_at IS NULL", "Waiting: their payout for it was being sent at that moment. It’s finished within the hour.", d.id);
+    await run("UPDATE disputes SET recovery = ? WHERE id = ? AND recovered_at IS NULL", "Waiting: their payout for it was being sent at that moment. It’s finished within the hour.", d.id);
     return false;
   }
-  const what = describePayment(p);
+  const what = await describePayment(p);
   const sale = `${what.charAt(0).toLowerCase()}${what.slice(1)}`;
-  const now = getPayment(p.id) ?? p;
+  const now = await getPayment(p.id) ?? p;
   // Sent: Wise has it, or it went to something they owed then. All of their share is theirs to pay back.
   const sent = stop === "sent";
   const key = `dispute-share:${d.id}`;
-  const share = tx(() => {
-    const before = one<{ c: number }>("SELECT -amount_cents AS c FROM ledger WHERE charge_key = ?", key)?.c;
+  const share = await tx(async () => {
+    const before = (await one<{ c: number }>("SELECT -amount_cents AS c FROM ledger WHERE charge_key = ?", key))?.c;
     if (before !== undefined) return before;
-    const left = Math.max(0, shareLeft(p.id));
+    const left = Math.max(0, await shareLeft(p.id));
     if (left > 0) {
-      run(
+      await run(
         "INSERT INTO ledger (id, expert_id, payment_id, type, amount_cents, memo, available_at, charge_key) VALUES (?, ?, ?, 'reversal', ?, ?, ?, ?)",
         newId(), p.expert_id, p.id, -left, `A learner’s bank took back their payment for ${sale}`, nowIso(), key,
       );
     }
-    if (!sent && (!now.transfer_ref || now.transfer_ref === "none")) run("UPDATE payments SET transfer_ref = 'none' WHERE id = ?", p.id);
+    if (!sent && (!now.transfer_ref || now.transfer_ref === "none")) await run("UPDATE payments SET transfer_ref = 'none' WHERE id = ?", p.id);
     return left;
   });
   const fees = rulingCost(d, p, "artist");
-  chargeArtist(p.expert_id, { key: `dispute:${d.id}`, cents: fees, memo: `A dispute that was your fault: the card fee and the bank’s fees (${sale})`, paymentId: p.id }, { collect: false });
+  await chargeArtist(p.expert_id, { key: `dispute:${d.id}`, cents: fees, memo: `A dispute that was your fault: the card fee and the bank’s fees (${sale})`, paymentId: p.id }, { collect: false });
   const card = await chargeArtistCard(p.expert_id, { quiet: true });
   const owes = (sent ? share : 0) + fees;
   await notifyPayout(p.expert_id, {
@@ -302,8 +302,8 @@ async function recoverHeld(d: Dispute, p: Payment, why: string): Promise<boolean
   const recovery =
     (sent ? `Their pay (${formatUsd(share)}) had already been sent, so it’s owed with the fees. ` : `Their pay${share > 0 ? ` (${formatUsd(share)})` : ""} ${stop === "stopped" ? "was stopped before it was sent" : "wasn’t sent"}. `) +
     teamCardWords(card, owes);
-  run("UPDATE disputes SET recovery = ?, recovered_at = ? WHERE id = ?", recovery, nowIso(), d.id);
-  logAdmin(null, "dispute_recovered", `Dispute of ${what}: ${recovery}`, { type: "payment", id: p.id });
+  await run("UPDATE disputes SET recovery = ?, recovered_at = ? WHERE id = ?", recovery, nowIso(), d.id);
+  await logAdmin(null, "dispute_recovered", `Dispute of ${what}: ${recovery}`, { type: "payment", id: p.id });
   return true;
 }
 
@@ -358,11 +358,11 @@ function teamCardWords(c: CardCharge, thisOne: number) {
 
 /** Recoveries that waited for a payout being sent (recoverFromArtist): finished by the hourly jobs. */
 export async function finishDisputeRecoveries() {
-  for (const d of all<Dispute>("SELECT * FROM disputes WHERE ruling = 'artist' AND recovered_at IS NULL AND payment_id IS NOT NULL ORDER BY ruled_at")) {
-    const p = getPayment(d.payment_id!);
+  for (const d of await all<Dispute>("SELECT * FROM disputes WHERE ruling = 'artist' AND recovered_at IS NULL AND payment_id IS NOT NULL ORDER BY ruled_at")) {
+    const p = await getPayment(d.payment_id!);
     if (!p) continue;
     try {
-      await recoverFromArtist(d, p, faultWords(fixForDispute(d.id)));
+      await recoverFromArtist(d, p, faultWords(await fixForDispute(d.id)));
     } catch (err) {
       console.error(`[disputes] Couldn't finish getting back dispute ${d.id}.`, err);
     }
@@ -374,13 +374,13 @@ export async function finishDisputeRecoveries() {
  * what's wrong. Fixed, it's evidence to send the bank; not fixed, and the bank takes the money, it's theirs to pay.
  */
 export async function askArtistToFixDispute(disputeId: string, adminId: string, note: string): Promise<{ ok: true } | { error: string }> {
-  const d = one<Dispute>("SELECT * FROM disputes WHERE id = ?", disputeId);
+  const d = await one<Dispute>("SELECT * FROM disputes WHERE id = ?", disputeId);
   if (!d || d.ruling) return { error: "This dispute has already been ruled on." };
-  const p = d.payment_id ? getPayment(d.payment_id) : undefined;
+  const p = d.payment_id ? await getPayment(d.payment_id) : undefined;
   if (!p || p.kind !== "video") return { error: "Only a tutorial can be fixed." };
   const res = await requestFix({ paymentId: p.id, disputeId: d.id, adminId, note });
   if ("error" in res) return res;
-  logAdmin(adminId, "dispute_fix_asked", `Dispute of ${describePayment(p)}: the artist was asked to fix it within ${FIX_HOURS} hours`, { type: "payment", id: p.id });
+  await logAdmin(adminId, "dispute_fix_asked", `Dispute of ${await describePayment(p)}: the artist was asked to fix it within ${FIX_HOURS} hours`, { type: "payment", id: p.id });
   return { ok: true };
 }
 
@@ -390,15 +390,15 @@ export async function askArtistToFixDispute(disputeId: string, adminId: string, 
  * has decided, as the site doesn't).
  */
 export async function checkDisputeFix(disputeId: string, adminId: string, fixed: boolean, note: string): Promise<{ ok: true } | { error: string }> {
-  const d = one<Dispute>("SELECT * FROM disputes WHERE id = ?", disputeId);
-  const fix = fixForDispute(disputeId);
+  const d = await one<Dispute>("SELECT * FROM disputes WHERE id = ?", disputeId);
+  const fix = await fixForDispute(disputeId);
   if (!d || !fix || fix.closed_at) return { error: "There’s no fix waiting to be checked on this dispute." };
   if (!fix.ready_at) return { error: "The artist hasn’t said it’s ready yet." };
-  const p = getPayment(fix.payment_id);
-  if (!p || !closeFix(fix.id, fixed ? "fixed" : "not_fixed")) return { error: "This fix has already been checked." };
+  const p = await getPayment(fix.payment_id);
+  if (!p || !await closeFix(fix.id, fixed ? "fixed" : "not_fixed")) return { error: "This fix has already been checked." };
   const words = tidyNote(note);
-  const title = one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id)?.title ?? "the tutorial";
-  logAdmin(adminId, "dispute_fix_checked", `Dispute of ${describePayment(p)}: the fix was ${fixed ? "right" : "not right"}`, { type: "payment", id: p.id });
+  const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title ?? "the tutorial";
+  await logAdmin(adminId, "dispute_fix_checked", `Dispute of ${await describePayment(p)}: the fix was ${fixed ? "right" : "not right"}`, { type: "payment", id: p.id });
   if (fixed) {
     await notifyPayout(p.user_id, { title: "The tutorial has been fixed", body: `“${title}” has been fixed, and we’ve checked it. Watch it again from your library.${words ? ` ${words}` : ""}`, path: `/looks/${p.ref_id}`, ref: p.id });
     await notifyPayout(p.expert_id, { title: "Thanks for fixing it", body: `We’ve checked your fix to “${title}” and sent it to the learner’s bank.${words ? ` ${words}` : ""}`, path: `/studio/looks/${p.ref_id}`, ref: p.id });
@@ -419,14 +419,14 @@ export async function checkDisputeFix(disputeId: string, adminId: string, fixed:
  * hours until they have (lib/team-reminders.ts).
  */
 export async function expireDisputeFixes() {
-  for (const f of lapsedFixes()) {
-    if (!f.dispute_id || !closeFix(f.id, "missed")) continue;
-    const d = one<Dispute>("SELECT * FROM disputes WHERE id = ?", f.dispute_id);
-    const p = getPayment(f.payment_id);
+  for (const f of await lapsedFixes()) {
+    if (!f.dispute_id || !await closeFix(f.id, "missed")) continue;
+    const d = await one<Dispute>("SELECT * FROM disputes WHERE id = ?", f.dispute_id);
+    const p = await getPayment(f.payment_id);
     if (!d || !p) continue;
     // Decided by the bank already: our team rules whose it was, reminded until they have (lib/team-reminders.ts).
     if (d.outcome) continue;
-    const title = one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id)?.title ?? "your tutorial";
+    const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title ?? "your tutorial";
     await notifyPayout(p.expert_id, {
       title: `“${title}” wasn’t fixed in time`,
       body: `You had ${FIX_HOURS} hours to fix it. If the learner’s bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card payment’s cost and the bank’s fees, charged to your card.`,

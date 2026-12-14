@@ -41,17 +41,17 @@ const EVERY_DAY = "We’ll remind you every 24 hours until it’s done.";
  * earlier day), so each goes once.
  */
 async function remind(r: { refId: string; step: string; deadline?: string | null; subject: string; paragraphs: string[]; path: string; footnote?: string; payment?: string | null }) {
-  const id = claimReminder({ kind: "team", refId: r.refId, userId: "team", step: r.step, deadline: r.deadline ?? null });
+  const id = await claimReminder({ kind: "team", refId: r.refId, userId: "team", step: r.step, deadline: r.deadline ?? null });
   if (!id) return false;
   await mailTeamAlert(r.subject, r.paragraphs, r.path, "orders", { ref: r.payment ?? undefined, reminder: id, footnote: r.footnote ?? EVERY_DAY });
-  forgetUnsent(id);
+  await forgetUnsent(id);
   return true;
 }
 
 /** What a payment was for, in a few words: “Bridal glow” by Amara Okafor, or a live session with her. */
-function about(paymentId: string) {
-  const p = getPayment(paymentId);
-  return p ? describePayment(p) : "a sale";
+async function about(paymentId: string) {
+  const p = await getPayment(paymentId);
+  return p ? await describePayment(p) : "a sale";
 }
 
 /**
@@ -61,12 +61,12 @@ function about(paymentId: string) {
 export async function remindTeam(opts: { samples?: boolean } = {}): Promise<number> {
   const now = Date.now();
   const real = (col: string) => (opts.samples ? "1 = 1" : `${col} NOT IN ${SAMPLES}`);
-  const tz = adminZone(one<{ timezone: string }>("SELECT timezone FROM users WHERE role = 'admin' AND timezone IS NOT NULL ORDER BY created_at LIMIT 1")?.timezone);
+  const tz = adminZone((await one<{ timezone: string }>("SELECT timezone FROM users WHERE role = 'admin' AND timezone IS NOT NULL ORDER BY created_at LIMIT 1"))?.timezone);
   const at = (iso: string) => formatInZone(iso, tz, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
   let sent = 0;
 
   // Problem reports: a fix that wasn't made in time, a fix to check, or one waiting a day or more for a decision.
-  for (const r of all<{
+  for (const r of await all<{
     id: string; payment_id: string; reason: string; created_at: string; learner: string | null;
     fix_id: string | null; fix_due: string | null; fix_ready: string | null; fix_closed: string | null; fix_outcome: string | null;
   }>(
@@ -76,7 +76,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
        LEFT JOIN fix_requests f ON f.id = (SELECT id FROM fix_requests WHERE report_id = r.id ORDER BY asked_at DESC LIMIT 1)
       WHERE r.status = 'open' AND ${real("p.user_id")}`,
   )) {
-    const what = about(r.payment_id);
+    const what = await about(r.payment_id);
     const path = `/admin/reports?open=problem-${r.id}#problem-${r.id}`;
     if (r.fix_id && !r.fix_closed && !r.fix_ready) continue; // the artist is fixing it: nothing to do yet
     if (r.fix_id && !r.fix_closed && r.fix_ready) {
@@ -123,7 +123,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
   }
 
   // Artists' fixes to bank-disputed tutorials, ready to check.
-  for (const f of all<{ id: string; payment_id: string; dispute_id: string; ready_at: string }>(
+  for (const f of await all<{ id: string; payment_id: string; dispute_id: string; ready_at: string }>(
     `SELECT f.id, f.payment_id, f.dispute_id, f.ready_at FROM fix_requests f JOIN payments p ON p.id = f.payment_id
       WHERE f.dispute_id IS NOT NULL AND f.closed_at IS NULL AND f.ready_at IS NOT NULL AND ${real("p.user_id")}`,
   )) {
@@ -131,9 +131,9 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
     if (
       await remind({
         refId: f.payment_id, step: `dispute-fix:day-${n}`, payment: f.payment_id, path: `/admin/cases/${f.payment_id}`,
-        subject: `${n ? "Reminder: check" : "Check"} the artist’s fix to ${about(f.payment_id)}`,
+        subject: `${n ? "Reminder: check" : "Check"} the artist’s fix to ${await about(f.payment_id)}`,
         paragraphs: [
-          `The artist says they’ve fixed ${about(f.payment_id)}, which a learner’s bank disputed. They said so ${span(now - Date.parse(f.ready_at))} ago.`,
+          `The artist says they’ve fixed ${await about(f.payment_id)}, which a learner’s bank disputed. They said so ${span(now - Date.parse(f.ready_at))} ago.`,
           "Watch it on the case file and say whether it’s right. If it is, send the bank the new video as evidence in Stripe’s dashboard.",
         ],
       })
@@ -141,7 +141,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
   }
 
   // Bank disputes: evidence due before the bank's deadline, or the bank's decision in and nobody's ruled whose it is.
-  for (const d of all<{
+  for (const d of await all<{
     id: string; payment_id: string | null; amount_cents: number; reason: string | null; outcome: string | null; evidence_due_at: string | null;
     answered: number; fixing: number; fix_outcome: string | null;
   }>(
@@ -151,7 +151,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
        FROM disputes d LEFT JOIN payments p ON p.id = d.payment_id
       WHERE d.provider = 'stripe' AND d.ruling IS NULL AND d.status != 'warning_closed' AND (p.id IS NULL OR ${real("p.user_id")})`,
   )) {
-    const what = d.payment_id ? about(d.payment_id) : "a payment";
+    const what = d.payment_id ? await about(d.payment_id) : "a payment";
     const path = d.payment_id ? `/admin/cases/${d.payment_id}` : "/admin/cases?tab=disputes";
     const refId = d.payment_id ?? d.id;
     if (!d.outcome && !d.answered && d.evidence_due_at && Date.parse(d.evidence_due_at) > now) {
@@ -174,7 +174,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
     }
     if (d.outcome && !d.fixing) {
       // Counted from the first of these reminders: the dispute's own dates move with each message from Stripe.
-      const first = one<{ at: string | null }>("SELECT MIN(created_at) AS at FROM reminders WHERE kind = 'team' AND ref_id = ? AND step GLOB 'dispute-rule:*'", refId)?.at;
+      const first = (await one<{ at: string | null }>("SELECT MIN(created_at) AS at FROM reminders WHERE kind = 'team' AND ref_id = ? AND step GLOB 'dispute-rule:*'", refId))?.at;
       const n = first ? dayOf(first, now) : 0;
       if (
         await remind({
@@ -195,7 +195,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
   }
 
   // Payouts that keep failing on our side (Wise's balance, say): tried every hour, but someone needs to look.
-  for (const po of all<{ id: string; expert_id: string; amount_cents: number; error: string | null; attempts: number; created_at: string; name: string }>(
+  for (const po of await all<{ id: string; expert_id: string; amount_cents: number; error: string | null; attempts: number; created_at: string; name: string }>(
     `SELECT po.id, po.expert_id, po.amount_cents, po.error, po.attempts, po.created_at, u.name
        FROM payouts po JOIN users u ON u.id = po.expert_id
       WHERE po.status = 'failed' AND po.settled_at IS NULL AND COALESCE(po.error, '') NOT IN (?, ?) AND ${real("po.expert_id")}`,
@@ -216,7 +216,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
   }
 
   // Reports about a tutorial or an artist ("Report it"), waiting a day or more.
-  for (const r of all<{ id: string; reason: string; created_at: string; look_id: string | null; title: string | null; artist: string | null }>(
+  for (const r of await all<{ id: string; reason: string; created_at: string; look_id: string | null; title: string | null; artist: string | null }>(
     `SELECT r.id, r.reason, r.created_at, r.look_id, l.title, a.name AS artist
        FROM reports r LEFT JOIN looks l ON l.id = r.look_id LEFT JOIN users a ON a.id = r.artist_id
       WHERE r.status = 'open' AND ${real("r.artist_id")}`,

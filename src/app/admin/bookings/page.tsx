@@ -145,8 +145,8 @@ function paidWord(status: string | null) {
   return "Nothing refunded";
 }
 
-function BookingRow({ b, tz, now, since }: { b: Row; tz: string; now: string; since: string }) {
-  const c = sessionChecks(b, b.payment_id && b.payment_status ? { id: b.payment_id, status: b.payment_status, paid_at: b.paid_at } : null, since);
+async function BookingRow({ b, tz, now, since }: { b: Row; tz: string; now: string; since: string }) {
+  const c = await sessionChecks(b, b.payment_id && b.payment_status ? { id: b.payment_id, status: b.payment_status, paid_at: b.paid_at } : null, since);
   const n = nextStep(b, now, c.after);
   const s = statusChip(b, now);
   return (
@@ -226,7 +226,7 @@ async function AdminBookings({ searchParams }: { searchParams: PageProps<"/admin
   const show: Filter = Object.hasOwn(FILTERS, str("show")) ? (str("show") as Filter) : "upcoming";
   const q = str("q").trim().slice(0, 100);
   const now = new Date().toISOString();
-  const since = checklistsSince();
+  const since = await checklistsSince();
   const today = dayKey(now, tz);
   const day = /^\d{4}-\d{2}-\d{2}$/.test(str("day")) ? str("day") : null;
   const month = /^\d{4}-\d{2}$/.test(str("month")) ? str("month") : (day ?? today).slice(0, 7);
@@ -247,17 +247,19 @@ async function AdminBookings({ searchParams }: { searchParams: PageProps<"/admin
 
   // How many each pill holds, with the search applied.
   const counts = Object.fromEntries(
-    (Object.keys(FILTERS) as Filter[]).map((f) => [
-      f,
-      one<{ n: number }>(`SELECT COUNT(*) AS n FROM bookings b JOIN users a ON a.id = b.expert_id JOIN users le ON le.id = b.user_id WHERE ${FILTERS[f].sql}${q ? ` AND ${SEARCH}` : ""}`, now, ...(q ? [q] : []))!.n,
-    ]),
+    await Promise.all(
+      (Object.keys(FILTERS) as Filter[]).map(async (f) => [
+        f,
+        (await one<{ n: number }>(`SELECT COUNT(*) AS n FROM bookings b JOIN users a ON a.id = b.expert_id JOIN users le ON le.id = b.user_id WHERE ${FILTERS[f].sql}${q ? ` AND ${SEARCH}` : ""}`, now, ...(q ? [q] : [])))!.n,
+      ] as const),
+    ),
   ) as Record<Filter, number>;
 
   // The list: a chosen day shows everything on it; otherwise the pill. Newest booked first (the user, 2026-12-13), by the
   // date each row says it was booked.
   const rows = day
-    ? all<Row>(`${BASE} WHERE ${FILTERS.all.sql}${q ? ` AND ${SEARCH}` : ""} ORDER BY ${NEWEST_FIRST}`, now, ...(q ? [q] : [])).filter((b) => dayKey(b.starts_at, tz) === day)
-    : all<Row>(
+    ? (await all<Row>(`${BASE} WHERE ${FILTERS.all.sql}${q ? ` AND ${SEARCH}` : ""} ORDER BY ${NEWEST_FIRST}`, now, ...(q ? [q] : []))).filter((b) => dayKey(b.starts_at, tz) === day)
+    : await all<Row>(
         `${BASE} WHERE ${FILTERS[show].sql}${q ? ` AND ${SEARCH}` : ""} ORDER BY ${NEWEST_FIRST} LIMIT 150`,
         now,
         ...(q ? [q] : []),
@@ -268,7 +270,7 @@ async function AdminBookings({ searchParams }: { searchParams: PageProps<"/admin
   const from = new Date(Date.UTC(y, m - 1, 1) - 86_400_000).toISOString();
   const to = new Date(Date.UTC(y, m, 1) + 86_400_000).toISOString();
   const dots = new Map<string, number>();
-  for (const r of all<{ starts_at: string }>(
+  for (const r of await all<{ starts_at: string }>(
     "SELECT starts_at FROM bookings WHERE status IN ('requested','confirmed','completed','no_show_user','no_show_expert') AND starts_at >= ? AND starts_at < ?",
     from,
     to,
@@ -277,9 +279,9 @@ async function AdminBookings({ searchParams }: { searchParams: PageProps<"/admin
     if (k.startsWith(month)) dots.set(k, (dots.get(k) ?? 0) + 1);
   }
 
-  const next = one<Row>(`${BASE} WHERE b.status = 'confirmed' AND b.starts_at > ? ORDER BY b.starts_at LIMIT 1`, now);
+  const next = await one<Row>(`${BASE} WHERE b.status = 'confirmed' AND b.starts_at > ? ORDER BY b.starts_at LIMIT 1`, now);
   const monthStart = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, 1)).toISOString();
-  const stat = one<{ booked_n: number; booked_c: number; waiting: number; held: number; held_c: number; missed: number; off: number }>(
+  const stat = (await one<{ booked_n: number; booked_c: number; waiting: number; held: number; held_c: number; missed: number; off: number }>(
     `SELECT COUNT(CASE WHEN b.status = 'confirmed' AND b.ends_at > ?1 THEN 1 END) AS booked_n,
             COALESCE(SUM(CASE WHEN b.status = 'confirmed' AND b.ends_at > ?1 THEN p.total_cents END), 0) AS booked_c,
             COUNT(CASE WHEN b.status = 'requested' AND b.ends_at > ?1 THEN 1 END) AS waiting,
@@ -291,7 +293,7 @@ async function AdminBookings({ searchParams }: { searchParams: PageProps<"/admin
     now,
     monthStart,
     new Date(Date.parse(now) - 30 * 86_400_000).toISOString(),
-  )!;
+  ))!;
 
   // Hidden artists are on People › Artists (the user, 2026-12-13), each with their file to show them again.
 

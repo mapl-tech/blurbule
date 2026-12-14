@@ -39,12 +39,12 @@ const RULES: [string, string][] = [
 
 async function Live() {
   const user = await requireArtist("/studio/live");
-  const p = one<{ live_enabled: number; recording_consent_at: string | null; hidden_at: string | null }>(
+  const p = (await one<{ live_enabled: number; recording_consent_at: string | null; hidden_at: string | null }>(
     "SELECT live_enabled, recording_consent_at, hidden_at FROM expert_profiles WHERE user_id = ?",
     user.id,
-  )!;
+  ))!;
   // The looks they teach live, each with its own length and price (the user, 2026-12-12), drafts too.
-  const liveLooks = all<{ id: string; title: string; status: string; live_minutes: number | null; live_price_cents: number | null }>(
+  const liveLooks = await all<{ id: string; title: string; status: string; live_minutes: number | null; live_price_cents: number | null }>(
     `SELECT id, title, status, live_minutes, live_price_cents FROM looks
       WHERE expert_id = ? AND sell_live = 1 AND removed_at IS NULL AND left_at IS NULL
       ORDER BY status = 'published' DESC, live_price_cents`,
@@ -52,26 +52,26 @@ async function Live() {
   );
   // The calendar warns about times too short for the shortest session on sale.
   const shortest = Math.min(...liveLooks.filter((l) => l.status === "published" && l.live_minutes).map((l) => l.live_minutes!), Infinity);
-  const card = artistCard(user.id);
+  const card = await artistCard(user.id);
   // Whether they've confirmed their time zone: they can't save hours until they have (the user, 2026-12-12).
-  const zoneSet = !!one<{ at: string | null }>("SELECT timezone_set_at AS at FROM users WHERE id = ?", user.id)?.at;
+  const zoneSet = !!(await one<{ at: string | null }>("SELECT timezone_set_at AS at FROM users WHERE id = ?", user.id))?.at;
   // Dates and times in the artist's own time zone, over the dates they can set hours on: the ones learners can book.
   const { today, first, firstFrom, last } = hoursWindow(user.timezone);
-  const hours = all<{ id: string; date: string; start_min: number; end_min: number }>(
+  const hours = await all<{ id: string; date: string; start_min: number; end_min: number }>(
     "SELECT id, date, start_min, end_min FROM available_hours WHERE expert_id = ? AND date >= ? AND date <= ? ORDER BY date, start_min",
     user.id, first, last,
   );
   // Booked sessions, placed on the artist's own calendar, with the requests waiting for their answer. Those are closed
   // to other learners too (first come, first served).
   const now = new Date().toISOString();
-  const booked = all<{ starts_at: string; ends_at: string; name: string }>(
+  const booked = (await all<{ starts_at: string; ends_at: string; name: string }>(
     `SELECT b.starts_at, b.ends_at,
             u.display_name || CASE WHEN b.status = 'requested' THEN ' (waiting for your answer)' ELSE '' END AS name
        FROM bookings b JOIN users u ON u.id = b.user_id
       WHERE b.expert_id = ? AND b.status IN ('confirmed','requested') AND b.ends_at > ?
       ORDER BY 1`,
     user.id, now,
-  ).map((b) => {
+  )).map((b) => {
     const s = DateTime.fromISO(b.starts_at, { zone: user.timezone });
     const e = DateTime.fromISO(b.ends_at, { zone: user.timezone });
     return { date: s.toISODate()!, start_min: s.hour * 60 + s.minute, end_min: e.hasSame(s, "day") ? e.hour * 60 + e.minute : 1440, name: b.name };

@@ -42,7 +42,7 @@ function validTimezone(tz?: string) {
  * says so), so when is kept. Signed up with Google, the address is already confirmed and there's no password yet
  * (NO_PASSWORD), and the Google account is connected in the same step.
  */
-function insertAccount(a: {
+async function insertAccount(a: {
   email: string;
   passwordHash: string;
   firstName: string;
@@ -57,16 +57,16 @@ function insertAccount(a: {
   const role: Role = learns ? "learner" : "expert";
   const id = newId();
   const now = nowIso();
-  tx(() => {
-    run(
+  await tx(async () => {
+    await run(
       `INSERT INTO users (id, email, password_hash, name, first_name, last_name, display_name, role, timezone, terms_accepted_at, learner_since, artist_since, email_verified_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, a.email, a.passwordHash, joinName(a.firstName, a.lastName), a.firstName, a.lastName, a.firstName, role, validTimezone(a.timezone), now,
       learns ? now : null, teaches ? now : null, a.google ? now : null,
     );
-    if (teaches) run("INSERT INTO expert_profiles (user_id) VALUES (?)", id);
+    if (teaches) await run("INSERT INTO expert_profiles (user_id) VALUES (?)", id);
     if (a.google) {
-      run("INSERT INTO sign_in_links (provider, subject, user_id, email, last_used_at) VALUES ('google', ?, ?, ?, ?)", a.google.sub, id, a.google.email, now);
+      await run("INSERT INTO sign_in_links (provider, subject, user_id, email, last_used_at) VALUES ('google', ?, ?, ?, ?)", a.google.sub, id, a.google.email, now);
     }
   });
   return { id, role, learns };
@@ -90,12 +90,12 @@ async function createAccount(formData: FormData): Promise<AuthState & { sides?: 
     const { email } = parsed.data;
     if (isSampleEmail(email) && sampleAccountsLocked()) fieldErrors.email = SAMPLE_EMAIL_ERROR;
     // One account can learn and teach, so the way on is logging in to it, whichever side it's on now.
-    else if (one("SELECT 1 FROM users WHERE email = ?", email))
+    else if (await one("SELECT 1 FROM users WHERE email = ?", email))
       fieldErrors.email = `There’s already an account with this email. Log in, and you can ${sides.length === 2 ? "learn and teach" : sides[0] === "artist" ? "teach" : "learn"} with the same account.`;
   }
   if (!parsed.success || Object.keys(fieldErrors).length) return { fieldErrors };
   const { firstName, lastName, email, timezone } = parsed.data;
-  const { id, role, learns } = insertAccount({ email, passwordHash: hashPassword(password), firstName, lastName, sides, timezone });
+  const { id, role, learns } = await insertAccount({ email, passwordHash: hashPassword(password), firstName, lastName, sides, timezone });
   await startSession(id);
   // The link to confirm their email goes out once the page has answered, so signing up doesn't wait on the email.
   const origin = await siteOrigin();
@@ -145,12 +145,12 @@ export async function finishGoogleSignup(_prev: AuthState, formData: FormData): 
   if (!sides.length) fieldErrors.side = "Choose learn, teach or both.";
   if (!parsed.success || Object.keys(fieldErrors).length) return { fieldErrors };
   // Made in the meantime, in another tab: logging in with Google opens it.
-  if (one("SELECT 1 FROM users WHERE email = ?", pending.email) || googleUserOf(pending.subject)) {
+  if (await one("SELECT 1 FROM users WHERE email = ?", pending.email) || await googleUserOf(pending.subject)) {
     await dropPendingSignup(pending.token_hash);
     return { error: "There’s already an account with this email address. Log in with Google to open it.", locked: true };
   }
   const { firstName, lastName, timezone } = parsed.data;
-  const { id } = insertAccount({
+  const { id } = await insertAccount({
     email: pending.email,
     passwordHash: NO_PASSWORD,
     firstName,
@@ -178,16 +178,16 @@ export async function login(_prev: AuthState, formData: FormData): Promise<AuthS
   if (!email || !password) return { error: "Enter your email and password." };
   const emailKey = `login:${email}`;
   const ipKey = `login-ip:${await clientIp()}`;
-  if (recentAttempts(emailKey, LOGIN_TRIES.minutes) >= LOGIN_TRIES.email || recentAttempts(ipKey, LOGIN_TRIES.minutes) >= LOGIN_TRIES.ip) {
+  if (await recentAttempts(emailKey, LOGIN_TRIES.minutes) >= LOGIN_TRIES.email || await recentAttempts(ipKey, LOGIN_TRIES.minutes) >= LOGIN_TRIES.ip) {
     return { error: "Too many tries. Wait 15 minutes and try again, or reset your password.", locked: true };
   }
-  const user = one<{ id: string; password_hash: string; role: Role; learns: number; teaches: number }>(
+  const user = await one<{ id: string; password_hash: string; role: Role; learns: number; teaches: number }>(
     "SELECT id, password_hash, role, learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches FROM users WHERE email = ?",
     email,
   );
   if (!user || !verifyPassword(password, user.password_hash)) {
-    noteAttempt(emailKey);
-    noteAttempt(ipKey);
+    await noteAttempt(emailKey);
+    await noteAttempt(ipKey);
     // The same answer whatever went wrong, so the form can't be used to find out who has an account, or how they log in.
     return {
       error: `That email and password don't match an account.${googleConfigured() ? " Signed up with Google? Use Continue with Google above." : ""}`,
@@ -195,7 +195,7 @@ export async function login(_prev: AuthState, formData: FormData): Promise<AuthS
   }
   // The sample accounts' shared password is public, so on a live site they stay out (src/lib/site-url.ts).
   if (isSampleEmail(email) && sampleAccountsLocked()) return { error: "Sample accounts can't log in on the live site." };
-  clearAttempts(emailKey);
+  await clearAttempts(emailKey);
   await startSession(user.id);
   redirect(sitePath(formData.get("next")) ?? (await homeFor({ role: user.role, learns: !!user.learns, teaches: !!user.teaches })));
 }

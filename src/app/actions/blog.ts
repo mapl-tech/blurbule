@@ -27,7 +27,7 @@ export async function saveBlogPost(id: string, _prev: PostFormState, formData: F
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const { title, summary, tags, body } = parsed.data;
   const topics = tags.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 8);
-  run(
+  await run(
     "UPDATE blog_posts SET title = ?, summary = ?, tags = ?, body = ?, updated_at = ? WHERE id = ?",
     title, summary, JSON.stringify(topics), body, nowIso(), id,
   );
@@ -42,15 +42,15 @@ export async function saveBlogPost(id: string, _prev: PostFormState, formData: F
  */
 export async function approveBlogPost(id: string, when: "next" | "now" | "at", formData?: FormData) {
   const admin = await requireUser(["admin"]);
-  const post = one<{ title: string; summary: string; body: string }>("SELECT title, summary, body FROM blog_posts WHERE id = ?", id);
+  const post = await one<{ title: string; summary: string; body: string }>("SELECT title, summary, body FROM blog_posts WHERE id = ?", id);
   if (!post || checkPost(post, post.body).length) return;
-  let at = when === "now" ? nowIso() : nextSlot();
+  let at = when === "now" ? nowIso() : await nextSlot();
   if (when === "at") {
     const picked = DateTime.fromISO(String(formData?.get("at") ?? ""), { zone: adminZone(admin.timezone) });
     if (!picked.isValid) return;
     at = picked.toUTC().toJSDate().toISOString();
   }
-  run(
+  await run(
     "UPDATE blog_posts SET status = 'scheduled', publish_at = ?, approved_by = ?, updated_at = ? WHERE id = ?",
     at, admin.id, nowIso(), id,
   );
@@ -60,7 +60,7 @@ export async function approveBlogPost(id: string, when: "next" | "now" | "at", f
 /** Back to a draft: off the blog straight away if it was out, or out of the queue if it was waiting. */
 export async function withdrawBlogPost(id: string) {
   await requireUser(["admin"]);
-  run("UPDATE blog_posts SET status = 'draft', publish_at = NULL, approved_by = NULL, updated_at = ? WHERE id = ?", nowIso(), id);
+  await run("UPDATE blog_posts SET status = 'draft', publish_at = NULL, approved_by = NULL, updated_at = ? WHERE id = ?", nowIso(), id);
   updateTag(BLOG_TAG);
   refresh();
 }

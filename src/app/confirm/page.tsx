@@ -41,10 +41,10 @@ async function Confirm({ searchParams }: { searchParams: PageProps<"/confirm">["
   // Whether the link still works depends on the time and the database now, so this renders per request.
   await io();
   const t = typeof token === "string" ? token : "";
-  const c = t ? pendingChange(t) : undefined;
+  const c = t ? await pendingChange(t) : undefined;
   const viewer = await getCurrentUser();
   const person = c
-    ? one<{ email: string; role: string; learns: number; teaches: number }>(
+    ? await one<{ email: string; role: string; learns: number; teaches: number }>(
         "SELECT email, role, learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches FROM users WHERE id = ? AND password_hash != 'deleted'",
         c.userId,
       )

@@ -16,7 +16,7 @@ export type ProfileState = { error?: string; ok?: string } | undefined;
 export async function updateFaceDetails(_prev: ProfileState, formData: FormData): Promise<ProfileState> {
   const user = await requireUser();
   const side = profileSide(user);
-  if (!getFaceProfile(user.id, side)) return { error: "Add your photo first." };
+  if (!await getFaceProfile(user.id, side)) return { error: "Add your photo first." };
   const shades = parseShades(formData.getAll("depth"));
   const undertone = String(formData.get("undertone"));
   if (!shades || !(UNDERTONE_ANSWERS as readonly string[]).includes(undertone)) return { error: "Choose a skin tone and undertone (or Not sure)." };
@@ -28,7 +28,7 @@ export async function updateFaceDetails(_prev: ProfileState, formData: FormData)
     if (!(FEATURES[k].options as readonly string[]).includes(v)) return { error: `Choose an option for ${FEATURES[k].label.toLowerCase()}.` };
     features[k] = v;
   }
-  run(
+  await run(
     "UPDATE face_profiles SET skin_depth = ?, skin_depth_2 = ?, undertone = ?, skin_type = ?, features = ?, updated_at = ? WHERE user_id = ? AND side = ?",
     ...shadeColumns(shades), undertone, isSkinType(skinType) ? skinType : null, JSON.stringify(features), nowIso(), user.id, side,
   );
@@ -43,8 +43,8 @@ export async function saveShades(shades: number[]): Promise<SaveShadesResult> {
   const user = await requireUser();
   if (!isShades(shades)) return { error: "Choose one shade, or two side by side." };
   const side = profileSide(user);
-  if (!getFaceProfile(user.id, side)) return { error: "Finish your profile first, then your shades can be saved to it." };
-  run("UPDATE face_profiles SET skin_depth = ?, skin_depth_2 = ?, updated_at = ? WHERE user_id = ? AND side = ?", ...shadeColumns(shades), nowIso(), user.id, side);
+  if (!await getFaceProfile(user.id, side)) return { error: "Finish your profile first, then your shades can be saved to it." };
+  await run("UPDATE face_profiles SET skin_depth = ?, skin_depth_2 = ?, updated_at = ? WHERE user_id = ? AND side = ?", ...shadeColumns(shades), nowIso(), user.id, side);
   refresh();
   return { ok: true };
 }
@@ -59,10 +59,10 @@ export async function deleteFaceData(formData: FormData) {
   const user = await requireUser();
   if (formData.get("confirm") !== "yes") redirect("/profile");
   const side = profileSide(user);
-  if (!getFaceProfile(user.id, side)) redirect("/profile");
+  if (!(await getFaceProfile(user.id, side))) redirect("/profile");
   const key = `confirm-send:face:${user.id}`;
-  if (recentAttempts(key, 60) >= 3) redirect("/profile?link=limit#delete");
-  noteAttempt(key);
+  if ((await recentAttempts(key, 60)) >= 3) redirect("/profile?link=limit#delete");
+  await noteAttempt(key);
   const sent = await askToConfirm(user, { kind: "face", side }, await siteOrigin());
   redirect(sent ? "/profile?link=sent#delete" : "/profile?link=failed#delete");
 }

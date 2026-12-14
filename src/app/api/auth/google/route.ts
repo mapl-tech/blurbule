@@ -27,7 +27,7 @@ export async function GET(request: Request) {
   } else {
     if (!user) redirect(`/login?next=${encodeURIComponent("/account")}`);
     userId = user.id;
-    const linked = googleLinkOf(user.id);
+    const linked = await googleLinkOf(user.id);
     if (intent === "confirm") {
       if (!linked) redirect("/account#sign-in");
       loginHint = linked.email;

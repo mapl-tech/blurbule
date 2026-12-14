@@ -15,11 +15,11 @@ type TokenRow = { token_hash: string; user_id: string; email: string };
 
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
-function issueToken(userId: string, purpose: Purpose, email: string, lifetimeMs: number) {
+async function issueToken(userId: string, purpose: Purpose, email: string, lifetimeMs: number) {
   const token = randomBytes(32).toString("base64url");
-  tx(() => {
-    run("DELETE FROM email_tokens WHERE user_id = ? AND purpose = ? AND used_at IS NULL", userId, purpose);
-    run(
+  await tx(async () => {
+    await run("DELETE FROM email_tokens WHERE user_id = ? AND purpose = ? AND used_at IS NULL", userId, purpose);
+    await run(
       "INSERT INTO email_tokens (token_hash, user_id, purpose, email, expires_at) VALUES (?, ?, ?, ?, ?)",
       hashToken(token), userId, purpose, email, new Date(Date.now() + lifetimeMs).toISOString(),
     );
@@ -28,25 +28,25 @@ function issueToken(userId: string, purpose: Purpose, email: string, lifetimeMs:
 }
 
 /** The link's details while it still works: not used, not expired. */
-export function liveToken(token: string, purpose: Purpose) {
+export async function liveToken(token: string, purpose: Purpose) {
   if (!token || token.length > 100) return undefined;
-  return one<TokenRow>(
+  return await one<TokenRow>(
     "SELECT token_hash, user_id, email FROM email_tokens WHERE token_hash = ? AND purpose = ? AND used_at IS NULL AND expires_at > ?",
     hashToken(token), purpose, nowIso(),
   );
 }
 
 /** Marks a link used. False if it had already been used, so two clicks at once can't both go through. */
-function spendToken(tokenHash: string) {
-  return run("UPDATE email_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL", nowIso(), tokenHash).changes === 1;
+async function spendToken(tokenHash: string) {
+  return (await run("UPDATE email_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL", nowIso(), tokenHash)).changes === 1;
 }
 
 /** An address waiting to be confirmed for this account (a new one they're moving to, or their first), if there is one. */
-export function pendingEmail(userId: string) {
-  return one<{ email: string }>(
+export async function pendingEmail(userId: string) {
+  return (await one<{ email: string }>(
     "SELECT email FROM email_tokens WHERE user_id = ? AND purpose = 'verify' AND used_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
     userId, nowIso(),
-  )?.email;
+  ))?.email;
 }
 
 /** `learns`: whether they're on the learning side (one account can learn and teach); else judged by the side they signed up on. */
@@ -54,7 +54,7 @@ type Person = { id: string; display_name: string; role: string; learns?: boolean
 
 /** Sends the link that confirms an address: the account's own, or a new one it's moving to. */
 export async function sendVerification(user: Person, email: string, origin: string, opts: { change?: boolean } = {}) {
-  const token = issueToken(user.id, "verify", email, VERIFY_DAYS * 86_400_000);
+  const token = await issueToken(user.id, "verify", email, VERIFY_DAYS * 86_400_000);
   const why =
     (user.learns ?? user.role === "learner")
       ? "Confirm your email address so we know it's yours. You'll need to before you unlock a tutorial or book a live session."
@@ -76,17 +76,17 @@ export type ConfirmResult = { ok: true; userId: string; changedFrom?: string } |
  * Follows a confirmation link. For the account's own address it marks the email confirmed; for a new address it
  * becomes the account's email, unless another account has started using it in the meantime.
  */
-export function confirmEmail(token: string): ConfirmResult {
-  const t = liveToken(token, "verify");
+export async function confirmEmail(token: string): Promise<ConfirmResult> {
+  const t = await liveToken(token, "verify");
   if (!t) return { ok: false, reason: "expired" };
-  const user = one<{ email: string }>("SELECT email FROM users WHERE id = ?", t.user_id);
+  const user = await one<{ email: string }>("SELECT email FROM users WHERE id = ?", t.user_id);
   if (!user) return { ok: false, reason: "expired" };
   const change = user.email.toLowerCase() !== t.email.toLowerCase();
-  if (change && one("SELECT 1 FROM users WHERE email = ? AND id != ?", t.email, t.user_id)) return { ok: false, reason: "taken" };
-  const done = tx(() => {
-    if (!spendToken(t.token_hash)) return false;
-    if (change) run("UPDATE users SET email = ?, email_verified_at = ? WHERE id = ?", t.email, nowIso(), t.user_id);
-    else run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", nowIso(), t.user_id);
+  if (change && await one("SELECT 1 FROM users WHERE email = ? AND id != ?", t.email, t.user_id)) return { ok: false, reason: "taken" };
+  const done = await tx(async () => {
+    if (!await spendToken(t.token_hash)) return false;
+    if (change) await run("UPDATE users SET email = ?, email_verified_at = ? WHERE id = ?", t.email, nowIso(), t.user_id);
+    else await run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", nowIso(), t.user_id);
     return true;
   });
   if (!done) return { ok: false, reason: "expired" };
@@ -112,8 +112,8 @@ export function sendEmailChangedNotice(oldEmail: string, newEmail: string, name:
  * (password_hash 'none', lib/auth.ts): then they can log in with their email address too.
  */
 export async function sendPasswordReset(user: Person & { email: string }, origin: string) {
-  const token = issueToken(user.id, "reset", user.email, RESET_MINUTES * 60_000);
-  const stored = one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", user.id)?.password_hash;
+  const token = await issueToken(user.id, "reset", user.email, RESET_MINUTES * 60_000);
+  const stored = (await one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", user.id))?.password_hash;
   if (!stored?.startsWith("scrypt:")) {
     return sendEmail({
       to: user.email,
@@ -136,15 +136,15 @@ export async function sendPasswordReset(user: Person & { email: string }, origin
 }
 
 /** Uses a reset link: the new password is saved and the account is logged out everywhere. Null if the link no longer works. */
-export function spendResetToken(token: string, passwordHash: string): { userId: string } | null {
-  const t = liveToken(token, "reset");
+export async function spendResetToken(token: string, passwordHash: string): Promise<{ userId: string } | null> {
+  const t = await liveToken(token, "reset");
   if (!t) return null;
-  return tx(() => {
-    if (!spendToken(t.token_hash)) return null;
-    run("UPDATE users SET password_hash = ? WHERE id = ?", passwordHash, t.user_id);
+  return await tx(async () => {
+    if (!await spendToken(t.token_hash)) return null;
+    await run("UPDATE users SET password_hash = ? WHERE id = ?", passwordHash, t.user_id);
     // The link went to their inbox, so following it also confirms the address.
-    run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ? AND email = ?", nowIso(), t.user_id, t.email);
-    run("DELETE FROM sessions WHERE user_id = ?", t.user_id);
+    await run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ? AND email = ?", nowIso(), t.user_id, t.email);
+    await run("DELETE FROM sessions WHERE user_id = ?", t.user_id);
     return { userId: t.user_id };
   });
 }

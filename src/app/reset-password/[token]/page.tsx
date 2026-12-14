@@ -13,8 +13,8 @@ async function Reset({ params }: { params: PageProps<"/reset-password/[token]">[
   const { token } = await params;
   // Whether the link still works depends on the time and the database now, so this renders per request.
   await io();
-  const t = liveToken(token, "reset");
-  const user = t ? one<{ email: string }>("SELECT email FROM users WHERE id = ?", t.user_id) : undefined;
+  const t = await liveToken(token, "reset");
+  const user = t ? await one<{ email: string }>("SELECT email FROM users WHERE id = ?", t.user_id) : undefined;
   return (
     <div className="container-page py-12 md:py-20">
       <div className="mx-auto w-full max-w-[440px]">

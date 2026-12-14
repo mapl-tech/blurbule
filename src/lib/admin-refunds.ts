@@ -102,8 +102,8 @@ type Debt = { id: string; payment_id: string | null; cents: number; at: string }
  * An artist's debts, oldest first, and how much of each is paid back: charges, and shares taken back after they'd been
  * sent. What they've paid back is everything they've owed less what they owe now; it goes to the oldest debts first.
  */
-function artistDebts(expertId: string) {
-  const items = all<Debt>(
+async function artistDebts(expertId: string) {
+  const items = await all<Debt>(
     `SELECT l.id, l.payment_id, -l.amount_cents AS cents, l.created_at AS at FROM ledger l
       WHERE l.expert_id = ? AND l.amount_cents < 0
         AND (l.type = 'charge' OR (l.type = 'reversal' AND EXISTS (
@@ -111,7 +111,7 @@ function artistDebts(expertId: string) {
       ORDER BY l.created_at, l.id`,
     expertId,
   );
-  let back = Math.max(0, items.reduce((s, i) => s + i.cents, 0) - artistDebt(expertId));
+  let back = Math.max(0, items.reduce((s, i) => s + i.cents, 0) - await artistDebt(expertId));
   const paid = new Map<string, number>();
   for (const i of items) {
     const c = Math.min(i.cents, back);
@@ -156,8 +156,8 @@ type Row = {
  * The table's rows, the latest first, and how many of each kind there are. `show`: "refunds", "disputes", "owed" (money
  * still owed to us), or everything.
  */
-export function refundCases(show: "all" | "refunds" | "disputes" | "owed" = "all", limit = 200) {
-  const rows = all<Row>(
+export async function refundCases(show: "all" | "refunds" | "disputes" | "owed" = "all", limit = 200) {
+  const rows = await all<Row>(
     `SELECT p.id, p.kind, p.ref_id, p.user_id, p.expert_id, p.total_cents, p.paid_at, p.payout_id,
             lu.name AS learner, lu.email AS learner_email, lu.suspended_at AS learner_suspended,
             au.name AS artist, au.suspended_at AS artist_suspended, e.hidden_at AS artist_hidden,
@@ -173,11 +173,14 @@ export function refundCases(show: "all" | "refunds" | "disputes" | "owed" = "all
       ORDER BY at DESC, p.paid_at DESC LIMIT ?`,
     limit,
   );
+  // Each artist's debts are looked up once, however many of their sales are listed.
   const debts = new Map<string, ReturnType<typeof artistDebts>>();
-  const cases = rows.map((r) => {
-    if (!debts.has(r.expert_id)) debts.set(r.expert_id, artistDebts(r.expert_id));
-    return buildCase(r, debts.get(r.expert_id)!);
-  });
+  const cases = await Promise.all(
+    rows.map(async (r) => {
+      if (!debts.has(r.expert_id)) debts.set(r.expert_id, artistDebts(r.expert_id));
+      return await buildCase(r, await debts.get(r.expert_id)!);
+    }),
+  );
   const counts = {
     all: cases.length,
     refunds: cases.filter((c) => c.refunded.byUs > 0).length,
@@ -195,32 +198,32 @@ export function refundCases(show: "all" | "refunds" | "disputes" | "owed" = "all
   return { cases: shown, counts };
 }
 
-function buildCase(r: Row, debts: ReturnType<typeof artistDebts>): RefundCase {
-  const refunds = all<{ amount_cents: number; artist_cents: number; reason: string; admin_id: string | null; removed_access: number; fault: RefundFault | null; created_at: string }>(
+async function buildCase(r: Row, debts: Awaited<ReturnType<typeof artistDebts>>): Promise<RefundCase> {
+  const refunds = await all<{ amount_cents: number; artist_cents: number; reason: string; admin_id: string | null; removed_access: number; fault: RefundFault | null; created_at: string }>(
     "SELECT amount_cents, artist_cents, reason, admin_id, removed_access, fault, created_at FROM refunds WHERE payment_id = ? ORDER BY created_at",
     r.id,
   );
-  const report = one<{ reason: string; details: string; fault: RefundFault | null; status: string; outcome: "paid" | "refunded" | null; note: string | null; resolved_at: string | null; resolved_by: string | null; created_at: string }>(
+  const report = await one<{ reason: string; details: string; fault: RefundFault | null; status: string; outcome: "paid" | "refunded" | null; note: string | null; resolved_at: string | null; resolved_by: string | null; created_at: string }>(
     "SELECT reason, details, fault, status, outcome, note, resolved_at, resolved_by, created_at FROM problem_reports WHERE payment_id = ?",
     r.id,
   );
-  const d = one<{ id: string; provider: "stripe" | "paypal"; amount_cents: number; reason: string | null; status: string; outcome: "won" | "lost" | null; evidence_due_at: string | null; answered: number; ruling: "learner" | "artist" | "nobody" | null; ruled_at: string | null; ruled_by: string | null; created_at: string; updated_at: string; recovery: string | null }>(
+  const d = await one<{ id: string; provider: "stripe" | "paypal"; amount_cents: number; reason: string | null; status: string; outcome: "won" | "lost" | null; evidence_due_at: string | null; answered: number; ruling: "learner" | "artist" | "nobody" | null; ruled_at: string | null; ruled_by: string | null; created_at: string; updated_at: string; recovery: string | null }>(
     "SELECT id, provider, amount_cents, reason, status, outcome, evidence_due_at, answered, ruling, ruled_at, ruled_by, created_at, updated_at, recovery FROM disputes WHERE payment_id = ? ORDER BY created_at DESC LIMIT 1",
     r.id,
   );
-  const fixes = all<{ asked_at: string; due_at: string; ready_at: string | null; new_video: number; outcome: "fixed" | "not_fixed" | "missed" | null; closed_at: string | null; dispute_id: string | null }>(
+  const fixes = await all<{ asked_at: string; due_at: string; ready_at: string | null; new_video: number; outcome: "fixed" | "not_fixed" | "missed" | null; closed_at: string | null; dispute_id: string | null }>(
     "SELECT asked_at, due_at, ready_at, new_video, outcome, closed_at, dispute_id FROM fix_requests WHERE payment_id = ? ORDER BY asked_at",
     r.id,
   );
-  const owes = all<{ amount_cents: number; paid_at: string | null; dispute_id: string | null; written_off_at: string | null }>(
+  const owes = await all<{ amount_cents: number; paid_at: string | null; dispute_id: string | null; written_off_at: string | null }>(
     "SELECT amount_cents, paid_at, dispute_id, written_off_at FROM learner_charges WHERE payment_id = ? ORDER BY created_at",
     r.id,
   );
-  const ledger = all<{ id: string; type: string; amount_cents: number; charge_key: string | null; created_at: string }>(
+  const ledger = await all<{ id: string; type: string; amount_cents: number; charge_key: string | null; created_at: string }>(
     "SELECT id, type, amount_cents, charge_key, created_at FROM ledger WHERE payment_id = ? AND expert_id = ? ORDER BY created_at",
     r.id, r.expert_id,
   );
-  const payoutAt = r.payout_id ? one<{ at: string }>("SELECT created_at AS at FROM payouts WHERE id = ?", r.payout_id)?.at ?? null : null;
+  const payoutAt = r.payout_id ? (await one<{ at: string }>("SELECT created_at AS at FROM payouts WHERE id = ?", r.payout_id))?.at ?? null : null;
 
   // --- The issue: the learner's report, the bank's reason, or why it was refunded ---
   const issue: RefundCase["issue"] = [];
@@ -233,7 +236,7 @@ function buildCase(r: Row, debts: ReturnType<typeof artistDebts>): RefundCase {
   // --- Who was contacted: asked to fix it, and the emails each was sent about it once it started ---
   const started = [report?.created_at, d?.created_at, refunds[0]?.created_at, fixes[0]?.asked_at].filter((x): x is string => !!x).sort()[0] ?? r.paid_at;
   const contacted: CaseLine[] = fixes.map((f) => ({ text: "Artist asked to fix it", at: f.asked_at }));
-  const mails = all<{ user_id: string; subject: string; status: string; created_at: string }>(
+  const mails = await all<{ user_id: string; subject: string; status: string; created_at: string }>(
     `SELECT user_id, subject, status, created_at FROM email_log
       WHERE ref_id IN (?, ?) AND user_id IN (?, ?) AND created_at >= ? ORDER BY created_at`,
     r.id, r.ref_id, r.user_id, r.expert_id, new Date(Date.parse(started) - 60_000).toISOString(),
@@ -288,7 +291,7 @@ function buildCase(r: Row, debts: ReturnType<typeof artistDebts>): RefundCase {
   if (artistDue > 0) {
     const since = mine[0].at;
     if (artistBack > 0) {
-      const card = one<{ paid_at: string; memo: string }>(
+      const card = await one<{ paid_at: string; memo: string }>(
         `SELECT s.paid_at, COALESCE(l.memo, '') AS memo FROM payments s LEFT JOIN ledger l ON l.payment_id = s.id AND l.type = 'payout'
           WHERE s.kind = 'settle' AND s.settle_side = 'artist' AND s.user_id = ? AND s.status = 'paid' AND s.paid_at >= ? ORDER BY s.paid_at LIMIT 1`,
         r.expert_id, since,
@@ -300,14 +303,14 @@ function buildCase(r: Row, debts: ReturnType<typeof artistDebts>): RefundCase {
       );
     }
     if (artistOwed > 0) {
-      const declined = one<{ at: string }>(
+      const declined = await one<{ at: string }>(
         "SELECT created_at AS at FROM payments WHERE kind = 'settle' AND settle_side = 'artist' AND user_id = ? AND status = 'failed' AND created_at >= ? ORDER BY created_at DESC LIMIT 1",
         r.expert_id, since,
       );
       collected.push(
         declined
           ? { text: `Card declined: ${usd(artistOwed)} on their balance, off their next payouts`, at: declined.at, tone: "bad" }
-          : !artistCard(r.expert_id)
+          : !await artistCard(r.expert_id)
             ? { text: `No card saved: ${usd(artistOwed)} on their balance, off their next payouts`, tone: "warn" }
             : { text: `${usd(artistOwed)} on their balance, waiting to be charged to their card`, tone: "warn" },
       );
@@ -385,8 +388,8 @@ function buildCase(r: Row, debts: ReturnType<typeof artistDebts>): RefundCase {
   // --- The video in question: the one the learner bought, or the session's recordings ---
   const media: CaseMedia =
     r.kind === "video"
-      ? { kind: "video", byFix: fixes.some((f) => !!f.new_video && !!f.ready_at), ...boughtVideo(r.look_id, { id: r.id, paid_at: r.paid_at }) }
-      : { kind: "live", recordings: all<{ fileId: string; at: string }>("SELECT file_id AS fileId, created_at AS at FROM recordings WHERE booking_id = ? ORDER BY created_at", r.ref_id) };
+      ? { kind: "video", byFix: fixes.some((f) => !!f.new_video && !!f.ready_at), ...(await boughtVideo(r.look_id, { id: r.id, paid_at: r.paid_at })) }
+      : { kind: "live", recordings: await all<{ fileId: string; at: string }>("SELECT file_id AS fileId, created_at AS at FROM recordings WHERE booking_id = ? ORDER BY created_at", r.ref_id) };
 
   // --- Each decision on whose fault it was: who made it, when, what, and the note with it ---
   const decisions: CaseDecision[] = [];

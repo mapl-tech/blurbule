@@ -6,7 +6,7 @@ import { unsubscribe } from "@/lib/newsletter";
  */
 export async function POST(request: Request) {
   const token = new URL(request.url).searchParams.get("token") ?? "";
-  if (token) unsubscribe(token);
+  if (token) await unsubscribe(token);
   return new Response("You're unsubscribed.", { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
 }
 

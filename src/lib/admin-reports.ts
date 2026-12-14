@@ -34,13 +34,13 @@ export type RefundLimits = {
 };
 
 /** The same numbers staffRefund uses, so what the form shows is what happens. */
-export function refundLimits(p: Payment): RefundLimits {
+export async function refundLimits(p: Payment): Promise<RefundLimits> {
   const sent = !!p.transfer_ref && p.transfer_ref !== "none";
-  const taken = one<{ c: number }>("SELECT COALESCE(SUM(artist_cents), 0) AS c FROM refunds WHERE payment_id = ?", p.id)!.c;
+  const taken = (await one<{ c: number }>("SELECT COALESCE(SUM(artist_cents), 0) AS c FROM refunds WHERE payment_id = ?", p.id))!.c;
   return {
     left: p.status === "paid" ? Math.max(0, p.total_cents - p.refunded_cents) : 0,
     total: p.total_cents,
-    most: sent ? Math.max(0, p.expert_net_cents - taken) : artistShareLeft(p),
+    most: sent ? Math.max(0, p.expert_net_cents - taken) : await artistShareLeft(p),
     fee: processingFee(p.total_cents),
     sent,
   };
@@ -59,7 +59,7 @@ export type PaidFacts = {
 };
 
 /** The reporter's payment, as our team needs to see it. */
-function paidFacts(p: Payment, openProblem: boolean, tz: string): PaidFacts {
+async function paidFacts(p: Payment, openProblem: boolean, tz: string): Promise<PaidFacts> {
   const learnerCard = Math.max(0, p.total_cents - p.price_cents - p.user_fee_cents);
   const artistCard = Math.max(0, p.price_cents - p.expert_fee_cents - p.expert_net_cents);
   const rows = [
@@ -75,17 +75,17 @@ function paidFacts(p: Payment, openProblem: boolean, tz: string): PaidFacts {
   ];
   let artistPay: string;
   if (p.transfer_ref && p.transfer_ref !== "none") {
-    const po = p.payout_id ? one<{ sent_at: string | null; status: string }>("SELECT sent_at, status FROM payouts WHERE id = ?", p.payout_id) : undefined;
+    const po = p.payout_id ? await one<{ sent_at: string | null; status: string }>("SELECT sent_at, status FROM payouts WHERE id = ?", p.payout_id) : undefined;
     artistPay = po?.sent_at ? `Sent to the artist ${shortDay(po.sent_at, tz)} by Wise` : "Sent to the artist";
   } else if (p.transfer_ref === "none") {
     artistPay = "Not sent: refunded";
   } else if (openProblem) {
     artistPay = "On hold until you decide";
   } else {
-    const due = one<{ at: string | null }>("SELECT MAX(available_at) AS at FROM ledger WHERE payment_id = ? AND type = 'earning'", p.id)?.at;
+    const due = (await one<{ at: string | null }>("SELECT MAX(available_at) AS at FROM ledger WHERE payment_id = ? AND type = 'earning'", p.id))?.at;
     artistPay = due && due > new Date().toISOString() ? `Due to be sent ${shortDay(due, tz)}` : "Waiting to be sent";
   }
-  return { id: p.id, paidAt: p.paid_at!, rows, refunded: p.refunded_cents, artistPay, limits: refundLimits(p), kind: p.kind === "live" ? "live" : "video" };
+  return { id: p.id, paidAt: p.paid_at!, rows, refunded: p.refunded_cents, artistPay, limits: await refundLimits(p), kind: p.kind === "live" ? "live" : "video" };
 }
 
 const shortDay = (iso: string, timeZone: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone });
@@ -119,9 +119,9 @@ function videoChoices(l: LookRow | undefined): ListingChoice[] {
   return del;
 }
 
-const lookRow = (id: string | null) =>
+const lookRow = async (id: string | null) =>
   id
-    ? one<LookRow>(
+    ? await one<LookRow>(
         `SELECT l.id, l.title, l.status, l.removed_at, l.hidden_at, l.held_at, l.left_at, l.video_file, l.review_status,
                 (SELECT COUNT(*) FROM purchases p WHERE p.look_id = l.id) AS buyers
            FROM looks l WHERE l.id = ?`,
@@ -130,17 +130,17 @@ const lookRow = (id: string | null) =>
     : undefined;
 
 /** Reports still open about a tutorial (both kinds) or an artist's page, leaving out the one being shown. */
-function openAbout(lookId: string | null, artistId: string, except: { problem?: string; content?: string }) {
-  const contents = one<{ n: number }>(
+async function openAbout(lookId: string | null, artistId: string, except: { problem?: string; content?: string }) {
+  const contents = (await one<{ n: number }>(
     "SELECT COUNT(*) AS n FROM reports WHERE status = 'open' AND id IS NOT ? AND artist_id = ? AND look_id IS ?",
     except.content ?? null, artistId, lookId,
-  )!.n;
+  ))!.n;
   const problems = lookId
-    ? one<{ n: number }>(
+    ? (await one<{ n: number }>(
         `SELECT COUNT(*) AS n FROM problem_reports r JOIN payments p ON p.id = r.payment_id
           WHERE r.status = 'open' AND r.id IS NOT ? AND p.kind = 'video' AND p.ref_id = ?`,
         except.problem ?? null, lookId,
-      )!.n
+      ))!.n
     : 0;
   return contents + problems;
 }
@@ -197,19 +197,19 @@ type ContentRow = {
 };
 
 /** How many reports are on the Cases tab now, under Bank disputes and under Refunds. */
-export function movedReports() {
-  return one<{ disputes: number; refunds: number }>(
+export async function movedReports() {
+  return (await one<{ disputes: number; refunds: number }>(
     `SELECT (SELECT COUNT(*) FROM problem_reports r WHERE ${PROBLEM_DISPUTED_SQL("r")})
           + (SELECT COUNT(*) FROM reports r WHERE ${CONTENT_DISPUTED_SQL("r")}) AS disputes,
             (SELECT COUNT(*) FROM problem_reports r WHERE NOT ${PROBLEM_DISPUTED_SQL("r")} AND ${PROBLEM_REFUNDED_SQL("r")})
           + (SELECT COUNT(*) FROM reports r WHERE NOT ${CONTENT_DISPUTED_SQL("r")} AND ${CONTENT_REFUNDED_SQL("r")}) AS refunds`,
-  )!;
+  ))!;
 }
 
 /** Every report, newest first: `open` the ones waiting, or those decided (the latest `limit`). */
-export function reportItems(show: "open" | "decided" | "all", tz: string, limit = 60): ReportItem[] {
+export async function reportItems(show: "open" | "decided" | "all", tz: string, limit = 60): Promise<ReportItem[]> {
   const where = show === "open" ? "= 'open'" : show === "decided" ? "!= 'open'" : "IS NOT NULL";
-  const problems = all<ProblemRow>(
+  const problems = await all<ProblemRow>(
     `SELECT r.id, r.payment_id, r.user_id, r.reason, r.details, r.status, r.outcome, r.fault, r.note, r.created_at, r.resolved_at,
             a.name AS decided_by, f.note AS fix_note, f.due_at AS fix_due_at, f.ready_at AS fix_ready_at, f.ready_note AS fix_ready_note, f.new_video AS fix_new_video,
             f.closed_at AS fix_closed_at, f.outcome AS fix_outcome
@@ -218,7 +218,7 @@ export function reportItems(show: "open" | "decided" | "all", tz: string, limit 
       WHERE r.status ${where} AND NOT ${PROBLEM_MOVED_SQL("r")} ORDER BY r.created_at DESC LIMIT ?`,
     limit,
   );
-  const contents = all<ContentRow>(
+  const contents = await all<ContentRow>(
     `SELECT r.id, r.reporter_id, (rp.id IS NULL OR rp.password_hash = 'deleted') AS reporter_gone, r.artist_id, r.look_id, r.reason, r.details, r.status,
             r.created_at, r.handled_at, h.name AS handled_by, e.hidden_at AS artist_hidden
        FROM reports r LEFT JOIN users rp ON rp.id = r.reporter_id LEFT JOIN users h ON h.id = r.handled_by
@@ -229,13 +229,13 @@ export function reportItems(show: "open" | "decided" | "all", tz: string, limit 
 
   const items: ReportItem[] = [];
   for (const r of problems) {
-    const p = getPayment(r.payment_id);
+    const p = await getPayment(r.payment_id);
     if (!p) continue;
     const open = r.status === "open";
     const video = p.kind === "video";
-    const look = video ? lookRow(p.ref_id) : undefined;
-    const startsAt = video ? undefined : one<{ starts_at: string }>("SELECT starts_at FROM bookings WHERE id = ?", p.ref_id)?.starts_at;
-    const artist = party(p.expert_id, "artist", null);
+    const look = video ? await lookRow(p.ref_id) : undefined;
+    const startsAt = video ? undefined : (await one<{ starts_at: string }>("SELECT starts_at FROM bookings WHERE id = ?", p.ref_id))?.starts_at;
+    const artist = await party(p.expert_id, "artist", null);
     items.push({
       type: "problem",
       id: r.id,
@@ -251,11 +251,11 @@ export function reportItems(show: "open" | "decided" | "all", tz: string, limit 
         state: video ? lookState(look) : null,
         videoChoices: video ? videoChoices(look) : [],
         artistHidden: false,
-        badge: video && look ? verifiedBadgeState(look) : null,
+        badge: video && look ? await verifiedBadgeState(look) : null,
       },
       artist,
-      reporter: party(r.user_id, "learner", p.id),
-      paid: paidFacts(p, open, tz),
+      reporter: await party(r.user_id, "learner", p.id),
+      paid: await paidFacts(p, open, tz),
       stage: !open ? null : r.fix_closed_at ? (r.fix_outcome === "missed" ? "missed" : "looking") : r.fix_ready_at ? "checking" : r.fix_due_at ? "fixing" : "looking",
       fix: r.fix_note ? { note: r.fix_note, dueAt: r.fix_due_at!, readyAt: r.fix_ready_at, readyNote: r.fix_ready_note, newVideo: !!r.fix_new_video } : null,
       decided: open
@@ -266,25 +266,25 @@ export function reportItems(show: "open" | "decided" | "all", tz: string, limit 
             at: r.resolved_at ?? r.created_at,
             note: r.note,
           },
-      othersOpen: open && video ? openAbout(p.ref_id, p.expert_id, { problem: r.id }) : 0,
+      othersOpen: open && video ? await openAbout(p.ref_id, p.expert_id, { problem: r.id }) : 0,
     });
   }
 
   for (const r of contents) {
     const open = r.status === "open";
-    const look = lookRow(r.look_id);
-    const artist = party(r.artist_id, "artist", null);
+    const look = await lookRow(r.look_id);
+    const artist = await party(r.artist_id, "artist", null);
     // What the reporter paid for this tutorial, if anything: the latest payment, refunded or not.
     const paidRow =
       r.look_id && r.reporter_id
-        ? one<{ id: string }>(
+        ? await one<{ id: string }>(
             "SELECT id FROM payments WHERE user_id = ? AND kind = 'video' AND ref_id = ? AND paid_at IS NOT NULL ORDER BY paid_at DESC LIMIT 1",
             r.reporter_id, r.look_id,
           )
         : undefined;
-    const p = paidRow ? getPayment(paidRow.id) : undefined;
-    const openProblem = p ? !!one("SELECT 1 FROM problem_reports WHERE payment_id = ? AND status = 'open'", p.id) : false;
-    const others = open ? openAbout(r.look_id, r.artist_id, { content: r.id }) : 0;
+    const p = paidRow ? await getPayment(paidRow.id) : undefined;
+    const openProblem = p ? !!await one("SELECT 1 FROM problem_reports WHERE payment_id = ? AND status = 'open'", p.id) : false;
+    const others = open ? await openAbout(r.look_id, r.artist_id, { content: r.id }) : 0;
     items.push({
       type: "content",
       id: r.id,
@@ -301,7 +301,7 @@ export function reportItems(show: "open" | "decided" | "all", tz: string, limit 
             state: lookState(look),
             videoChoices: videoChoices(look),
             artistHidden: false,
-            badge: look ? verifiedBadgeState(look) : null,
+            badge: look ? await verifiedBadgeState(look) : null,
           }
         : {
             kind: "artist",
@@ -314,8 +314,8 @@ export function reportItems(show: "open" | "decided" | "all", tz: string, limit 
             badge: null,
           },
       artist,
-      reporter: r.reporter_gone || !r.reporter_id ? null : party(r.reporter_id, "learner", p?.id ?? null),
-      paid: p ? paidFacts(p, openProblem, tz) : null,
+      reporter: r.reporter_gone || !r.reporter_id ? null : await party(r.reporter_id, "learner", p?.id ?? null),
+      paid: p ? await paidFacts(p, openProblem, tz) : null,
       stage: null,
       fix: null,
       decided: open
@@ -328,29 +328,29 @@ export function reportItems(show: "open" | "decided" | "all", tz: string, limit 
 }
 
 /** The numbers across the top of the tab. */
-export function reportCounts() {
+export async function reportCounts() {
   // Not counting the ones on the Cases tab now.
-  const open = one<{ problems: number; contents: number }>(
+  const open = (await one<{ problems: number; contents: number }>(
     `SELECT (SELECT COUNT(*) FROM problem_reports r WHERE r.status = 'open' AND NOT ${PROBLEM_MOVED_SQL("r")}) AS problems,
             (SELECT COUNT(*) FROM reports r WHERE r.status = 'open') AS contents`,
-  )!;
-  const decided = one<{ problems: number; contents: number }>(
+  ))!;
+  const decided = (await one<{ problems: number; contents: number }>(
     `SELECT (SELECT COUNT(*) FROM problem_reports r WHERE r.status != 'open' AND NOT ${PROBLEM_MOVED_SQL("r")}) AS problems,
             (SELECT COUNT(*) FROM reports r WHERE r.status != 'open' AND NOT ${CONTENT_MOVED_SQL("r")}) AS contents`,
-  )!;
+  ))!;
   // What's left to give back on the paid reports still open.
-  const atStake = one<{ c: number }>(
+  const atStake = (await one<{ c: number }>(
     `SELECT COALESCE(SUM(p.total_cents - p.refunded_cents), 0) AS c FROM problem_reports r JOIN payments p ON p.id = r.payment_id
       WHERE r.status = 'open' AND NOT ${PROBLEM_MOVED_SQL("r")}`,
-  )!.c;
+  ))!.c;
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-  const month = one<{ refunded: number; cents: number; paid: number; dismissed: number; dealt: number }>(
+  const month = (await one<{ refunded: number; cents: number; paid: number; dismissed: number; dealt: number }>(
     `SELECT (SELECT COUNT(*) FROM problem_reports WHERE outcome = 'refunded' AND resolved_at > ?1) AS refunded,
             (SELECT COALESCE(SUM(p.refunded_cents), 0) FROM problem_reports r JOIN payments p ON p.id = r.payment_id WHERE r.outcome = 'refunded' AND r.resolved_at > ?1) AS cents,
             (SELECT COUNT(*) FROM problem_reports WHERE outcome = 'paid' AND resolved_at > ?1) AS paid,
             (SELECT COUNT(*) FROM reports WHERE status = 'dismissed' AND handled_at > ?1) AS dismissed,
             (SELECT COUNT(*) FROM reports WHERE status = 'actioned' AND handled_at > ?1) AS dealt`,
     since,
-  )!;
+  ))!;
   return { open: open.problems + open.contents, openProblems: open.problems, openContents: open.contents, decided: decided.problems + decided.contents, atStake, month };
 }

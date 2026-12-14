@@ -39,13 +39,13 @@ export type Upload = {
 
 const partOf = (id: string) => `${UPLOADS_DIR}/${id}.part`;
 
-export function getUpload(id: string) {
-  return one<Upload>("SELECT id, owner_id, look_id, name, size, mime, seconds, received, updated_at FROM uploads WHERE id = ?", id);
+export async function getUpload(id: string) {
+  return await one<Upload>("SELECT id, owner_id, look_id, name, size, mime, seconds, received, updated_at FROM uploads WHERE id = ?", id);
 }
 
-export function removeUpload(id: string) {
+export async function removeUpload(id: string) {
   rmSync(partOf(id), { force: true });
-  run("DELETE FROM uploads WHERE id = ?", id);
+  await run("DELETE FROM uploads WHERE id = ?", id);
 }
 
 /** Why a video can't be uploaded, before any of it is sent: its type, its size or its length. Null when it can. */
@@ -69,30 +69,30 @@ function videoType(file: { type: string; name: string }) {
  * Starts an upload for a look, or finds the one its artist already began with the same file, to carry on. A look has
  * one upload at a time: an unfinished one for a different file is dropped.
  */
-export function startUpload(ownerId: string, lookId: string, file: { name: string; size: number; type: string; seconds?: number | null }):
-  { upload: Upload } | { error: string } {
+export async function startUpload(ownerId: string, lookId: string, file: { name: string; size: number; type: string; seconds?: number | null }):
+  Promise<{ upload: Upload } | { error: string }> {
   const problem = videoProblem(file);
   if (problem) return { error: problem };
-  const same = one<{ id: string }>("SELECT id FROM uploads WHERE owner_id = ? AND look_id = ? AND name = ? AND size = ?", ownerId, lookId, file.name, file.size);
+  const same = await one<{ id: string }>("SELECT id FROM uploads WHERE owner_id = ? AND look_id = ? AND name = ? AND size = ?", ownerId, lookId, file.name, file.size);
   if (same && existsSync(partOf(same.id))) {
-    run("UPDATE uploads SET updated_at = ? WHERE id = ?", nowIso(), same.id);
-    return { upload: getUpload(same.id)! };
+    await run("UPDATE uploads SET updated_at = ? WHERE id = ?", nowIso(), same.id);
+    return { upload: (await getUpload(same.id))! };
   }
   // Room for the upload and for its compressed copy, with some to spare.
   if (freeBytes() < file.size + VIDEO_LIMITS.storedBytes + 2 * 1024 ** 3) {
     console.error("[uploads] A video was turned away: the disk is nearly full.");
     return { error: "We can’t take new videos just now. Please try again later." };
   }
-  for (const old of all<{ id: string }>("SELECT id FROM uploads WHERE look_id = ?", lookId)) removeUpload(old.id);
+  for (const old of await all<{ id: string }>("SELECT id FROM uploads WHERE look_id = ?", lookId)) await removeUpload(old.id);
   const id = newId();
   mkdirSync(UPLOADS_DIR, { recursive: true });
   writeFileSync(partOf(id), "");
-  run(
+  await run(
     "INSERT INTO uploads (id, owner_id, look_id, name, size, mime, seconds) VALUES (?, ?, ?, ?, ?, ?, ?)",
     id, ownerId, lookId, file.name.slice(0, 255), file.size, videoType(file)!,
     file.seconds && file.seconds > 0 ? Math.round(file.seconds) : null,
   );
-  return { upload: getUpload(id)! };
+  return { upload: (await getUpload(id))! };
 }
 
 declare global {
@@ -109,21 +109,21 @@ export type ChunkResult =
  * Adds the next piece of an upload at `offset`, which has to be where the upload has got to (a piece sent twice, or
  * out of order, is turned away with where it has got to). With the last piece, the upload joins the queue.
  */
-export function addChunk(upload: Upload, offset: number, chunk: Uint8Array): ChunkResult {
+export async function addChunk(upload: Upload, offset: number, chunk: Uint8Array): Promise<ChunkResult> {
   if (locks.has(upload.id)) return { conflict: upload.received };
   locks.add(upload.id);
   try {
-    const now = getUpload(upload.id);
+    const now = await getUpload(upload.id);
     if (!now) return { error: "That upload has expired. Choose the video again.", status: 404 };
     const part = partOf(now.id);
     if (!existsSync(part)) {
-      removeUpload(now.id);
+      await removeUpload(now.id);
       return { error: "That upload has expired. Choose the video again.", status: 404 };
     }
     // What's on disk is what counts, if the two ever disagree (the server stopped mid-write, say).
     const onDisk = statSync(part).size;
     if (onDisk < now.received) {
-      run("UPDATE uploads SET received = ? WHERE id = ?", onDisk, now.id);
+      await run("UPDATE uploads SET received = ? WHERE id = ?", onDisk, now.id);
       return { conflict: onDisk };
     }
     if (offset !== now.received) return { conflict: now.received };
@@ -137,9 +137,9 @@ export function addChunk(upload: Upload, offset: number, chunk: Uint8Array): Chu
       closeSync(fd);
     }
     const received = offset + chunk.length;
-    run("UPDATE uploads SET received = ?, updated_at = ? WHERE id = ?", received, nowIso(), now.id);
+    await run("UPDATE uploads SET received = ?, updated_at = ? WHERE id = ?", received, nowIso(), now.id);
     if (received < now.size) return { received };
-    finishUpload({ ...now, received });
+    await finishUpload({ ...now, received });
     return { received, done: true };
   } finally {
     locks.delete(upload.id);
@@ -147,24 +147,24 @@ export function addChunk(upload: Upload, offset: number, chunk: Uint8Array): Chu
 }
 
 /** The whole video is in: it's kept as a file of the artist's and joins the queue to be compressed. */
-function finishUpload(u: Upload) {
+async function finishUpload(u: Upload) {
   const fileId = newId();
   const rel = `${u.owner_id}/video/${fileId}.${VIDEO_TYPES[u.mime]}`;
   mkdirSync(`${STORAGE_DIR}/${u.owner_id}/video`, { recursive: true });
   renameSync(partOf(u.id), `${STORAGE_DIR}/${rel}`);
-  run(
+  await run(
     "INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, 'video', ?, ?, ?)",
     fileId, u.owner_id, rel, u.mime === "video/x-m4v" ? "video/mp4" : u.mime, u.size,
   );
-  run("DELETE FROM uploads WHERE id = ?", u.id);
-  queueVideo(u.look_id, fileId, u.seconds);
+  await run("DELETE FROM uploads WHERE id = ?", u.id);
+  await queueVideo(u.look_id, fileId, u.seconds);
 }
 
 /** Clears uploads nobody has added to for a day, and any piece left without its upload. */
-export function sweepUploads() {
-  for (const u of all<{ id: string }>("SELECT id FROM uploads WHERE updated_at < ?", new Date(Date.now() - KEEP_MS).toISOString())) removeUpload(u.id);
+export async function sweepUploads() {
+  for (const u of await all<{ id: string }>("SELECT id FROM uploads WHERE updated_at < ?", new Date(Date.now() - KEEP_MS).toISOString())) await removeUpload(u.id);
   if (!existsSync(UPLOADS_DIR)) return;
-  const live = new Set(all<{ id: string }>("SELECT id FROM uploads").map((u) => u.id));
+  const live = new Set((await all<{ id: string }>("SELECT id FROM uploads")).map((u) => u.id));
   for (const name of readdirSync(UPLOADS_DIR)) {
     const id = name.replace(/\.part$/, "");
     if (!live.has(id) && Date.now() - statSync(`${UPLOADS_DIR}/${name}`).mtimeMs > 3_600_000) rmSync(`${UPLOADS_DIR}/${name}`, { force: true });

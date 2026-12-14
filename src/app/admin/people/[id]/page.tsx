@@ -20,7 +20,7 @@ import { mediaUrl } from "@/lib/media";
 import { BadgeForm, FacePhotoForm, ListingForm, SuspendForm, type ListingChoice } from "@/components/admin/PersonActions";
 import { Segmented, Stats } from "@/components/admin/Dash";
 import { CheckChip, CheckList } from "@/components/admin/CheckChip";
-import { checklistsSince, sessionChecks, tutorialCheckState, tutorialSaleChecks, verifiedBadgeState } from "@/lib/admin-checklists";
+import { checklistsSince, sessionChecks, tutorialCheckState, tutorialSaleChecks, verifiedBadgeState, type CheckItem } from "@/lib/admin-checklists";
 import { badgeWords } from "@/components/admin/BadgeChip";
 
 export const metadata = { title: "Admin: Person" };
@@ -115,7 +115,7 @@ function Recordings({ rows, tz, other }: { rows: { file_id: string; created_at: 
 }
 
 /** Their face photo for one side (private: only they and our team see it), and deleting it so they take a new one. */
-function FaceBlock({ userId, side, face, tz, onSide, deletedText }: { userId: string; side: "learner" | "artist"; face: ReturnType<typeof learnerSide>["face"]; tz: string; onSide: boolean; deletedText: string }) {
+function FaceBlock({ userId, side, face, tz, onSide, deletedText }: { userId: string; side: "learner" | "artist"; face: Awaited<ReturnType<typeof learnerSide>>["face"]; tz: string; onSide: boolean; deletedText: string }) {
   return (
     <Block id={`face-${side}`} title={side === "learner" ? "Face profile" : "Artist face photo"} note="Private: only they and our team see it">
       {face ? (
@@ -164,18 +164,19 @@ function payWords(p: { status: string; refunded_cents: number | null; total_cent
 }
 
 /** A sale's checklists: a tutorial's (the artist's before upload, the learner's after watching), or a session's. */
-function saleChecks(s: Sale, since: string) {
+async function saleChecks(s: Sale, since: string) {
   if (s.kind === "live") {
     if (!s.starts_at || !s.ends_at || !s.booking_status) return [];
-    return sessionChecks({ id: s.ref_id, status: s.booking_status, starts_at: s.starts_at, ends_at: s.ends_at }, s, since).items;
+    return (await sessionChecks({ id: s.ref_id, status: s.booking_status, starts_at: s.starts_at, ends_at: s.ends_at }, s, since)).items;
   }
-  const items = tutorialSaleChecks({ id: s.ref_id, video_file: s.video_file, published_at: s.published_at, video_at: s.video_at }, s, since);
+  const items = await tutorialSaleChecks({ id: s.ref_id, video_file: s.video_file, published_at: s.published_at, video_at: s.video_at }, s, since);
   // A deleted tutorial took its artist's checklist with it.
   return s.title === null ? items.slice(1) : items;
 }
 
-/** A row's checklists, or a dash when there are none. */
-function Checks({ items, tz }: { items: ReturnType<typeof saleChecks>; tz: string }) {
+/** A row's checklists, or a dash when there are none. Given while they're still being looked up, so each row's come in together. */
+async function Checks({ items: pending, tz }: { items: Promise<CheckItem[]>; tz: string }) {
+  const items = await pending;
   return items.length ? <CheckList items={items} tz={tz} /> : <span className="text-ink-2">–</span>;
 }
 
@@ -196,8 +197,8 @@ function Table({ head, children }: { head: ReactNode; children: ReactNode }) {
   );
 }
 
-function SessionsTable({ rows, tz, other }: { rows: SessionRow[]; tz: string; other: "learner" | "artist" }) {
-  const since = checklistsSince();
+async function SessionsTable({ rows, tz, other }: { rows: SessionRow[]; tz: string; other: "learner" | "artist" }) {
+  const since = await checklistsSince();
   return (
     <Table
       head={
@@ -225,7 +226,7 @@ function SessionsTable({ rows, tz, other }: { rows: SessionRow[]; tz: string; ot
           <td className={`${td} whitespace-nowrap`}>{day(b.requested_at ?? b.created_at, tz)}</td>
           <td className={`${td} text-right tabular-nums`}>{(other === "artist" ? b.total_cents : b.price_cents) != null ? formatUsd((other === "artist" ? b.total_cents : b.price_cents)!) : "–"}</td>
           <td className={td}>
-            <Checks items={sessionChecks(b, b.payment_id && b.payment_status ? { id: b.payment_id, status: b.payment_status, paid_at: b.paid_at } : null, since).items} tz={tz} />
+            <Checks items={sessionChecks(b, b.payment_id && b.payment_status ? { id: b.payment_id, status: b.payment_status, paid_at: b.paid_at } : null, since).then((c) => c.items)} tz={tz} />
           </td>
           <td className={`${td} pr-0 text-right whitespace-nowrap`}>
             <Link href={`/admin/cases/${b.id}`} className="link">Case file</Link>
@@ -241,7 +242,7 @@ async function PersonFile({ params, searchParams }: { params: PageProps<"/admin/
   const tz = adminZone(me.timezone);
   const { id } = await params;
   const sp = await searchParams;
-  const p = person(id);
+  const p = await person(id);
   if (!p) notFound();
   // The side asked for, if they've ever been on it; else the one they have.
   const side: "learner" | "artist" =
@@ -318,8 +319,8 @@ async function PersonFile({ params, searchParams }: { params: PageProps<"/admin/
 }
 
 /** What our team did about them, newest first. */
-function TeamActions({ id, tz }: { id: string; tz: string }) {
-  const rows = teamActions(id);
+async function TeamActions({ id, tz }: { id: string; tz: string }) {
+  const rows = await teamActions(id);
   return (
     <Block id="team" title="What our team did" note="From the admin log">
       {rows.length ? (
@@ -338,9 +339,9 @@ function TeamActions({ id, tz }: { id: string; tz: string }) {
   );
 }
 
-function LearnerFile({ p, tz, onSide }: { p: Person; tz: string; onSide: boolean }) {
-  const l = learnerSide(p.id);
-  const since = checklistsSince();
+async function LearnerFile({ p, tz, onSide }: { p: Person; tz: string; onSide: boolean }) {
+  const l = await learnerSide(p.id);
+  const since = await checklistsSince();
   const saved = l.picks.filter((x) => x.choice === "saved");
   const passed = l.picks.filter((x) => x.choice === "passed");
   // Booked and held as on the learners list (lib/admin-people.ts); the list below still shows every request.
@@ -447,11 +448,11 @@ function LearnerFile({ p, tz, onSide }: { p: Person; tz: string; onSide: boolean
   );
 }
 
-function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: boolean }) {
-  const a = artistSide(p.id);
-  const bal = expertBalance(p.id);
-  const account = payoutAccount(p.id);
-  const tax = taxProfile(p.id);
+async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: boolean }) {
+  const a = await artistSide(p.id);
+  const bal = await expertBalance(p.id);
+  const account = await payoutAccount(p.id);
+  const tax = await taxProfile(p.id);
   const pr = a.profile;
   const up = a.looks.filter((l) => l.status === "published").length;
   const liveUp = a.looks.filter((l) => l.status === "published" && l.sell_live).length;
@@ -577,9 +578,9 @@ function listingChoices(l: ArtistLook): ListingChoice[] {
 }
 
 /** One tutorial: its photos and video with their dates, where it stands, and what our team can do. */
-function TutorialRow({ l, tz }: { l: ArtistLook; tz: string }) {
+async function TutorialRow({ l, tz }: { l: ArtistLook; tz: string }) {
   const choices = listingChoices(l);
-  const badge = verifiedBadgeState(l);
+  const badge = await verifiedBadgeState(l);
   const why = l.removed_at ? l.removed_note : l.hidden_at ? l.hidden_note : l.held_at ? l.review_note : null;
   return (
     <li className="grid gap-5 py-6 first:pt-0 last:pb-0 xl:grid-cols-[minmax(0,1fr)_22rem]">
@@ -620,7 +621,7 @@ function TutorialRow({ l, tz }: { l: ArtistLook; tz: string }) {
           {l.video_file && (
             <p className="mt-2 flex flex-wrap items-center gap-2 text-small text-ink-2">
               Their checklist for this video
-              <CheckChip s={tutorialCheckState(l)} kind="tick" tz={tz} />
+              <CheckChip s={await tutorialCheckState(l)} kind="tick" tz={tz} />
             </p>
           )}
         </div>
@@ -643,8 +644,8 @@ function TutorialRow({ l, tz }: { l: ArtistLook; tz: string }) {
   );
 }
 
-function SalesTable({ rows, tz }: { rows: Sale[]; tz: string }) {
-  const since = checklistsSince();
+async function SalesTable({ rows, tz }: { rows: Sale[]; tz: string }) {
+  const since = await checklistsSince();
   return (
     <Table
       head={

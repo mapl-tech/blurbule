@@ -12,10 +12,10 @@ export const metadata = { title: "Your artist profile" };
 async function Profile({ searchParams }: { searchParams: PageProps<"/studio/profile">["searchParams"] }) {
   const user = await requireArtist("/studio/profile");
   const sp = await searchParams;
-  const p = one<{ bio: string; years_experience: number; specialties: string }>(
+  const p = (await one<{ bio: string; years_experience: number; specialties: string }>(
     "SELECT bio, years_experience, specialties FROM expert_profiles WHERE user_id = ?",
     user.id,
-  )!;
+  ))!;
   return (
     <div className="container-page max-w-[760px] pt-8 md:pt-14">
       {sp.welcome && (
@@ -35,7 +35,7 @@ async function Profile({ searchParams }: { searchParams: PageProps<"/studio/prof
         </p>
       </header>
       <div className="mt-10 border-t border-line pt-8 md:pt-10">
-        <ExpertProfileForm firstName={user.display_name} bio={p.bio} years={hasArtistProfile(user.id) ? p.years_experience : null} specialties={parseJson(p.specialties, [])} tags={STYLE_TAGS} />
+        <ExpertProfileForm firstName={user.display_name} bio={p.bio} years={await hasArtistProfile(user.id) ? p.years_experience : null} specialties={parseJson(p.specialties, [])} tags={STYLE_TAGS} />
       </div>
       {sp.welcome && (
         <p className="mt-8 text-small text-ink-2">

@@ -10,7 +10,7 @@ import { getFile, STORAGE_DIR } from "@/lib/files";
 export async function POST(req: Request, ctx: RouteContext<"/api/rooms/[id]/recording">) {
   const { id } = await ctx.params;
   const user = await getCurrentUser();
-  const b = getBooking(id);
+  const b = await getBooking(id);
   if (!user || !b || user.id !== b.expert_id || !b.recording_consent) return Response.json({ error: "Not allowed" }, { status: 403 });
   // The last few seconds can arrive just after the session is settled at its booked end: taken for a minute after it.
   const justEnded = (b.status === "completed" || b.status === "no_show_user") && Date.now() <= Date.parse(b.ends_at) + 60_000;
@@ -21,18 +21,18 @@ export async function POST(req: Request, ctx: RouteContext<"/api/rooms/[id]/reco
   const chunk = Buffer.from(await req.arrayBuffer());
   if (chunk.length > 50 * 1024 ** 2) return Response.json({ error: "Chunk too large" }, { status: 413 });
 
-  let file = getFile(b.recording_file);
+  let file = await getFile(b.recording_file);
   // A new segment starts each time the expert (re)joins; every segment stays available to both people.
   if (!file || req.headers.get("x-recording-start") === "1") {
     const fid = newId();
     const rel = join(b.expert_id, "recording", `${id}-${fid}.${mime === "video/mp4" ? "mp4" : "webm"}`);
     mkdirSync(dirname(join(STORAGE_DIR, rel)), { recursive: true });
-    run("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, 'recording', ?, ?, 0)", fid, b.expert_id, rel, mime);
-    run("UPDATE bookings SET recording_file = ? WHERE id = ?", fid, id);
-    run("INSERT INTO recordings (file_id, booking_id) VALUES (?, ?)", fid, id);
-    file = getFile(fid)!;
+    await run("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES (?, ?, 'recording', ?, ?, 0)", fid, b.expert_id, rel, mime);
+    await run("UPDATE bookings SET recording_file = ? WHERE id = ?", fid, id);
+    await run("INSERT INTO recordings (file_id, booking_id) VALUES (?, ?)", fid, id);
+    file = (await getFile(fid))!;
   }
   appendFileSync(join(STORAGE_DIR, file.path), chunk);
-  run("UPDATE files SET size = size + ? WHERE id = ?", chunk.length, file.id);
+  await run("UPDATE files SET size = size + ? WHERE id = ?", chunk.length, file.id);
   return Response.json({ ok: true });
 }

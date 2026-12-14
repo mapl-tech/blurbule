@@ -37,12 +37,12 @@ export async function holdForFix(lookId: string, formData: FormData) {
  */
 export async function showArtist(expertId: string) {
   const me = await requireUser(["admin"]);
-  const after = one<{ hidden_note: string | null }>("SELECT hidden_note FROM expert_profiles WHERE user_id = ? AND hidden_at IS NOT NULL", expertId);
+  const after = await one<{ hidden_note: string | null }>("SELECT hidden_note FROM expert_profiles WHERE user_id = ? AND hidden_at IS NOT NULL", expertId);
   if (!after) return refresh();
-  showArtistAgain(expertId);
+  await showArtistAgain(expertId);
   // One who deleted their artist profile stays hidden (bookings.showArtistAgain).
-  if (one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND hidden_at IS NULL", expertId)) {
-    logAdmin(me.id, "artist_shown", "Learners can see the artist again", { type: "user", id: expertId });
+  if (await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND hidden_at IS NULL", expertId)) {
+    await logAdmin(me.id, "artist_shown", "Learners can see the artist again", { type: "user", id: expertId });
     if (after.hidden_note) await tellArtistShownAgain(expertId);
   }
   refresh();
@@ -59,14 +59,14 @@ export async function takeDown(lookId: string, formData: FormData) {
   const me = await requireUser(["admin"]);
   const note = moderationNote(formData);
   if (!note) redirect("/admin/reports?report=note");
-  if (await takeDownLook(lookId, note, me.id)) logAdmin(me.id, "look_removed", `Look taken down: ${note}`, { type: "look", id: lookId });
+  if (await takeDownLook(lookId, note, me.id)) await logAdmin(me.id, "look_removed", `Look taken down: ${note}`, { type: "look", id: lookId });
   redirect("/admin/reports?report=removed");
 }
 
 /** Puts a look our team took down back on sale. */
 export async function putBack(lookId: string) {
   const me = await requireUser(["admin"]);
-  if (await restoreLook(lookId)) logAdmin(me.id, "look_restored", "Look put back on sale", { type: "look", id: lookId });
+  if (await restoreLook(lookId)) await logAdmin(me.id, "look_restored", "Look put back on sale", { type: "look", id: lookId });
   refresh();
 }
 
@@ -75,16 +75,16 @@ export async function hideArtist(artistId: string, formData: FormData) {
   const me = await requireUser(["admin"]);
   const note = moderationNote(formData);
   if (!note) redirect("/admin/reports?report=note");
-  if (await hideReportedArtist(artistId, note, me.id)) logAdmin(me.id, "artist_hidden", `Artist hidden from learners after a report: ${note}`, { type: "user", id: artistId });
+  if (await hideReportedArtist(artistId, note, me.id)) await logAdmin(me.id, "artist_hidden", `Artist hidden from learners after a report: ${note}`, { type: "user", id: artistId });
   redirect("/admin/reports?report=hidden");
 }
 
 /** Closes the open reports about a look or an artist: nothing needed doing. */
 export async function dismiss(target: { lookId: string | null; artistId: string }) {
   const me = await requireUser(["admin"]);
-  const n = dismissReports(target, me.id);
+  const n = await dismissReports(target, me.id);
   if (n) {
-    logAdmin(
+    await logAdmin(
       me.id,
       "report_dismissed",
       `${n === 1 ? "Report" : `${n} reports`} about ${target.lookId ? "a look" : "an artist"} dismissed: nothing wrong`,
@@ -97,7 +97,7 @@ export async function dismiss(target: { lookId: string | null; artistId: string 
 /** Closes one report sent with "Report it": nothing needed doing. */
 export async function dismissOne(reportId: string) {
   const me = await requireUser(["admin"]);
-  if (closeReport(reportId, "dismissed", me.id)) logAdmin(me.id, "report_dismissed", "Report dismissed: nothing wrong", { type: "report", id: reportId });
+  if (await closeReport(reportId, "dismissed", me.id)) await logAdmin(me.id, "report_dismissed", "Report dismissed: nothing wrong", { type: "report", id: reportId });
   refresh();
 }
 
@@ -109,12 +109,12 @@ export async function dismissOne(reportId: string) {
  */
 export async function refundReporter(reportId: string, _prev: MoneyState, formData: FormData): Promise<MoneyState> {
   const me = await requireUser(["admin"]);
-  const r = one<{ reporter_id: string | null; look_id: string | null; reason: ReportReason; status: string }>(
+  const r = await one<{ reporter_id: string | null; look_id: string | null; reason: ReportReason; status: string }>(
     "SELECT reporter_id, look_id, reason, status FROM reports WHERE id = ?",
     reportId,
   );
   if (!r?.look_id || !r.reporter_id) return { error: "Only someone who paid for a tutorial can be refunded." };
-  const paid = one<{ id: string }>(
+  const paid = await one<{ id: string }>(
     "SELECT id FROM payments WHERE user_id = ? AND kind = 'video' AND ref_id = ? AND paid_at IS NOT NULL ORDER BY paid_at DESC LIMIT 1",
     r.reporter_id, r.look_id,
   );
@@ -136,12 +136,12 @@ export async function refundReporter(reportId: string, _prev: MoneyState, formDa
     fault,
   });
   if ("error" in res) return { error: res.error };
-  const p = getPayment(paid.id);
-  closeReport(reportId, "actioned", me.id);
-  logAdmin(
+  const p = await getPayment(paid.id);
+  await closeReport(reportId, "actioned", me.id);
+  await logAdmin(
     me.id,
     "refund",
-    `Refunded ${formatUsd(res.cents)} on ${p ? describePayment(p) : "a tutorial"} after a report, ${fault === "artist" ? "the artist pays" : fault === "blurbule" ? "Blurbule pays (our mistake)" : "Blurbule pays (nobody’s fault)"}`,
+    `Refunded ${formatUsd(res.cents)} on ${p ? await describePayment(p) : "a tutorial"} after a report, ${fault === "artist" ? "the artist pays" : fault === "blurbule" ? "Blurbule pays (our mistake)" : "Blurbule pays (nobody’s fault)"}`,
     { type: "payment", id: paid.id },
   );
   if (note) await notifyPayout(r.reporter_id, { title: "About your report", body: `We’ve refunded ${formatUsd(res.cents)}. ${note}`, path: `/payments/${paid.id}` });
@@ -156,21 +156,21 @@ export async function refundReporter(reportId: string, _prev: MoneyState, formDa
 export async function markAnswered(messageId: string, answered: boolean) {
   const me = await requireUser(["admin"]);
   const changed = answered
-    ? run("UPDATE contact_messages SET answered_at = ?, answered_by = ? WHERE id = ? AND answered_at IS NULL", nowIso(), me.id, messageId).changes
-    : run("UPDATE contact_messages SET answered_at = NULL, answered_by = NULL WHERE id = ? AND answered_at IS NOT NULL", messageId).changes;
-  if (Number(changed)) logAdmin(me.id, answered ? "message_answered" : "message_unanswered", answered ? "Marked a message answered" : "Marked a message not answered", { type: "message", id: messageId });
+    ? (await run("UPDATE contact_messages SET answered_at = ?, answered_by = ? WHERE id = ? AND answered_at IS NULL", nowIso(), me.id, messageId)).changes
+    : (await run("UPDATE contact_messages SET answered_at = NULL, answered_by = NULL WHERE id = ? AND answered_at IS NOT NULL", messageId)).changes;
+  if (Number(changed)) await logAdmin(me.id, answered ? "message_answered" : "message_unanswered", answered ? "Marked a message answered" : "Marked a message not answered", { type: "message", id: messageId });
   refresh();
 }
 
 /** What hosting costs, for the monthly estimate on the admin page (lib/storage-report.ts). */
 export async function setHostingPrices(formData: FormData) {
   const me = await requireUser(["admin"]);
-  const before = hostingPrices();
-  saveHostingPrices(formData.get("storage"), formData.get("traffic"));
-  const after = hostingPrices();
+  const before = await hostingPrices();
+  await saveHostingPrices(formData.get("storage"), formData.get("traffic"));
+  const after = await hostingPrices();
   if (before.storage !== after.storage || before.traffic !== after.traffic) {
     const price = (n: number | null, per: string) => (n === null ? "none" : `$${n} ${per}`);
-    logAdmin(me.id, "setting_hosting_prices", `Hosting prices set: storage ${price(after.storage, "per GB a month")}, traffic ${price(after.traffic, "per GB")}`, {
+    await logAdmin(me.id, "setting_hosting_prices", `Hosting prices set: storage ${price(after.storage, "per GB a month")}, traffic ${price(after.traffic, "per GB")}`, {
       type: "setting",
       id: "storage",
     });
@@ -263,9 +263,9 @@ export async function refundByHand(paymentId: string, _prev: MoneyState, formDat
     fault: who,
   });
   if ("error" in res) return { error: res.error };
-  const p = getPayment(paymentId);
+  const p = await getPayment(paymentId);
   const pays = who === "artist" ? "the artist pays" : who === "blurbule" ? "Blurbule pays (our mistake)" : "Blurbule pays (nobody’s fault)";
-  logAdmin(me.id, "refund", `Refunded ${formatUsd(res.cents)} on ${p ? describePayment(p) : "a payment"}, ${pays}: ${reason}`, { type: "payment", id: paymentId });
+  await logAdmin(me.id, "refund", `Refunded ${formatUsd(res.cents)} on ${p ? await describePayment(p) : "a payment"}, ${pays}: ${reason}`, { type: "payment", id: paymentId });
   refresh();
   return { done: `Refunded ${formatUsd(res.cents)}. The learner gets an email.` };
 }
@@ -278,10 +278,10 @@ export async function addCaseNote(id: string, _prev: MoneyState, formData: FormD
   const me = await requireUser(["admin"]);
   const note = String(formData.get("note") ?? "").trim().slice(0, 2000);
   if (note.length < 3) return { error: "Write the note first." };
-  const subject = getBooking(id) ? "booking" : getPayment(id) ? "payment" : null;
+  const subject = await getBooking(id) ? "booking" : await getPayment(id) ? "payment" : null;
   if (!subject) return { error: "This case isn’t on Blurbule any more." };
   await logEvent(subject, id, "admin_note", me.id, { note });
-  logAdmin(me.id, "case_note", `Added a note to a case: ${note.length > 120 ? `${note.slice(0, 117)}…` : note}`, { type: subject, id });
+  await logAdmin(me.id, "case_note", `Added a note to a case: ${note.length > 120 ? `${note.slice(0, 117)}…` : note}`, { type: subject, id });
   refresh();
   return { done: "Added to the timeline." };
 }
@@ -322,12 +322,12 @@ export async function actOnListing(lookId: string, _prev: PersonActionState, for
   switch (what) {
     case "takedown":
       done = await takeDownLook(lookId, note, me.id);
-      if (done) logAdmin(me.id, "look_removed", `Look taken down: ${note}`, { type: "look", id: lookId });
+      if (done) await logAdmin(me.id, "look_removed", `Look taken down: ${note}`, { type: "look", id: lookId });
       ok = "Taken down. Buyers keep it, and the artist has been told why.";
       break;
     case "putback":
       done = await restoreLook(lookId);
-      if (done) logAdmin(me.id, "look_restored", "Look put back on sale", { type: "look", id: lookId });
+      if (done) await logAdmin(me.id, "look_restored", "Look put back on sale", { type: "look", id: lookId });
       ok = "Put back on sale. The artist has been told.";
       break;
     case "hold":
@@ -355,7 +355,7 @@ export async function actOnListing(lookId: string, _prev: PersonActionState, for
   }
   if (!done) return { error: "That can’t be done to this tutorial as it is now. Refresh the page to see where it stands." };
   // Acted on: any reports about it waiting on the Reports tab are dealt with (a take-down closes them itself).
-  if (what === "hide" || what === "hold") closeLookReports(lookId, me.id);
+  if (what === "hide" || what === "hold") await closeLookReports(lookId, me.id);
   refresh();
   return { ok };
 }
@@ -379,13 +379,13 @@ export async function removeFacePhoto(userId: string, side: "learner" | "artist"
 export async function setVerifiedBadge(lookId: string, _prev: PersonActionState, formData: FormData): Promise<PersonActionState> {
   const me = await requireUser(["admin"]);
   if (formData.get("do") === "restore") {
-    if (!restoreBadge(lookId, me.id)) return { error: "The badge isn’t removed. Refresh the page to see where it stands." };
+    if (!await restoreBadge(lookId, me.id)) return { error: "The badge isn’t removed. Refresh the page to see where it stands." };
     refresh();
     return { ok: "Put back. The badge follows the learners’ checklists again." };
   }
   const note = cleanNote(formData.get("note"));
   if (!note) return { error: "Write a note saying why: it goes in the activity log." };
-  if (!removeBadge(lookId, note, me.id)) return { error: "This tutorial hasn’t been awarded the badge, so there’s nothing to remove. Refresh the page to see where it stands." };
+  if (!await removeBadge(lookId, note, me.id)) return { error: "This tutorial hasn’t been awarded the badge, so there’s nothing to remove. Refresh the page to see where it stands." };
   refresh();
   return { ok: "Removed. It stays off this video until you put it back." };
 }
@@ -399,10 +399,10 @@ export type StoreNoteState = { ok?: string; error?: string } | undefined;
  */
 export async function saveStoreNote(store: string, _prev: StoreNoteState, formData: FormData): Promise<StoreNoteState> {
   const me = await requireUser(["admin"]);
-  const res = setStoreNote(store, String(formData.get("note") ?? ""), me.id);
+  const res = await setStoreNote(store, String(formData.get("note") ?? ""), me.id);
   if ("error" in res) return { error: res.error };
   if (!res.changed) return { ok: "No change to save." };
-  logAdmin(
+  await logAdmin(
     me.id,
     res.note ? "affiliate_note_saved" : "affiliate_note_cleared",
     res.note ? `Affiliate note on ${res.label}: ${res.note}` : `Affiliate note on ${res.label} cleared`,

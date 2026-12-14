@@ -77,7 +77,7 @@ async function Notifications() {
   // The other person: the artist for a new match; for a booking, whoever isn't reading. A notice about one of the
   // artist's own videos has no other person, only the look. A photo shows only for the artist in it, from their top finished
   // look: face profile photos stay private, learners' and artists' alike.
-  const rows = all<Row>(
+  const rows = await all<Row>(
     `SELECT n.id, n.kind, n.created_at, n.read_at, n.expert_id, n.score, n.booking_id, b.starts_at, b.minutes, b.status,
             b.move_asked_at, b.proposed_starts_at,
             COALESCE(u.display_name, '') AS name,
@@ -100,8 +100,8 @@ async function Notifications() {
   );
   // Seen once this page has been sent: unread ones are still marked as new here, and the count in the header clears.
   if (rows.some((r) => !r.read_at))
-    after(() =>
-      run(
+    after(async () =>
+      await run(
         `UPDATE notifications SET read_at = ? WHERE id IN
            (SELECT n.id FROM notifications n WHERE n.user_id = ? AND n.read_at IS NULL AND ${noticeSideSql(side)})`,
         nowIso(),

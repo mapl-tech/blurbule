@@ -26,11 +26,11 @@ const brandName = (b: string | null) => (b ? BRANDS[b] ?? b.charAt(0).toUpperCas
 /** Stripe's customer for the artist, made the first time. */
 async function customerFor(expertId: string) {
   const stripe = stripeClient()!;
-  const have = one<{ stripe_customer_id: string | null }>("SELECT stripe_customer_id FROM expert_profiles WHERE user_id = ?", expertId)?.stripe_customer_id;
+  const have = (await one<{ stripe_customer_id: string | null }>("SELECT stripe_customer_id FROM expert_profiles WHERE user_id = ?", expertId))?.stripe_customer_id;
   if (have) return have;
-  const u = one<{ email: string; name: string }>("SELECT email, name FROM users WHERE id = ?", expertId)!;
+  const u = (await one<{ email: string; name: string }>("SELECT email, name FROM users WHERE id = ?", expertId))!;
   const c = await stripe.customers.create({ email: u.email, name: u.name, metadata: { user_id: expertId, side: "artist" } }, { idempotencyKey: `artist-customer-${expertId}` });
-  run("UPDATE expert_profiles SET stripe_customer_id = ? WHERE user_id = ?", c.id, expertId);
+  await run("UPDATE expert_profiles SET stripe_customer_id = ? WHERE user_id = ?", c.id, expertId);
   return c.id;
 }
 
@@ -66,7 +66,7 @@ export async function finishCardSetup(expertId: string, sessionId: string): Prom
   if (!pm || typeof pm === "string" || !pm.card) return false;
   const customer = typeof session.customer === "string" ? session.customer : session.customer?.id;
   if (customer) await stripe.customers.update(customer, { invoice_settings: { default_payment_method: pm.id } }).catch(() => {});
-  saveCard(expertId, { pm: pm.id, brand: pm.card.brand, last4: pm.card.last4, exp: `${String(pm.card.exp_month).padStart(2, "0")}/${String(pm.card.exp_year).slice(-2)}` });
+  await saveCard(expertId, { pm: pm.id, brand: pm.card.brand, last4: pm.card.last4, exp: `${String(pm.card.exp_month).padStart(2, "0")}/${String(pm.card.exp_year).slice(-2)}` });
   return true;
 }
 
@@ -80,7 +80,7 @@ const TEST_CARDS: Record<string, string> = {
   "4000000000000341": "visa",
 };
 
-export function saveTestCard(expertId: string, input: { number: string; exp: string; cvc: string }): { ok: true } | { error: string } {
+export async function saveTestCard(expertId: string, input: { number: string; exp: string; cvc: string }): Promise<{ ok: true } | { error: string }> {
   if (stripeClient()) return { error: "Cards are saved with Stripe’s form." };
   const number = input.number.replace(/[\s-]/g, "");
   const brand = TEST_CARDS[number];
@@ -93,13 +93,13 @@ export function saveTestCard(expertId: string, input: { number: string; exp: str
     return { error: "Enter the expiry date as MM/YY, in the future." };
   }
   if (!/^\d{3,4}$/.test(input.cvc.trim())) return { error: "Enter the 3 or 4 digits on the back of the card." };
-  saveCard(expertId, { pm: `test_pm_${number.slice(-4)}`, brand, last4: number.slice(-4), exp: `${String(month).padStart(2, "0")}/${String(year).slice(-2)}` });
+  await saveCard(expertId, { pm: `test_pm_${number.slice(-4)}`, brand, last4: number.slice(-4), exp: `${String(month).padStart(2, "0")}/${String(year).slice(-2)}` });
   return { ok: true };
 }
 
-function saveCard(expertId: string, c: { pm: string; brand: string; last4: string; exp: string }) {
+async function saveCard(expertId: string, c: { pm: string; brand: string; last4: string; exp: string }) {
   const now = nowIso();
-  run(
+  await run(
     `UPDATE expert_profiles SET card_pm_id = ?, card_brand = ?, card_last4 = ?, card_exp = ?, card_saved_at = ?,
             debit_consent_at = ?, debit_consent_version = ? WHERE user_id = ?`,
     c.pm, c.brand, c.last4, c.exp, now, now, DEBIT_CONSENT_VERSION, expertId,
@@ -109,4 +109,4 @@ function saveCard(expertId: string, c: { pm: string; brand: string; last4: strin
 }
 
 /** Whether the artist has a card saved (needed before they sell tutorials or take bookings). */
-export const hasCard = (expertId: string) => !!artistCard(expertId);
+export const hasCard = async (expertId: string) => !!await artistCard(expertId);

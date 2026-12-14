@@ -41,8 +41,8 @@ function cues(start: number, end: number, text: string) {
 export async function GET(_req: Request, ctx: RouteContext<"/api/looks/[id]/captions">) {
   const { id } = await ctx.params;
   const viewer = await getCurrentUser();
-  const look = getLook(id);
-  const allowed = !!look && !!viewer && (look.expert_id === viewer.id || viewer.role === "admin" || hasPurchased(viewer.id, look.id));
+  const look = await getLook(id);
+  const allowed = !!look && !!viewer && (look.expert_id === viewer.id || viewer.role === "admin" || await hasPurchased(viewer.id, look.id));
   const lines = allowed ? lookTranscript(look) : null;
   if (!lines) return new Response("Not found", { status: 404 });
 

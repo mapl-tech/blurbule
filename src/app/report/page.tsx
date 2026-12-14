@@ -15,11 +15,11 @@ async function Report({ searchParams }: { searchParams: PageProps<"/report">["se
   const sp = await searchParams;
   const q = { look: typeof sp.look === "string" ? sp.look : undefined, artist: typeof sp.artist === "string" ? sp.artist : undefined };
   const user = await requireUser(undefined, `/report?${q.look ? `look=${encodeURIComponent(q.look)}` : `artist=${encodeURIComponent(q.artist ?? "")}`}`);
-  const target = reportTarget(user.id, q);
+  const target = await reportTarget(user.id, q);
   if (!target) notFound();
   const own = target.artistId === user.id;
   const back = target.kind === "look" ? { href: `/looks/${target.lookId}`, label: "Back to the look" } : { href: `/experts/${target.artistId}`, label: `Back to ${target.artistName}’s page` };
-  const already = own ? undefined : openReportBy(user.id, target);
+  const already = own ? undefined : await openReportBy(user.id, target);
 
   return (
     <div className="container-page max-w-[760px] pt-6 pb-6 md:pt-10">

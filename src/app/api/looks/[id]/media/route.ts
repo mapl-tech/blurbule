@@ -14,7 +14,7 @@ export async function POST(req: Request, ctx: RouteContext<"/api/looks/[id]/medi
   const { id } = await ctx.params;
   const slot = new URL(req.url).searchParams.get("slot") as keyof typeof SLOTS | null;
   const user = await getCurrentUser();
-  const look = getLook(id);
+  const look = await getLook(id);
   if (!user || !look || look.expert_id !== user.id) return Response.json({ error: "Not found" }, { status: 404 });
   if (!slot || !Object.hasOwn(SLOTS, slot)) return Response.json({ error: "Unknown slot" }, { status: 400 });
 
@@ -29,13 +29,13 @@ export async function POST(req: Request, ctx: RouteContext<"/api/looks/[id]/medi
     if (slot === "video") {
       // The length the artist's browser read from the file, if it could, for when ffmpeg can't read it here.
       const seconds = Math.round(Number(new URL(req.url).searchParams.get("seconds")));
-      queueVideo(id, saved.id, seconds > 0 && seconds <= 86_400 ? seconds : null);
+      await queueVideo(id, saved.id, seconds > 0 && seconds <= 86_400 ? seconds : null);
       return Response.json({ ok: true, id: saved.id, processing: true });
     }
     const column = SLOTS[slot];
     const old = look[column];
-    run(`UPDATE looks SET ${column} = ? WHERE id = ?`, saved.id, id);
-    deleteFile(old);
+    await run(`UPDATE looks SET ${column} = ? WHERE id = ?`, saved.id, id);
+    await deleteFile(old);
     return Response.json({ ok: true, id: saved.id });
   } catch (err) {
     if (err instanceof UploadError) return Response.json({ error: err.message }, { status: 400 });

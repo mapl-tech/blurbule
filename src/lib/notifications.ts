@@ -52,20 +52,20 @@ export function vapidKeys(): Keys {
   return keys;
 }
 
-export const unreadCount = (userId: string) =>
-  one<{ n: number }>("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL", userId)!.n;
+export const unreadCount = async (userId: string) =>
+  (await one<{ n: number }>("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL", userId))!.n;
 
 /** Sends one push message to every device the person turned notifications on for. Devices that have gone are forgotten. */
 export async function sendPush(userId: string, message: { title: string; body: string; url: string }) {
-  const subs = all<{ endpoint: string; p256dh: string; auth: string }>("SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?", userId);
+  const subs = await all<{ endpoint: string; p256dh: string; auth: string }>("SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?", userId);
   if (!subs.length) return;
   vapidKeys();
   await Promise.all(
     subs.map((s) =>
       webpush
         .sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(message), { TTL: 60 * 60 * 24 })
-        .catch((err: { statusCode?: number }) => {
-          if (err.statusCode === 404 || err.statusCode === 410) run("DELETE FROM push_subscriptions WHERE endpoint = ?", s.endpoint);
+        .catch(async (err: { statusCode?: number }) => {
+          if (err.statusCode === 404 || err.statusCode === 410) await run("DELETE FROM push_subscriptions WHERE endpoint = ?", s.endpoint);
         }),
     ),
   );
@@ -76,15 +76,15 @@ export async function sendPush(userId: string, message: { title: string; body: s
  * now match is told, once. Learners who join afterwards simply see the artist in their matches.
  */
 export async function notifyNewMatch(expertId: string) {
-  const expertFace = getFaceProfile(expertId, "artist");
-  const artist = one<{ name: string; hidden_at: string | null }>(
+  const expertFace = await getFaceProfile(expertId, "artist");
+  const artist = await one<{ name: string; hidden_at: string | null }>(
     "SELECT u.display_name AS name, p.hidden_at FROM users u LEFT JOIN expert_profiles p ON p.user_id = u.id WHERE u.id = ?",
     expertId,
   );
   // A hidden artist (bookings.hideArtist) isn't anyone's match until our team shows them again.
   if (!expertFace || !artist || artist.hidden_at) return;
   const expert = toMatchProfile(expertFace);
-  const learners = all<FaceProfileRow>(
+  const learners = await all<FaceProfileRow>(
     // Every learner's face but the artist's own: someone who learns and teaches is never their own match.
     "SELECT f.* FROM face_profiles f JOIN users u ON u.id = f.user_id WHERE f.side = 'learner' AND u.learner_since IS NOT NULL AND u.id != ?",
     expertId,
@@ -92,10 +92,10 @@ export async function notifyNewMatch(expertId: string) {
   for (const row of learners) {
     const { score } = matchScore(toMatchProfile(row), expert);
     if (score < SHORTLIST_THRESHOLD) continue;
-    const added = run(
+    const added = (await run(
       "INSERT OR IGNORE INTO notifications (id, user_id, kind, expert_id, score) VALUES (?, ?, 'new_match', ?, ?)",
       newId(), row.user_id, expertId, score,
-    ).changes;
+    )).changes;
     if (added) {
       await sendPush(row.user_id, {
         title: `Ping! ${artist.name} is a new Blurbule match`,
@@ -246,16 +246,16 @@ export function bookingNoticeText(
  */
 /** `reminder`: the reminder it is (lib/reminders.ts), kept with its email's copy. */
 export async function notifyBooking(kind: BookingNotice, bookingId: string, toUserId: string, opts: { mail?: boolean; reminder?: string } = {}) {
-  const b = one<{ starts_at: string; minutes: number; status: string; expert_id: string; user_id: string; move_asked_at: string | null; free_times_at: string | null; proposed_starts_at: string | null }>(
+  const b = await one<{ starts_at: string; minutes: number; status: string; expert_id: string; user_id: string; move_asked_at: string | null; free_times_at: string | null; proposed_starts_at: string | null }>(
     "SELECT starts_at, minutes, status, expert_id, user_id, move_asked_at, free_times_at, proposed_starts_at FROM bookings WHERE id = ?",
     bookingId,
   );
   if (!b) return;
   const toArtist = toUserId === b.expert_id;
-  const reader = one<{ timezone: string }>("SELECT timezone FROM users WHERE id = ?", toUserId);
-  const other = one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", toArtist ? b.user_id : b.expert_id);
+  const reader = await one<{ timezone: string }>("SELECT timezone FROM users WHERE id = ?", toUserId);
+  const other = await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", toArtist ? b.user_id : b.expert_id);
   if (!reader || !other) return;
-  run("INSERT INTO notifications (id, user_id, kind, booking_id) VALUES (?, ?, ?, ?)", newId(), toUserId, kind, bookingId);
+  await run("INSERT INTO notifications (id, user_id, kind, booking_id) VALUES (?, ?, ?, ?)", newId(), toUserId, kind, bookingId);
   const text = bookingNoticeText(kind, b, other.name, toArtist, reader.timezone);
   // By push on devices where they turned it on, and by email, so it reaches them either way.
   await Promise.all([
@@ -273,13 +273,13 @@ export async function notifyBooking(kind: BookingNotice, bookingId: string, toUs
  * `reminder`: the reminder it is (lib/reminders.ts), kept with the email's copy as evidence.
  */
 export async function notifyPayout(userId: string, notice: { title: string; body: string; path: string; ref?: string | null; reminder?: string }) {
-  run("INSERT INTO notifications (id, user_id, kind, title, body, path) VALUES (?, ?, 'payout', ?, ?, ?)", newId(), userId, notice.title, notice.body, notice.path);
+  await run("INSERT INTO notifications (id, user_id, kind, title, body, path) VALUES (?, ?, 'payout', ?, ?, ?)", newId(), userId, notice.title, notice.body, notice.path);
   await Promise.all([sendPush(userId, { title: notice.title, body: notice.body, url: notice.path }), mailPayoutNotice(userId, notice)]);
 }
 
 /** A notice with its own words and link, on the Notifications page and by push, but not by email: an email says it already. */
 export async function notifyQuiet(userId: string, notice: { title: string; body: string; path: string }) {
-  run("INSERT INTO notifications (id, user_id, kind, title, body, path) VALUES (?, ?, 'payout', ?, ?, ?)", newId(), userId, notice.title, notice.body, notice.path);
+  await run("INSERT INTO notifications (id, user_id, kind, title, body, path) VALUES (?, ?, 'payout', ?, ?, ?)", newId(), userId, notice.title, notice.body, notice.path);
   await sendPush(userId, { title: notice.title, body: notice.body, url: notice.path });
 }
 
@@ -288,14 +288,14 @@ export async function notifyQuiet(userId: string, notice: { title: string; body:
  * Notifications page and by push, and by email when it couldn't be used, since they'll need to upload it again.
  */
 export async function notifyLookVideo(lookId: string, outcome: "ready" | "failed", why?: string) {
-  const l = one<{ expert_id: string; title: string }>("SELECT expert_id, title FROM looks WHERE id = ?", lookId);
+  const l = await one<{ expert_id: string; title: string }>("SELECT expert_id, title FROM looks WHERE id = ?", lookId);
   if (!l) return;
   const text =
     outcome === "ready"
       ? { title: `Your video for “${l.title}” is ready`, body: "It’s been compressed for smooth streaming. Take a look, and check your steps still line up." }
       : { title: `Your video for “${l.title}” couldn’t be used`, body: why ?? "Please upload it again." };
   const path = `/studio/looks/${lookId}`;
-  run(
+  await run(
     "INSERT INTO notifications (id, user_id, kind, look_id, title, body, path) VALUES (?, ?, 'look_video', ?, ?, ?, ?)",
     newId(), l.expert_id, lookId, text.title, text.body, path,
   );
@@ -307,7 +307,7 @@ export async function notifyLookVideo(lookId: string, outcome: "ready" | "failed
  * On the Notifications page, by push and by email, since it changes what learners can see.
  */
 export async function notifyModeration(userId: string, notice: { title: string; body: string; path: string; lookId: string | null }) {
-  run(
+  await run(
     "INSERT INTO notifications (id, user_id, kind, look_id, title, body, path) VALUES (?, ?, 'moderation', ?, ?, ?, ?)",
     newId(), userId, notice.lookId, notice.title, notice.body, notice.path,
   );
@@ -323,7 +323,7 @@ export async function notifyModeration(userId: string, notice: { title: string; 
  * a button that fits (`label`). The same as notifyModeration, for learners as well as artists.
  */
 export async function notifyAccount(userId: string, notice: { title: string; body: string; path: string; label: string }) {
-  run(
+  await run(
     "INSERT INTO notifications (id, user_id, kind, look_id, title, body, path) VALUES (?, ?, 'moderation', NULL, ?, ?, ?)",
     newId(), userId, notice.title, notice.body, notice.path,
   );
@@ -342,12 +342,12 @@ export function lookNoticeText(kind: LookNotice, title: string, note: string | n
 
 /** Tells an artist our team verified one of their videos, or sent it back: on the Notifications page, by push and by email. */
 export async function notifyLookReview(lookId: string, kind: LookNotice) {
-  const l = one<{ expert_id: string; title: string; review_note: string | null }>(
+  const l = await one<{ expert_id: string; title: string; review_note: string | null }>(
     "SELECT expert_id, title, review_note FROM looks WHERE id = ?",
     lookId,
   );
   if (!l) return;
-  run("INSERT INTO notifications (id, user_id, kind, look_id) VALUES (?, ?, ?, ?)", newId(), l.expert_id, kind, lookId);
+  await run("INSERT INTO notifications (id, user_id, kind, look_id) VALUES (?, ?, ?, ?)", newId(), l.expert_id, kind, lookId);
   const text = lookNoticeText(kind, l.title, l.review_note);
   const path = `/studio/looks/${lookId}`;
   await Promise.all([sendPush(l.expert_id, { ...text, url: path }), mailLookReview(l.expert_id, text, path)]);

@@ -16,12 +16,12 @@ export const metadata = { title: "Edit post" };
 async function EditPost({ params }: { params: PageProps<"/admin/blog/[id]">["params"] }) {
   const admin = await requireUser(["admin"], "/admin/blog");
   const { id } = await params;
-  const post = one<PostRow>("SELECT * FROM blog_posts WHERE id = ?", id);
+  const post = await one<PostRow>("SELECT * FROM blog_posts WHERE id = ?", id);
   if (!post) notFound();
   const problems = checkPost(post, post.body);
   const { blocks, refs, words } = parseBody(post.body);
   // In the preview every post counts as out, so its links to other posts can be followed and checked.
-  const slugs = all<{ slug: string }>("SELECT slug FROM blog_posts").map((p) => p.slug);
+  const slugs = (await all<{ slug: string }>("SELECT slug FROM blog_posts")).map((p) => p.slug);
   const now = nowIso();
   const isOut = post.status === "scheduled" && post.publish_at! <= now;
   const isQueued = post.status === "scheduled" && !isOut;
@@ -63,7 +63,7 @@ async function EditPost({ params }: { params: PageProps<"/admin/blog/[id]">["par
               <div className="flex flex-col gap-4">
                 <h3 className="display display-4 text-ink">Approve it</h3>
                 <form action={approveBlogPost.bind(null, post.id, "next", undefined)}>
-                  <button className="btn btn-primary w-full">Approve for {postDate(nextSlot())}</button>
+                  <button className="btn btn-primary w-full">Approve for {postDate(await nextSlot())}</button>
                 </form>
                 <form action={approveBlogPost.bind(null, post.id, "now", undefined)}>
                   <button className="btn btn-secondary w-full">Publish now</button>

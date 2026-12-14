@@ -39,12 +39,12 @@ export async function subscribeToNewsletter(_prev: SubscribeState, formData: For
   const address = parsed.data;
   if (ON_PUBLIC_ADDRESS && isSampleEmail(address)) return { error: SAMPLE_EMAIL_ERROR };
   const ip = await clientIp();
-  if (recentAttempts(`newsletter-ip:${ip}`, 60) >= 10 || recentAttempts(`newsletter:${address}`, 24 * 60) >= 3) {
+  if (await recentAttempts(`newsletter-ip:${ip}`, 60) >= 10 || await recentAttempts(`newsletter:${address}`, 24 * 60) >= 3) {
     return { error: "That's a few tries in a short while. Look for our email in your inbox or spam folder, or try again tomorrow." };
   }
-  noteAttempt(`newsletter-ip:${ip}`);
-  noteAttempt(`newsletter:${address}`);
-  const token = requestSubscription(address);
+  await noteAttempt(`newsletter-ip:${ip}`);
+  await noteAttempt(`newsletter:${address}`);
+  const token = await requestSubscription(address);
   if (token) {
     const origin = await siteOrigin();
     after(() => sendEmail(confirmMessage(address, origin, token)));
@@ -54,12 +54,12 @@ export async function subscribeToNewsletter(_prev: SubscribeState, formData: For
 
 /** The button on the confirmation page (not the emailed link itself, which mail scanners open on their own). */
 export async function confirmNewsletter(token: string) {
-  confirmSubscription(token);
+  await confirmSubscription(token);
   redirect(`/newsletter/confirm?token=${encodeURIComponent(token)}`);
 }
 
 export async function leaveNewsletter(token: string) {
-  unsubscribe(token);
+  await unsubscribe(token);
   redirect("/newsletter/unsubscribe?done=1");
 }
 
@@ -76,12 +76,12 @@ export async function saveIssue(id: string, _prev: IssueState, formData: FormDat
   const me = await requireUser(["admin"]);
   const parsed = issueSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
-  const changed = run(
+  const changed = (await run(
     "UPDATE newsletter_issues SET subject = ?, intro = ? WHERE id = ? AND status IN ('ready','paused')",
     parsed.data.subject, parsed.data.intro, id,
-  ).changes;
+  )).changes;
   if (!Number(changed)) return { error: "This issue has started sending, so it can't be changed." };
-  logAdmin(me.id, "newsletter_edited", `Edited the newsletter issue “${parsed.data.subject}”`, { type: "issue", id });
+  await logAdmin(me.id, "newsletter_edited", `Edited the newsletter issue “${parsed.data.subject}”`, { type: "issue", id });
   refresh();
   return { saved: true };
 }
@@ -92,7 +92,7 @@ export async function saveIssue(id: string, _prev: IssueState, formData: FormDat
  */
 export async function approveIssue(id: string, when: "planned" | "now" | "at", formData?: FormData) {
   const admin = await requireUser(["admin"]);
-  const issue = one<{ send_at: string; subject: string }>("SELECT send_at, subject FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused')", id);
+  const issue = await one<{ send_at: string; subject: string }>("SELECT send_at, subject FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused')", id);
   if (!issue) return;
   let at = when === "now" ? nowIso() : issue.send_at;
   if (when === "at") {
@@ -102,15 +102,15 @@ export async function approveIssue(id: string, when: "planned" | "now" | "at", f
   }
   // A suggested time that has passed means as soon as it's approved.
   if (at < nowIso()) at = nowIso();
-  const approved = run(
+  const approved = (await run(
     "UPDATE newsletter_issues SET status = 'ready', send_at = ?, approved_at = ?, approved_by = ? WHERE id = ? AND status IN ('ready','paused')",
     at, nowIso(), admin.id, id,
-  ).changes;
+  )).changes;
   const now = at <= nowIso();
   if (Number(approved)) {
     const zone = adminZone(admin.timezone);
     const time = `${DateTime.fromISO(at).setZone(zone).setLocale("en-GB").toFormat("ccc d LLLL 'at' HH:mm")} ${zoneAbbr(zone, at)}`;
-    logAdmin(admin.id, "newsletter_approved", `Approved the newsletter issue “${issue.subject}” to go out ${now ? "now" : time}`, { type: "issue", id });
+    await logAdmin(admin.id, "newsletter_approved", `Approved the newsletter issue “${issue.subject}” to go out ${now ? "now" : time}`, { type: "issue", id });
   }
   if (now) after(() => newsletterTick());
   refresh();
@@ -119,19 +119,19 @@ export async function approveIssue(id: string, when: "planned" | "now" | "at", f
 /** Takes the approval back before it goes out: it waits for approval again. */
 export async function withdrawIssue(id: string) {
   const me = await requireUser(["admin"]);
-  const issue = one<{ subject: string }>("SELECT subject FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused') AND approved_at IS NOT NULL", id);
+  const issue = await one<{ subject: string }>("SELECT subject FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused') AND approved_at IS NOT NULL", id);
   if (!issue) return;
-  run("UPDATE newsletter_issues SET status = 'ready', approved_at = NULL, approved_by = NULL WHERE id = ? AND status IN ('ready','paused')", id);
-  logAdmin(me.id, "newsletter_withdrawn", `Withdrew the approval for the newsletter issue “${issue.subject}”`, { type: "issue", id });
+  await run("UPDATE newsletter_issues SET status = 'ready', approved_at = NULL, approved_by = NULL WHERE id = ? AND status IN ('ready','paused')", id);
+  await logAdmin(me.id, "newsletter_withdrawn", `Withdrew the approval for the newsletter issue “${issue.subject}”`, { type: "issue", id });
   refresh();
 }
 
 export async function refreshIssueItems(id: string) {
   const me = await requireUser(["admin"]);
-  const issue = one<{ subject: string }>("SELECT subject FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused')", id);
+  const issue = await one<{ subject: string }>("SELECT subject FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused')", id);
   if (!issue) return;
-  refreshIssue(id, await siteOrigin());
-  logAdmin(me.id, "newsletter_refreshed", `Added what’s new to the newsletter issue “${issue.subject}”`, { type: "issue", id });
+  await refreshIssue(id, await siteOrigin());
+  await logAdmin(me.id, "newsletter_refreshed", `Added what’s new to the newsletter issue “${issue.subject}”`, { type: "issue", id });
   refresh();
 }
 
@@ -141,10 +141,10 @@ export type BuildState = { message?: string } | undefined;
 export async function buildIssueNow(_prev: BuildState): Promise<BuildState> {
   const me = await requireUser(["admin"]);
   const month = new Date().toISOString().slice(0, 7);
-  if (one("SELECT 1 FROM newsletter_issues WHERE month = ?", month)) return { message: "This month's issue is already made." };
-  const issue = buildIssue(new Date(), { anyDay: true, origin: await siteOrigin() });
+  if (await one("SELECT 1 FROM newsletter_issues WHERE month = ?", month)) return { message: "This month's issue is already made." };
+  const issue = await buildIssue(new Date(), { anyDay: true, origin: await siteOrigin() });
   if (!issue) return { message: "There's nothing new since the last issue: no posts have gone out and no tutorials have been verified." };
-  logAdmin(me.id, "newsletter_made", `Made this month’s newsletter issue “${issue.subject}”`, { type: "issue", id: issue.id });
+  await logAdmin(me.id, "newsletter_made", `Made this month’s newsletter issue “${issue.subject}”`, { type: "issue", id: issue.id });
   refresh();
   return undefined;
 }
@@ -158,9 +158,9 @@ export type DeleteSubscriberState = { error?: string } | undefined;
 export async function deleteSubscriber(id: string, _prev: DeleteSubscriberState, formData: FormData): Promise<DeleteSubscriberState> {
   const me = await requireUser(["admin"]);
   if (formData.get("confirm") !== "yes") return { error: "Tick the box to confirm." };
-  const gone = Number(run("DELETE FROM newsletter_subscribers WHERE id = ?", id).changes);
+  const gone = Number((await run("DELETE FROM newsletter_subscribers WHERE id = ?", id)).changes);
   if (!gone) return { error: "This record has already been deleted." };
-  logAdmin(me.id, "newsletter_record_deleted", "Deleted a newsletter subscriber’s record (their address and dates) when they asked");
+  await logAdmin(me.id, "newsletter_record_deleted", "Deleted a newsletter subscriber’s record (their address and dates) when they asked");
   refresh();
   return undefined;
 }

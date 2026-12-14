@@ -20,13 +20,13 @@ export const metadata = { title: "Change the time" };
 async function Reschedule({ params }: { params: PageProps<"/sessions/[id]/reschedule">["params"] }) {
   const { id } = await params;
   const user = await requireUser(["learner"], `/sessions/${id}/reschedule`);
-  const b = getBooking(id);
+  const b = await getBooking(id);
   if (!b || b.user_id !== user.id) notFound();
   if (!canReschedule(b)) redirect(`/sessions/${id}`);
-  const artist = one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id)!;
+  const artist = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id))!;
   // Same length as booked; the artist's other open times (this booking's own time is taken by it).
-  const slots = openSlots(b.expert_id, b.minutes).filter((s) => s.startsAt !== b.starts_at);
-  const payment = b.payment_id ? getPayment(b.payment_id) : undefined;
+  const slots = (await openSlots(b.expert_id, b.minutes)).filter((s) => s.startsAt !== b.starts_at);
+  const payment = b.payment_id ? await getPayment(b.payment_id) : undefined;
   const when = (iso: string) => formatWhen(iso, user.timezone);
 
   return (

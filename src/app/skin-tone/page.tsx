@@ -29,7 +29,7 @@ export default function SkinTonePage(props: PageProps<"/skin-tone">) {
 async function Finder({ searchParams }: { searchParams: PageProps<"/skin-tone">["searchParams"] }) {
   const sp = await searchParams;
   const user = await getCurrentUser();
-  const profile = user ? getFaceProfile(user.id, profileSide(user)) : undefined;
+  const profile = user ? await getFaceProfile(user.id, profileSide(user)) : undefined;
   // "Find my shade" for a learner who has a face profile: where their shade is. The finder is still theirs to use from
   // there ("Check my shade with a photo"), or from any link that carries shades.
   if (profile && profileSide(user!) === "learner" && sp.check !== "1" && !sp.depth) redirect("/profile");

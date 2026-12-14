@@ -77,17 +77,17 @@ function otherSide(side: Side, both: boolean, staff: boolean): Portal["other"] {
  * One side's portal. Per request: the header and the side menu both ask, and the counts are read once. `both`: they're
  * on both sides, so the menu offers the switch; `staff`: an admin, who has no artist side to add.
  */
-export const getPortal = cache((userId: string, side: Side, both = false, staff = false): Portal => {
+export const getPortal = cache(async (userId: string, side: Side, both = false, staff = false): Promise<Portal> => {
   const now = new Date().toISOString();
   const other = otherSide(side, both, staff);
   if (side === "artist") {
-    const c = one<{ sessions: number; unread: number }>(
+    const c = (await one<{ sessions: number; unread: number }>(
       `SELECT (SELECT COUNT(*) FROM bookings WHERE expert_id = ? AND status IN ('confirmed','requested') AND ends_at > ?) AS sessions,
               (SELECT COUNT(*) FROM notifications n WHERE n.user_id = ? AND n.read_at IS NULL AND ${noticeSideSql("artist")}) AS unread`,
       userId,
       now,
       userId,
-    )!;
+    ))!;
     return {
       kind: "artist",
       title: ARTIST_PORTAL,
@@ -109,13 +109,13 @@ export const getPortal = cache((userId: string, side: Side, both = false, staff 
       other,
     };
   }
-  const c = one<{ sessions: number; unread: number }>(
+  const c = (await one<{ sessions: number; unread: number }>(
     `SELECT (SELECT COUNT(*) FROM bookings WHERE user_id = ? AND status IN ('confirmed','requested') AND ends_at > ?) AS sessions,
             (SELECT COUNT(*) FROM notifications n WHERE n.user_id = ? AND n.read_at IS NULL AND ${noticeSideSql("learner")}) AS unread`,
     userId,
     now,
     userId,
-  )!;
+  ))!;
   const you: PortalLink[] = [
     { href: "/profile", label: "Face profile", icon: "face" },
     { href: "/account", label: "Account", icon: "account" },

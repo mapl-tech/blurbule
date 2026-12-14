@@ -17,13 +17,13 @@ export const metadata = { title: "Receipt" };
 async function Receipt({ params }: { params: PageProps<"/payments/[id]">["params"] }) {
   const { id } = await params;
   const user = await requireUser(undefined, `/payments/${id}`);
-  const p = learnerPayment(user.id, id);
+  const p = await learnerPayment(user.id, id);
   if (!p) notFound();
   const state = paymentState(p);
   // The learner's checklist, and reporting a problem (components/LearnerCheckSection.tsx): within 72 hours of buying a
   // tutorial or of the session.
-  const payment = getPayment(p.id)!;
-  const until = reportDeadline(payment);
+  const payment = (await getPayment(p.id))!;
+  const until = await reportDeadline(payment);
   const upcoming =
     p.kind === "live" && !until && (payment.status === "paid" || payment.status === "authorized") && !!p.session_starts && p.session_starts > nowIso();
 
@@ -58,7 +58,7 @@ async function Receipt({ params }: { params: PageProps<"/payments/[id]">["params
           <p className="notice notice-success mt-5">
             {state.label === "Refunded"
               ? `Refunded in full: ${formatUsd(p.refunded_cents)}`
-              : one("SELECT 1 FROM refunds WHERE payment_id = ? AND admin_id IS NOT NULL", p.id)
+              : await one("SELECT 1 FROM refunds WHERE payment_id = ? AND admin_id IS NOT NULL", p.id)
                 ? `Refunded: ${formatUsd(p.refunded_cents)}`
                 : `Refunded: ${formatUsd(p.refunded_cents)}, what you paid less the ${formatUsd(p.total_cents - p.refunded_cents)} cancellation fee`}
             {p.refunded_at ? `, on ${formatDay(p.refunded_at, user.timezone)}.` : "."} It goes back to the card you paid with, and can

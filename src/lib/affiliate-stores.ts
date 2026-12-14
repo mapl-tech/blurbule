@@ -68,7 +68,7 @@ type Store = StoreRow & { looks: Map<string, string>; people: Set<string>; siteU
 const byUse = (m: Map<string, number>) => [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k]) => k);
 
 /** Every store, the most links first. */
-export function storeRecord(): StoreRow[] {
+export async function storeRecord(): Promise<StoreRow[]> {
   const codes = new Map(affiliateStatus().map((a) => [a.id, a]));
   const stores = new Map<string, Store>();
   const add = (key: string, retailer: (typeof RETAILERS)[number] | null): Store => {
@@ -100,7 +100,7 @@ export function storeRecord(): StoreRow[] {
   };
   for (const r of RETAILERS) add(r.name, r);
 
-  const links = all<LinkRow>(
+  const links = await all<LinkRow>(
     `SELECT p.look_id, l.expert_id, l.status AS look_status, p.clean_url, p.submitted_url, p.retailer, p.verify_status, p.created_at
        FROM look_products p JOIN looks l ON l.id = p.look_id
       WHERE l.removed_at IS NULL AND l.left_at IS NULL`,
@@ -127,7 +127,7 @@ export function storeRecord(): StoreRow[] {
     }
   }
 
-  const notes = new Map(all<{ store: string; note: string }>("SELECT store, note FROM store_notes").map((n) => [n.store, n.note]));
+  const notes = new Map((await all<{ store: string; note: string }>("SELECT store, note FROM store_notes")).map((n) => [n.store, n.note]));
   return [...stores.values()]
     .map(({ looks, people, siteUses, names, ...s }) => ({
       ...s,
@@ -148,21 +148,21 @@ export const storeLabel = (s: Pick<StoreRow, "key" | "name" | "partner">) => (s.
  * Saves our team's note on a store, or clears it when it's left empty. Says what changed, for the activity log: nothing
  * when it's the note already there.
  */
-export function setStoreNote(key: string, text: string, adminId: string): { error: string } | { key: string; label: string; note: string; changed: boolean } {
+export async function setStoreNote(key: string, text: string, adminId: string): Promise<{ error: string } | { key: string; label: string; note: string; changed: boolean }> {
   const note = text.replace(/\s+/g, " ").trim();
   if (note.length > STORE_NOTE_MAX) return { error: `Keep the note to ${STORE_NOTE_MAX} characters.` };
-  const store = storeRecord().find((s) => s.key === key);
+  const store = (await storeRecord()).find((s) => s.key === key);
   if (!store) return { error: "This store isn’t on the list any more. Refresh the page." };
   const label = storeLabel(store);
   if (note === store.note) return { key, label, note, changed: false };
   if (note) {
-    run(
+    await run(
       `INSERT INTO store_notes (store, note, updated_by, updated_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (store) DO UPDATE SET note = excluded.note, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
       key, note, adminId, nowIso(),
     );
   } else {
-    run("DELETE FROM store_notes WHERE store = ?", key);
+    await run("DELETE FROM store_notes WHERE store = ?", key);
   }
   return { key, label, note, changed: true };
 }

@@ -39,17 +39,17 @@ export const tidyNote = (text: string, max = 600) => {
   return t && !/[.!?]$/.test(t) ? `${t}.` : t;
 };
 
-const firstName = (userId: string, fallback: string) => one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", userId)?.name ?? fallback;
+const firstName = async (userId: string, fallback: string) => (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", userId))?.name ?? fallback;
 
-export const fixForReport = (reportId: string) => one<FixRequest>("SELECT * FROM fix_requests WHERE report_id = ?", reportId);
-export const fixForDispute = (disputeId: string) => one<FixRequest>("SELECT * FROM fix_requests WHERE dispute_id = ?", disputeId);
+export const fixForReport = async (reportId: string) => await one<FixRequest>("SELECT * FROM fix_requests WHERE report_id = ?", reportId);
+export const fixForDispute = async (disputeId: string) => await one<FixRequest>("SELECT * FROM fix_requests WHERE dispute_id = ?", disputeId);
 
 /** Where a fix stands: waiting for the artist, waiting for our team to check it, or done with. */
 export const fixStage = (f: FixRequest | undefined) => (!f ? null : f.closed_at ? "closed" : f.ready_at ? "checking" : "fixing");
 
 /** The fixes still open on one of an artist's looks, soonest due first, for its page in the studio. */
-export function openFixesForLook(lookId: string, artistId: string) {
-  return all<FixRequest & { learner: string; dispute: number }>(
+export async function openFixesForLook(lookId: string, artistId: string) {
+  return await all<FixRequest & { learner: string; dispute: number }>(
     `SELECT f.*, u.display_name AS learner, f.dispute_id IS NOT NULL AS dispute
        FROM fix_requests f JOIN payments p ON p.id = f.payment_id JOIN users u ON u.id = p.user_id
       WHERE f.look_id = ? AND p.expert_id = ? AND f.closed_at IS NULL
@@ -64,24 +64,24 @@ export function openFixesForLook(lookId: string, artistId: string) {
  * told what happens if they don't, and so is the learner (who may be waiting on their bank, for a dispute).
  */
 export async function requestFix(f: { paymentId: string; reportId?: string; disputeId?: string; adminId: string; note: string }): Promise<Result> {
-  const p = getPayment(f.paymentId);
+  const p = await getPayment(f.paymentId);
   if (!p || p.kind !== "video") return { error: "Only a tutorial can be fixed." };
   const text = tidyNote(f.note);
   if (text.length < 10) return { error: "Tell the artist what to fix, in a sentence or two." };
-  if ((f.reportId && fixForReport(f.reportId)) || (f.disputeId && fixForDispute(f.disputeId))) return { error: "The artist has already been asked to fix it." };
+  if ((f.reportId && await fixForReport(f.reportId)) || (f.disputeId && await fixForDispute(f.disputeId))) return { error: "The artist has already been asked to fix it." };
   const now = new Date();
   const due = new Date(now.getTime() + FIX_HOURS * 3_600_000).toISOString();
   const added = Number(
-    run(
+    (await run(
       `INSERT OR IGNORE INTO fix_requests (id, look_id, payment_id, report_id, dispute_id, note, asked_by, asked_at, due_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       newId(), p.ref_id, p.id, f.reportId ?? null, f.disputeId ?? null, text, f.adminId, now.toISOString(), due,
-    ).changes,
+    )).changes,
   );
   if (!added) return { error: "The artist has already been asked to fix it." };
-  const title = one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id)?.title ?? "your tutorial";
-  const learner = firstName(p.user_id, "The learner");
-  const artist = firstName(p.expert_id, "The artist");
+  const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title ?? "your tutorial";
+  const learner = await firstName(p.user_id, "The learner");
+  const artist = await firstName(p.expert_id, "The artist");
   const ifNot = f.disputeId
     ? `If you don’t, and their bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card payment’s cost and the bank’s fees, charged to your card.`
     : `If you don’t, ${learner} gets a full refund, you aren’t paid for this sale, and you owe the card payment’s cost.`;
@@ -107,24 +107,24 @@ export async function requestFix(f: { paymentId: string; reportId?: string; disp
  */
 export async function markFixReady(lookId: string, artistId: string, note: string): Promise<Result> {
   const now = nowIso();
-  const waiting = openFixesForLook(lookId, artistId).filter((f) => !f.ready_at);
+  const waiting = (await openFixesForLook(lookId, artistId)).filter((f) => !f.ready_at);
   if (!waiting.length) return { error: "Nothing on this look is waiting for a fix." };
   const inTime = waiting.filter((f) => f.due_at > now);
   if (!inTime.length) return { error: `The ${FIX_HOURS} hours to fix it are up.` };
-  if (videoJobState(lookId).processing) return { error: "Your new video is still being prepared. Tell us it’s ready once it has finished." };
+  if ((await videoJobState(lookId)).processing) return { error: "Your new video is still being prepared. Tell us it’s ready once it has finished." };
   const text = tidyNote(note);
-  const videoAt = one<{ at: string }>("SELECT f.created_at AS at FROM looks l JOIN files f ON f.id = l.video_file WHERE l.id = ?", lookId)?.at;
+  const videoAt = (await one<{ at: string }>("SELECT f.created_at AS at FROM looks l JOIN files f ON f.id = l.video_file WHERE l.id = ?", lookId))?.at;
   const firstAsked = inTime.reduce((a, f) => (f.asked_at < a ? f.asked_at : a), inTime[0].asked_at);
   const newVideo = !!videoAt && videoAt >= firstAsked;
   if (!newVideo && text.length < 10) return { error: "Upload the new video first. If it didn’t need one, tell us why in the box." };
   for (const f of inTime) {
-    run("UPDATE fix_requests SET ready_at = ?, ready_note = ?, new_video = ? WHERE id = ? AND ready_at IS NULL AND closed_at IS NULL", now, text || null, newVideo ? 1 : 0, f.id);
+    await run("UPDATE fix_requests SET ready_at = ?, ready_note = ?, new_video = ? WHERE id = ? AND ready_at IS NULL AND closed_at IS NULL", now, text || null, newVideo ? 1 : 0, f.id);
   }
-  const title = one<{ title: string }>("SELECT title FROM looks WHERE id = ?", lookId)?.title ?? "A tutorial";
+  const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", lookId))?.title ?? "A tutorial";
   await mailTeamAlert(
     "An artist says their tutorial is fixed",
     [
-      `${firstName(artistId, "The artist")} says “${title}” is ready to check, ${newVideo ? "with a new video" : "without a new video"}.`,
+      `${await firstName(artistId, "The artist")} says “${title}” is ready to check, ${newVideo ? "with a new video" : "without a new video"}.`,
       text ? `They wrote: ${text}` : "They didn’t add a note.",
       inTime.some((f) => f.dispute_id)
         ? "It’s about a bank dispute: if it’s fixed, send the bank the new video as evidence in Stripe’s dashboard."
@@ -137,11 +137,11 @@ export async function markFixReady(lookId: string, artistId: string, note: strin
 }
 
 /** Closes a fix with how it ended. Once. */
-export function closeFix(fixId: string, outcome: NonNullable<FixRequest["outcome"]>) {
-  return Number(run("UPDATE fix_requests SET outcome = ?, closed_at = ? WHERE id = ? AND closed_at IS NULL", outcome, nowIso(), fixId).changes) > 0;
+export async function closeFix(fixId: string, outcome: NonNullable<FixRequest["outcome"]>) {
+  return Number((await run("UPDATE fix_requests SET outcome = ?, closed_at = ? WHERE id = ? AND closed_at IS NULL", outcome, nowIso(), fixId)).changes) > 0;
 }
 
 /** Fixes whose time is up with no answer from the artist. */
-export function lapsedFixes() {
-  return all<FixRequest>("SELECT * FROM fix_requests WHERE closed_at IS NULL AND ready_at IS NULL AND due_at <= ?", nowIso());
+export async function lapsedFixes() {
+  return await all<FixRequest>("SELECT * FROM fix_requests WHERE closed_at IS NULL AND ready_at IS NULL AND due_at <= ?", nowIso());
 }

@@ -42,7 +42,7 @@ async function Overview() {
   await settleBookings();
   const now = nowIso();
 
-  const profile = getFaceProfile(user.id, "learner");
+  const profile = await getFaceProfile(user.id, "learner");
   const features = profile ? parseJson<PartialFeatureSet>(profile.features, {}) : {};
   const face = profile
     ? [
@@ -55,21 +55,21 @@ async function Overview() {
         .join(", ")
     : null;
 
-  const upcoming = all<Upcoming>(
+  const upcoming = await all<Upcoming>(
     `SELECT b.*, u.display_name AS name FROM bookings b JOIN users u ON u.id = b.expert_id
       WHERE b.user_id = ? AND b.status IN ('confirmed','requested') AND b.ends_at > ? ORDER BY b.starts_at LIMIT 3`,
     user.id,
     now,
   );
-  const watching = all<Watching>(
+  const watching = await all<Watching>(
     `SELECT l.id, l.title, u.display_name AS name, l.photo_front AS after
        FROM purchases p JOIN looks l ON l.id = p.look_id JOIN users u ON u.id = l.expert_id
       WHERE p.user_id = ? ORDER BY COALESCE(p.last_viewed_at, p.created_at) DESC LIMIT 3`,
     user.id,
   );
-  const saved = pickedArtists(profile ? toMatchProfile(profile) : null, user.id, "saved").slice(0, 4);
-  const payments = learnerPayments(user.id, 3);
-  const news = all<News>(
+  const saved = (await pickedArtists(profile ? toMatchProfile(profile) : null, user.id, "saved")).slice(0, 4);
+  const payments = await learnerPayments(user.id, 3);
+  const news = await all<News>(
     // The learner side's notices only (someone who also teaches has theirs in the studio), and no new match with an
     // artist who's hidden since (bookings.hideArtist).
     `SELECT n.id, n.kind, n.read_at, n.expert_id, n.booking_id, n.score, b.starts_at, b.minutes, b.status, u.display_name AS name

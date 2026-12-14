@@ -26,7 +26,7 @@ async function Frame({ children, side }: { children: ReactNode; side?: Side }) {
   const user = await getCurrentUser();
   if (!user) return children;
   const current = await currentSide(user, side);
-  const portal = getPortal(user.id, current, user.learns && user.teaches, user.role === "admin");
+  const portal = await getPortal(user.id, current, user.learns && user.teaches, user.role === "admin");
   return (
     <div className="portal">
       <aside className="portal-side">
@@ -35,7 +35,7 @@ async function Frame({ children, side }: { children: ReactNode; side?: Side }) {
       <div className="portal-main">
         {!user.email_verified_at && <ConfirmEmailNote email={user.email} artist={current === "artist"} />}
         {/* Payment details that need them (a payout sent back, a card declined or expiring): until they're fixed. */}
-        {current === "artist" && user.teaches && <PaymentNote issues={paymentIssues(user.id)} />}
+        {current === "artist" && user.teaches && <PaymentNote issues={await paymentIssues(user.id)} />}
         {children}
       </div>
     </div>

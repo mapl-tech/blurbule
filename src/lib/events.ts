@@ -25,7 +25,7 @@ async function origin() {
 export async function logEvent(subject: EventSubject, subjectId: string, kind: string, actorId: string | null, detail?: Record<string, unknown>) {
   try {
     const { ip, ua } = actorId ? await origin() : { ip: null, ua: null };
-    run(
+    await run(
       "INSERT INTO events (id, subject, subject_id, kind, actor_id, detail, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       newId(), subject, subjectId, kind, actorId, detail ? JSON.stringify(detail) : null, ip, ua,
     );

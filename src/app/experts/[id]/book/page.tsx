@@ -25,13 +25,13 @@ async function Book({ params, searchParams }: { params: PageProps<"/experts/[id]
   const sp = await searchParams;
   const lookParam = typeof sp.look === "string" ? sp.look : "";
   const user = await requireUser(["learner"], `/experts/${id}/book${lookParam ? `?look=${lookParam}` : ""}`);
-  const expert = getExpertCard(id);
+  const expert = await getExpertCard(id);
   // Nobody books a session with themselves.
   if (!expert || id === user.id || !expert.live_enabled) notFound();
   const first = expert.name;
 
   if (!lookParam) {
-    const looks = all<{ id: string; title: string; photo_before: string | null; photo_front: string | null; live_minutes: number; live_price_cents: number }>(
+    const looks = await all<{ id: string; title: string; photo_before: string | null; photo_front: string | null; live_minutes: number; live_price_cents: number }>(
       `SELECT l.id, l.title, l.photo_before, l.photo_front, l.live_minutes, l.live_price_cents FROM looks l
         WHERE l.expert_id = ? AND ${LIVE_LOOK} AND l.removed_at IS NULL AND l.held_at IS NULL AND l.hidden_at IS NULL
         ORDER BY l.live_price_cents, l.published_at DESC`,
@@ -67,10 +67,10 @@ async function Book({ params, searchParams }: { params: PageProps<"/experts/[id]
     );
   }
 
-  const look = liveLook(lookParam);
+  const look = await liveLook(lookParam);
   if (!look || look.expert_id !== id) notFound();
   await settleBookings();
-  const slots = openSlots(id, look.live_minutes);
+  const slots = await openSlots(id, look.live_minutes);
   const total = formatUsd(splitFees(look.live_price_cents).totalCents);
 
   return (

@@ -25,7 +25,7 @@ export function cleanNote(raw: unknown) {
  * Sessions already booked still go ahead.
  */
 export async function suspendAccount(userId: string, note: string, adminId: string) {
-  const u = one<{ suspended_at: string | null; artist_since: string | null; hidden: number | null }>(
+  const u = await one<{ suspended_at: string | null; artist_since: string | null; hidden: number | null }>(
     "SELECT u.suspended_at, u.artist_since, (SELECT e.hidden_at IS NOT NULL FROM expert_profiles e WHERE e.user_id = u.id) AS hidden FROM users u WHERE u.id = ? AND u.role != 'admin'",
     userId,
   );
@@ -33,11 +33,11 @@ export async function suspendAccount(userId: string, note: string, adminId: stri
   const now = nowIso();
   // Hidden by the suspension only if they weren't hidden already, so lifting it doesn't undo another reason.
   const hide = !!u.artist_since && !u.hidden;
-  tx(() => {
-    run("UPDATE users SET suspended_at = ?, suspended_note = ?, suspend_hid = ? WHERE id = ?", now, note, hide ? 1 : 0, userId);
-    if (hide) run("UPDATE expert_profiles SET hidden_at = ?, hidden_booking_id = NULL, hidden_note = ? WHERE user_id = ?", now, `Account suspended: ${note}`, userId);
+  await tx(async () => {
+    await run("UPDATE users SET suspended_at = ?, suspended_note = ?, suspend_hid = ? WHERE id = ?", now, note, hide ? 1 : 0, userId);
+    if (hide) await run("UPDATE expert_profiles SET hidden_at = ?, hidden_booking_id = NULL, hidden_note = ? WHERE user_id = ?", now, `Account suspended: ${note}`, userId);
   });
-  logAdmin(adminId, "account_suspended", `Account suspended: ${note}`, { type: "user", id: userId });
+  await logAdmin(adminId, "account_suspended", `Account suspended: ${note}`, { type: "user", id: userId });
   await notifyAccount(userId, {
     title: "Your Blurbule account is suspended",
     body: `${note} You can still sign in and watch what you bought, but you can’t buy, book${u.artist_since ? " or sell, and learners can’t see your artist page" : ""} for now. Sessions already booked still go ahead. Reply to our email to tell us your side.`,
@@ -49,13 +49,13 @@ export async function suspendAccount(userId: string, note: string, adminId: stri
 
 /** Lifts a suspension: they can buy, book and sell again, and an artist the suspension hid is shown again. */
 export async function unsuspendAccount(userId: string, adminId: string) {
-  const u = one<{ suspended_at: string | null; suspend_hid: number }>("SELECT suspended_at, suspend_hid FROM users WHERE id = ?", userId);
+  const u = await one<{ suspended_at: string | null; suspend_hid: number }>("SELECT suspended_at, suspend_hid FROM users WHERE id = ?", userId);
   if (!u?.suspended_at) return false;
-  tx(() => {
-    run("UPDATE users SET suspended_at = NULL, suspended_note = NULL, suspend_hid = 0 WHERE id = ?", userId);
-    if (u.suspend_hid) run("UPDATE expert_profiles SET hidden_at = NULL, hidden_booking_id = NULL, hidden_note = NULL WHERE user_id = ?", userId);
+  await tx(async () => {
+    await run("UPDATE users SET suspended_at = NULL, suspended_note = NULL, suspend_hid = 0 WHERE id = ?", userId);
+    if (u.suspend_hid) await run("UPDATE expert_profiles SET hidden_at = NULL, hidden_booking_id = NULL, hidden_note = NULL WHERE user_id = ?", userId);
   });
-  logAdmin(adminId, "account_unsuspended", "Suspension lifted", { type: "user", id: userId });
+  await logAdmin(adminId, "account_unsuspended", "Suspension lifted", { type: "user", id: userId });
   await notifyAccount(userId, {
     title: "Your Blurbule account is back to normal",
     body: "Our team has lifted the suspension. You can buy, book and sell on Blurbule again.",
@@ -66,26 +66,26 @@ export async function unsuspendAccount(userId: string, adminId: string) {
 }
 
 /** Why someone can't buy or book right now, in their words: null when they can. */
-export function suspendedNote(userId: string) {
-  const u = one<{ suspended_at: string | null; suspended_note: string | null }>("SELECT suspended_at, suspended_note FROM users WHERE id = ?", userId);
+export async function suspendedNote(userId: string) {
+  const u = await one<{ suspended_at: string | null; suspended_note: string | null }>("SELECT suspended_at, suspended_note FROM users WHERE id = ?", userId);
   return u?.suspended_at ? `Your account is suspended, so you can’t buy or book for now. ${u.suspended_note ?? ""} Reply to our email if you’d like to tell us your side.`.replace(/\s+/g, " ").trim() : null;
 }
 
 // --- A tutorial listing ------------------------------------------------------------------------------------------------
 
 type ListingLook = { id: string; expert_id: string; title: string; status: string; removed_at: string | null; held_at: string | null; hidden_at: string | null; left_at: string | null; sold: number };
-const listing = (lookId: string) =>
-  one<ListingLook>(
+const listing = async (lookId: string) =>
+  await one<ListingLook>(
     "SELECT l.id, l.expert_id, l.title, l.status, l.removed_at, l.held_at, l.hidden_at, l.left_at, EXISTS (SELECT 1 FROM purchases p WHERE p.look_id = l.id) AS sold FROM looks l WHERE l.id = ?",
     lookId,
   );
 
 /** Hides a published tutorial (an unpaid listing, say) until our team shows it again. Buyers keep it. */
 export async function hideListing(lookId: string, note: string, adminId: string) {
-  const l = listing(lookId);
+  const l = await listing(lookId);
   if (!l || l.status !== "published" || l.hidden_at || l.removed_at || l.held_at || !note) return false;
-  run("UPDATE looks SET status = 'draft', hidden_at = ?, hidden_note = ? WHERE id = ? AND status = 'published'", nowIso(), note, lookId);
-  logAdmin(adminId, "look_hidden", `“${l.title}” hidden: ${note}`, { type: "look", id: lookId });
+  await run("UPDATE looks SET status = 'draft', hidden_at = ?, hidden_note = ? WHERE id = ? AND status = 'published'", nowIso(), note, lookId);
+  await logAdmin(adminId, "look_hidden", `“${l.title}” hidden: ${note}`, { type: "look", id: lookId });
   await notifyAccount(l.expert_id, {
     title: `“${l.title}” is hidden for now`,
     body: `${note} Learners can’t find or buy it until our team shows it again. Learners who bought it can still watch it.`,
@@ -97,10 +97,10 @@ export async function hideListing(lookId: string, note: string, adminId: string)
 
 /** Shows a tutorial our team hid: back on sale, as it was. */
 export async function showListing(lookId: string, adminId: string) {
-  const l = listing(lookId);
+  const l = await listing(lookId);
   if (!l?.hidden_at) return false;
-  run("UPDATE looks SET status = 'published', hidden_at = NULL, hidden_note = NULL WHERE id = ?", lookId);
-  logAdmin(adminId, "look_shown", `“${l.title}” shown again`, { type: "look", id: lookId });
+  await run("UPDATE looks SET status = 'published', hidden_at = NULL, hidden_note = NULL WHERE id = ?", lookId);
+  await logAdmin(adminId, "look_shown", `“${l.title}” shown again`, { type: "look", id: lookId });
   await notifyAccount(l.expert_id, {
     title: `“${l.title}” is back on sale`,
     body: "Our team has shown it again: learners can find and unlock it as before.",
@@ -115,23 +115,23 @@ export async function showListing(lookId: string, adminId: string) {
  * learner bought is never deleted: they keep watching it, so our team takes it down instead.
  */
 export async function deleteListing(lookId: string, note: string, adminId: string) {
-  const l = listing(lookId);
+  const l = await listing(lookId);
   if (!l || l.sold || l.left_at || !note) return false;
-  const row = one<{ photo_before: string | null; photo_front: string | null; photo_left: string | null; photo_right: string | null; video_file: string | null }>(
+  const row = (await one<{ photo_before: string | null; photo_front: string | null; photo_left: string | null; photo_right: string | null; video_file: string | null }>(
     "SELECT photo_before, photo_front, photo_left, photo_right, video_file FROM looks WHERE id = ?",
     lookId,
-  )!;
+  ))!;
   const files = [
     row.photo_before, row.photo_front, row.photo_left, row.photo_right, row.video_file,
-    ...all<{ id: string | null }>("SELECT source_file AS id FROM video_jobs WHERE look_id = ?", lookId).map((j) => j.id),
+    ...(await all<{ id: string | null }>("SELECT source_file AS id FROM video_jobs WHERE look_id = ?", lookId)).map((j) => j.id),
   ].flatMap((id) => (id ? [id] : []));
   // Checkouts started for it and never paid can't be finished now.
-  tx(() => {
-    run("UPDATE payments SET status = 'expired' WHERE kind = 'video' AND ref_id = ? AND status = 'pending'", lookId);
-    run("DELETE FROM looks WHERE id = ?", lookId);
+  await tx(async () => {
+    await run("UPDATE payments SET status = 'expired' WHERE kind = 'video' AND ref_id = ? AND status = 'pending'", lookId);
+    await run("DELETE FROM looks WHERE id = ?", lookId);
   });
-  for (const id of new Set(files)) deleteFile(id);
-  logAdmin(adminId, "look_deleted", `“${l.title}” deleted: ${note}`, { type: "user", id: l.expert_id });
+  for (const id of new Set(files)) await deleteFile(id);
+  await logAdmin(adminId, "look_deleted", `“${l.title}” deleted: ${note}`, { type: "user", id: l.expert_id });
   await notifyAccount(l.expert_id, {
     title: `Our team deleted “${l.title}”`,
     body: `${note} The tutorial, its photos and its video are gone from Blurbule. Nobody had bought it. Reply to our email if you think we got this wrong.`,
@@ -148,15 +148,15 @@ export async function deleteListing(lookId: string, note: string, adminId: strin
  * they retake it"). A learner sees no matches, and an artist isn't shown to learners, until they take a new one.
  */
 export async function deleteFacePhoto(userId: string, side: "learner" | "artist", note: string, adminId: string) {
-  const f = one<{ photo_front: string | null; photo_left: string | null; photo_right: string | null }>(
+  const f = await one<{ photo_front: string | null; photo_left: string | null; photo_right: string | null }>(
     "SELECT photo_front, photo_left, photo_right FROM face_profiles WHERE user_id = ? AND side = ?",
     userId,
     side,
   );
   if (!f || !note) return false;
-  run("DELETE FROM face_profiles WHERE user_id = ? AND side = ?", userId, side);
-  for (const id of [f.photo_front, f.photo_left, f.photo_right]) deleteFile(id);
-  logAdmin(adminId, "face_photo_deleted", `${side === "artist" ? "Artist" : "Learner"} face photo deleted: ${note}`, { type: "user", id: userId });
+  await run("DELETE FROM face_profiles WHERE user_id = ? AND side = ?", userId, side);
+  for (const id of [f.photo_front, f.photo_left, f.photo_right]) await deleteFile(id);
+  await logAdmin(adminId, "face_photo_deleted", `${side === "artist" ? "Artist" : "Learner"} face photo deleted: ${note}`, { type: "user", id: userId });
   await notifyAccount(userId, {
     title: "Please take a new face photo",
     body:
@@ -171,8 +171,8 @@ export async function deleteFacePhoto(userId: string, side: "learner" | "artist"
 
 // --- A tutorial's Verified badge (the user, 2026-12-13) ----------------------------------------------------------------
 
-const badgeLook = (lookId: string) =>
-  one<{ id: string; title: string; video_file: string | null; status: string; review_status: string }>(
+const badgeLook = async (lookId: string) =>
+  await one<{ id: string; title: string; video_file: string | null; status: string; review_status: string }>(
     "SELECT id, title, video_file, status, review_status FROM looks WHERE id = ?",
     lookId,
   );
@@ -182,30 +182,30 @@ const badgeLook = (lookId: string) =>
  * stays off, whoever ticks their checklist next, until our team puts it back; a new video can earn it again. Nobody is
  * told: the note says why, in the activity log.
  */
-export function removeBadge(lookId: string, note: string, adminId: string) {
-  const l = badgeLook(lookId);
-  if (!l?.video_file || !note || verifiedBadgeState(l).state !== "awarded") return false;
-  const done = run(
+export async function removeBadge(lookId: string, note: string, adminId: string) {
+  const l = await badgeLook(lookId);
+  if (!l?.video_file || !note || (await verifiedBadgeState(l)).state !== "awarded") return false;
+  const done = await run(
     `UPDATE looks SET badge_removed_at = ?, badge_removed_by = ?, badge_removed_video = ?, badge_removed_note = ?
       WHERE id = ? AND video_file = ? AND (badge_removed_at IS NULL OR badge_removed_video IS NOT video_file)`,
     nowIso(), adminId, l.video_file, note, lookId, l.video_file,
   );
   if (!done.changes) return false;
-  logAdmin(adminId, "look_badge_removed", `Verified badge removed from “${l.title}”: ${note}`, { type: "look", id: lookId });
+  await logAdmin(adminId, "look_badge_removed", `Verified badge removed from “${l.title}”: ${note}`, { type: "look", id: lookId });
   return true;
 }
 
 /** Puts back a Verified badge our team removed: the tutorial has it again if a learner's checklist still earns it. */
-export function restoreBadge(lookId: string, adminId: string) {
-  const l = badgeLook(lookId);
-  if (!l || verifiedBadgeState(l).state !== "removed") return false;
-  const done = run(
+export async function restoreBadge(lookId: string, adminId: string) {
+  const l = await badgeLook(lookId);
+  if (!l || (await verifiedBadgeState(l)).state !== "removed") return false;
+  const done = await run(
     "UPDATE looks SET badge_removed_at = NULL, badge_removed_by = NULL, badge_removed_video = NULL, badge_removed_note = NULL WHERE id = ? AND badge_removed_at IS NOT NULL",
     lookId,
   );
   if (!done.changes) return false;
-  const now = verifiedBadgeState(l);
-  logAdmin(
+  const now = await verifiedBadgeState(l);
+  await logAdmin(
     adminId,
     "look_badge_restored",
     `Verified badge put back on “${l.title}”${now.state === "not" ? ` (not awarded now: ${now.why.toLowerCase()})` : ""}`,

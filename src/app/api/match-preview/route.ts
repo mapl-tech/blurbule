@@ -20,7 +20,7 @@ export async function POST(req: Request) {
   const d = parsed.data;
   // Someone signed in who also teaches isn't shown themselves.
   const viewer = await getCurrentUser();
-  const matches = shortlist({
+  const matches = await shortlist({
     shades: d.shades,
     undertone: d.undertone,
     skinType: d.skinType ?? null,

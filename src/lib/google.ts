@@ -107,9 +107,9 @@ export async function beginGoogleTrip(t: Omit<Trip, "code_verifier" | "nonce"> &
   const nonce = token(16);
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   // Trips nobody came back from, and sign-ups nobody finished, go as new ones start.
-  run("DELETE FROM oauth_states WHERE expires_at < ?", nowIso());
-  run("DELETE FROM oauth_signups WHERE expires_at < ?", nowIso());
-  run(
+  await run("DELETE FROM oauth_states WHERE expires_at < ?", nowIso());
+  await run("DELETE FROM oauth_signups WHERE expires_at < ?", nowIso());
+  await run(
     `INSERT INTO oauth_states (state_hash, provider, intent, user_id, code_verifier, nonce, redirect_uri, from_page, next, sides, shades, expires_at)
      VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     sha256Hex(state), t.intent, t.user_id, verifier, nonce, t.redirect_uri, t.from_page, t.next, t.sides, t.shades, inMinutes(STATE_MINUTES),
@@ -150,10 +150,10 @@ export async function takeGoogleTrip(stateParam: string | null): Promise<Trip | 
   const b = Buffer.from(cookieState);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
   const hash = sha256Hex(state);
-  return tx(() => {
-    const row = one<Trip & { expires_at: string }>("SELECT * FROM oauth_states WHERE state_hash = ?", hash);
+  return await tx(async () => {
+    const row = await one<Trip & { expires_at: string }>("SELECT * FROM oauth_states WHERE state_hash = ?", hash);
     if (!row) return null;
-    run("DELETE FROM oauth_states WHERE state_hash = ?", hash);
+    await run("DELETE FROM oauth_states WHERE state_hash = ?", hash);
     return row.expires_at > nowIso() ? row : null;
   });
 }
@@ -224,14 +224,14 @@ export async function googleProfile(code: string, trip: Trip): Promise<{ ok: tru
 }
 
 /** The account a Google account is connected to. */
-export const googleUserOf = (sub: string) =>
-  one<{ user_id: string }>("SELECT user_id FROM sign_in_links WHERE provider = 'google' AND subject = ?", sub)?.user_id ?? null;
+export const googleUserOf = async (sub: string) =>
+  (await one<{ user_id: string }>("SELECT user_id FROM sign_in_links WHERE provider = 'google' AND subject = ?", sub))?.user_id ?? null;
 
 /** The Google account connected to an account, if there is one. */
-export const googleLinkOf = (userId: string) =>
-  one<{ email: string; subject: string }>("SELECT email, subject FROM sign_in_links WHERE provider = 'google' AND user_id = ?", userId);
+export const googleLinkOf = async (userId: string) =>
+  await one<{ email: string; subject: string }>("SELECT email, subject FROM sign_in_links WHERE provider = 'google' AND user_id = ?", userId);
 
-export const unlinkGoogle = (userId: string) => run("DELETE FROM sign_in_links WHERE provider = 'google' AND user_id = ?", userId);
+export const unlinkGoogle = async (userId: string) => await run("DELETE FROM sign_in_links WHERE provider = 'google' AND user_id = ?", userId);
 
 /** Where a problem is shown: back on the page the trip started from, with a short message (googleProblemText). */
 export function problemPath(trip: Pick<Trip, "from_page" | "next">, reason: GoogleProblem) {
@@ -275,25 +275,25 @@ export function googleProblemText(reason: string | undefined | null, ctx: { emai
 /** Notes that someone just confirmed it's them with Google, on this device only, for CONFIRM_MINUTES. */
 async function noteConfirmed(userId: string) {
   const key = await currentSessionKey();
-  if (key) noteAttempt(`google-confirmed:${userId}:${key}`);
+  if (key) await noteAttempt(`google-confirmed:${userId}:${key}`);
 }
 
 /** Whether someone confirmed it's them with Google on this device in the last CONFIRM_MINUTES. */
 export async function confirmedWithGoogle(userId: string) {
   const key = await currentSessionKey();
-  return !!key && recentAttempts(`google-confirmed:${userId}:${key}`, CONFIRM_MINUTES) > 0;
+  return !!key && await recentAttempts(`google-confirmed:${userId}:${key}`, CONFIRM_MINUTES) > 0;
 }
 
 /** Uses up a check with Google, once the change it was for is made. */
 export async function spendConfirmation(userId: string) {
   const key = await currentSessionKey();
-  if (key) clearAttempts(`google-confirmed:${userId}:${key}`);
+  if (key) await clearAttempts(`google-confirmed:${userId}:${key}`);
 }
 
 /** Someone new: keeps who Google says they are while they finish signing up on /signup/google. */
 async function startSignup(trip: Trip, profile: GoogleProfile) {
   const signup = token();
-  run(
+  await run(
     `INSERT INTO oauth_signups (token_hash, provider, subject, email, first_name, last_name, next, sides, shades, expires_at)
      VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, ?)`,
     sha256Hex(signup), profile.sub, profile.email, profile.firstName, profile.lastName, trip.next, trip.sides, trip.shades, inMinutes(SIGNUP_MINUTES),
@@ -308,7 +308,7 @@ export type PendingSignup = { token_hash: string; subject: string; email: string
 export async function pendingSignup(): Promise<PendingSignup | undefined> {
   const value = (await cookies()).get(GOOGLE_SIGNUP_COOKIE)?.value;
   if (!value || value.length > 100) return undefined;
-  return one<PendingSignup>(
+  return await one<PendingSignup>(
     "SELECT token_hash, subject, email, first_name, last_name, next, sides, shades FROM oauth_signups WHERE token_hash = ? AND provider = 'google' AND expires_at > ?",
     sha256Hex(value), nowIso(),
   );
@@ -316,54 +316,54 @@ export async function pendingSignup(): Promise<PendingSignup | undefined> {
 
 /** Ends a finished (or abandoned) sign-up. */
 export async function dropPendingSignup(tokenHash: string) {
-  run("DELETE FROM oauth_signups WHERE token_hash = ?", tokenHash);
+  await run("DELETE FROM oauth_signups WHERE token_hash = ?", tokenHash);
   (await cookies()).delete(GOOGLE_SIGNUP_COOKIE);
 }
 
 type Person = { id: string; email: string; role: Role; learns: number; teaches: number; email_verified_at: string | null };
-const person = (id: string) =>
-  one<Person>(
+const person = async (id: string) =>
+  await one<Person>(
     "SELECT id, email, role, learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches, email_verified_at FROM users WHERE id = ?",
     id,
   );
 
 /** Signs in with Google: the connected account, or the account with that email address, or else a new sign-up. */
 async function signIn(trip: Trip, profile: GoogleProfile): Promise<string> {
-  let userId = googleUserOf(profile.sub);
+  let userId = await googleUserOf(profile.sub);
   if (!userId) {
-    const existing = one<{ id: string; email_verified_at: string | null }>(
+    const existing = await one<{ id: string; email_verified_at: string | null }>(
       "SELECT id, email_verified_at FROM users WHERE email = ? AND password_hash != 'deleted'",
       profile.email,
     );
     if (!existing) return startSignup(trip, profile);
-    if (googleLinkOf(existing.id)) return problemPath(trip, "other-google");
+    if (await googleLinkOf(existing.id)) return problemPath(trip, "other-google");
     // An address Google doesn't run may have changed hands since that Google account was made: its owner logs in first,
     // with their password, and connects Google on the Account page (link, below).
     if (!profile.authoritative) return problemPath({ ...trip, from_page: "login" }, "log-in-first");
-    tx(() => {
+    await tx(async () => {
       if (!existing.email_verified_at) {
         // Nobody had proved this address was theirs, so the account could have been made by someone else, waiting for
         // its owner. Google has now proved it, so whatever password it had stops working, every device is logged out,
         // and email links not yet used stop working.
-        run("UPDATE users SET password_hash = ? WHERE id = ?", NO_PASSWORD, existing.id);
-        run("DELETE FROM sessions WHERE user_id = ?", existing.id);
-        run("DELETE FROM email_tokens WHERE user_id = ? AND used_at IS NULL", existing.id);
+        await run("UPDATE users SET password_hash = ? WHERE id = ?", NO_PASSWORD, existing.id);
+        await run("DELETE FROM sessions WHERE user_id = ?", existing.id);
+        await run("DELETE FROM email_tokens WHERE user_id = ? AND used_at IS NULL", existing.id);
       }
-      run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", nowIso(), existing.id);
-      run("INSERT INTO sign_in_links (provider, subject, user_id, email) VALUES ('google', ?, ?, ?)", profile.sub, existing.id, profile.email);
+      await run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", nowIso(), existing.id);
+      await run("INSERT INTO sign_in_links (provider, subject, user_id, email) VALUES ('google', ?, ?, ?)", profile.sub, existing.id, profile.email);
     });
     userId = existing.id;
   }
-  const user = person(userId);
+  const user = await person(userId);
   if (!user) return problemPath(trip, "failed");
   // The sample accounts' password is public, so on a live site they stay out, however someone tries (lib/site-url.ts).
   if (isSampleEmail(user.email) && sampleAccountsLocked()) return problemPath(trip, "sample");
-  run("UPDATE sign_in_links SET email = ?, last_used_at = ? WHERE provider = 'google' AND subject = ?", profile.email, nowIso(), profile.sub);
+  await run("UPDATE sign_in_links SET email = ?, last_used_at = ? WHERE provider = 'google' AND subject = ?", profile.email, nowIso(), profile.sub);
   // Google has confirmed this address: when it's the account's own, it's confirmed here too.
   if (!user.email_verified_at && user.email.toLowerCase() === profile.email) {
-    run("UPDATE users SET email_verified_at = ? WHERE id = ?", nowIso(), user.id);
+    await run("UPDATE users SET email_verified_at = ? WHERE id = ?", nowIso(), user.id);
   }
-  clearAttempts(`login:${user.email.toLowerCase()}`);
+  await clearAttempts(`login:${user.email.toLowerCase()}`);
   await startSession(user.id);
   return sitePathOrNull(trip.next) ?? (await homeFor({ role: user.role, learns: !!user.learns, teaches: !!user.teaches }));
 }
@@ -372,15 +372,15 @@ async function signIn(trip: Trip, profile: GoogleProfile): Promise<string> {
 async function link(trip: Trip, profile: GoogleProfile): Promise<string> {
   const current = await getCurrentUser();
   if (!current || current.id !== trip.user_id) return `/login?next=${encodeURIComponent("/account")}`;
-  const linked = googleUserOf(profile.sub);
+  const linked = await googleUserOf(profile.sub);
   if (linked && linked !== current.id) return problemPath(trip, "taken");
   if (linked === current.id) return "/account?google=linked#sign-in";
   if (profile.email !== current.email.toLowerCase()) return problemPath(trip, "other-email");
-  if (googleLinkOf(current.id)) return problemPath(trip, "other-google");
-  tx(() => {
-    run("INSERT INTO sign_in_links (provider, subject, user_id, email, last_used_at) VALUES ('google', ?, ?, ?, ?)", profile.sub, current.id, profile.email, nowIso());
+  if (await googleLinkOf(current.id)) return problemPath(trip, "other-google");
+  await tx(async () => {
+    await run("INSERT INTO sign_in_links (provider, subject, user_id, email, last_used_at) VALUES ('google', ?, ?, ?, ?)", profile.sub, current.id, profile.email, nowIso());
     // Google has confirmed the address, and it's the account's own.
-    run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", nowIso(), current.id);
+    await run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", nowIso(), current.id);
   });
   return "/account?google=linked#sign-in";
 }
@@ -389,9 +389,9 @@ async function link(trip: Trip, profile: GoogleProfile): Promise<string> {
 async function confirm(trip: Trip, profile: GoogleProfile): Promise<string> {
   const current = await getCurrentUser();
   if (!current || current.id !== trip.user_id) return `/login?next=${encodeURIComponent("/account")}`;
-  if (googleUserOf(profile.sub) !== current.id) return problemPath(trip, "wrong-account");
+  if (await googleUserOf(profile.sub) !== current.id) return problemPath(trip, "wrong-account");
   await noteConfirmed(current.id);
-  run("UPDATE sign_in_links SET email = ?, last_used_at = ? WHERE provider = 'google' AND subject = ?", profile.email, nowIso(), profile.sub);
+  await run("UPDATE sign_in_links SET email = ?, last_used_at = ? WHERE provider = 'google' AND subject = ?", profile.email, nowIso(), profile.sub);
   return sitePathOrNull(trip.next) ?? "/account?google=confirmed";
 }
 

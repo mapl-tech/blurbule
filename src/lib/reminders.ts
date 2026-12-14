@@ -32,12 +32,12 @@ export type ReminderKind =
  * Claims one reminder before it's sent: its id, to pass to the email (Message.reminder), or null when this one has been
  * sent already, so two runs at once send it once. `step` says which one it is (day-1, last, 3d:<session time>, a date).
  */
-export function claimReminder(r: { kind: ReminderKind; refId: string; userId: string; step: string; deadline?: string | null }): string | null {
+export async function claimReminder(r: { kind: ReminderKind; refId: string; userId: string; step: string; deadline?: string | null }): Promise<string | null> {
   const id = newId();
-  const added = run(
+  const added = (await run(
     "INSERT OR IGNORE INTO reminders (id, kind, ref_id, user_id, step, deadline) VALUES (?, ?, ?, ?, ?, ?)",
     id, r.kind, r.refId, r.userId, r.step, r.deadline ?? null,
-  ).changes;
+  )).changes;
   return Number(added) ? id : null;
 }
 
@@ -45,8 +45,8 @@ export function claimReminder(r: { kind: ReminderKind; refId: string; userId: st
  * After a claimed reminder was sent: kept when its email went out or was tried (its copy says which), let go when there
  * was no one to email (an account that's gone), so the record holds only reminders that were really sent.
  */
-export function forgetUnsent(id: string | null) {
-  if (id) run("DELETE FROM reminders WHERE id = ? AND NOT EXISTS (SELECT 1 FROM email_log WHERE reminder_id = ?)", id, id);
+export async function forgetUnsent(id: string | null) {
+  if (id) await run("DELETE FROM reminders WHERE id = ? AND NOT EXISTS (SELECT 1 FROM email_log WHERE reminder_id = ?)", id, id);
 }
 
 /** What a reminder to our team was about, from its step ("report-missed:day-2"), in words. */

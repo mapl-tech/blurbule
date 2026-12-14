@@ -67,14 +67,14 @@ export type CaseFile = {
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** Who someone is and their history on Blurbule, for a case file or a report (`exceptPayment` left out of the counts). */
-export function party(id: string, side: "learner" | "artist", exceptPayment: string | null): Party {
-  const u = one<{ id: string; name: string; email: string; created_at: string; email_verified_at: string | null; timezone: string }>(
+export async function party(id: string, side: "learner" | "artist", exceptPayment: string | null): Promise<Party> {
+  const u = await one<{ id: string; name: string; email: string; created_at: string; email_verified_at: string | null; timezone: string }>(
     "SELECT id, name, email, created_at, email_verified_at, timezone FROM users WHERE id = ?",
     id,
   ) ?? { id, name: "Deleted account", email: "", created_at: "", email_verified_at: null, timezone: "UTC" };
   const history: string[] = [];
   if (side === "learner") {
-    const h = one<{ paid: number; refunded: number; reports: number; disputes: number; noshow: number; cancels: number }>(
+    const h = (await one<{ paid: number; refunded: number; reports: number; disputes: number; noshow: number; cancels: number }>(
       `SELECT (SELECT COUNT(*) FROM payments WHERE user_id = ?1 AND kind IN ('video','live') AND paid_at IS NOT NULL AND id IS NOT ?2) AS paid,
               (SELECT COUNT(*) FROM payments WHERE user_id = ?1 AND refunded_cents > 0 AND id IS NOT ?2) AS refunded,
               (SELECT COUNT(*) FROM problem_reports WHERE user_id = ?1 AND payment_id IS NOT ?2) AS reports,
@@ -82,7 +82,7 @@ export function party(id: string, side: "learner" | "artist", exceptPayment: str
               (SELECT COUNT(*) FROM bookings WHERE user_id = ?1 AND status = 'no_show_user') AS noshow,
               (SELECT COUNT(*) FROM bookings WHERE user_id = ?1 AND status = 'cancelled_by_user') AS cancels`,
       id, exceptPayment,
-    )!;
+    ))!;
     history.push(
       `${plural(h.paid, "other purchase", "other purchases")}`,
       `${plural(h.refunded, "other refund", "other refunds")}`,
@@ -90,7 +90,7 @@ export function party(id: string, side: "learner" | "artist", exceptPayment: str
       `${plural(h.disputes, "other bank dispute", "other bank disputes")}`,
       `${plural(h.cancels, "session cancelled", "sessions cancelled")}, ${plural(h.noshow, "missed", "missed")}`,
     );
-    const owes = one<{ c: number }>("SELECT COALESCE(SUM(amount_cents), 0) AS c FROM learner_charges WHERE user_id = ? AND paid_at IS NULL", id)!.c;
+    const owes = (await one<{ c: number }>("SELECT COALESCE(SUM(amount_cents), 0) AS c FROM learner_charges WHERE user_id = ? AND paid_at IS NULL", id))!.c;
     if (owes > 0) history.push(`Owes Blurbule ${formatUsd(owes)}`);
   } else {
     // What they offer now, and what was bought (the user, 2026-12-13): a tutorial on sale, and a look on sale live while
@@ -98,7 +98,7 @@ export function party(id: string, side: "learner" | "artist", exceptPayment: str
     // counts its sales, with those refunded in full; every live session booked and charged, cancelled or missed later
     // included, and those held (recorded for a learner who wasn't there counts), as the Learners list counts them.
     const inList = (s: readonly string[]) => s.map((x) => `'${x}'`).join(",");
-    const h = one<{ tutorials: number; lives: number; bought: number; refunded: number; booked: number; held: number; noshow: number; cancels: number; reports: number; against: number; hidden: string | null }>(
+    const h = (await one<{ tutorials: number; lives: number; bought: number; refunded: number; booked: number; held: number; noshow: number; cancels: number; reports: number; against: number; hidden: string | null }>(
       `SELECT (SELECT COUNT(*) FROM looks l WHERE l.expert_id = ?1 AND l.status = 'published' AND l.sell_tutorial = 1) AS tutorials,
               COALESCE((SELECT CASE WHEN e.live_enabled = 1 THEN (SELECT COUNT(*) FROM looks l WHERE l.expert_id = ?1 AND ${LIVE_LOOK}) ELSE 0 END
                           FROM expert_profiles e WHERE e.user_id = ?1), 0) AS lives,
@@ -112,7 +112,7 @@ export function party(id: string, side: "learner" | "artist", exceptPayment: str
               (SELECT COUNT(*) FROM reports WHERE artist_id = ?1) AS against,
               (SELECT hidden_at FROM expert_profiles WHERE user_id = ?1) AS hidden`,
       id,
-    )!;
+    ))!;
     history.push(
       `Tutorials: ${h.tutorials} offered, ${h.bought} bought${h.refunded ? ` (${h.refunded} refunded)` : ""}`,
       `Live sessions: ${h.lives} offered, ${h.booked} bought, ${h.held} held`,
@@ -120,7 +120,7 @@ export function party(id: string, side: "learner" | "artist", exceptPayment: str
       `${plural(h.reports, "problem report", "problem reports")} on their sales, ${plural(h.against, "report", "reports")} about them`,
     );
     if (h.hidden) history.push("Hidden from learners");
-    const owes = artistDebt(id);
+    const owes = await artistDebt(id);
     if (owes > 0) history.push(`Owes Blurbule ${formatUsd(owes)}`);
   }
   return { id: u.id, name: u.name, email: u.email, joined: u.created_at, verified: !!u.email_verified_at, timezone: u.timezone, history };
@@ -208,22 +208,22 @@ const itemsText = (items: string, extra?: string | null) => {
 };
 
 /** The case for a booking id or a payment id; null when it's neither. `tz`: the admin's time zone, for the words. */
-export function caseFile(id: string, tz: string): CaseFile | null {
-  let booking = getBooking(id) ?? null;
-  let payment: Payment | null = booking?.payment_id ? (getPayment(booking.payment_id) ?? null) : null;
+export async function caseFile(id: string, tz: string): Promise<CaseFile | null> {
+  let booking = await getBooking(id) ?? null;
+  let payment: Payment | null = booking?.payment_id ? (await getPayment(booking.payment_id) ?? null) : null;
   if (!booking) {
-    payment = getPayment(id) ?? null;
+    payment = await getPayment(id) ?? null;
     if (!payment || payment.kind === "settle") return null;
-    if (payment.kind === "live") booking = getBooking(payment.ref_id) ?? null;
+    if (payment.kind === "live") booking = await getBooking(payment.ref_id) ?? null;
   }
   const learnerId = booking?.user_id ?? payment!.user_id;
   const artistId = booking?.expert_id ?? payment!.expert_id;
   const kind = booking ? "live" : "video";
   const t = (iso: string) =>
     formatInZone(iso, tz, { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
-  const look = !booking && payment ? one<{ id: string; title: string }>("SELECT id, title FROM looks WHERE id = ?", payment.ref_id) : undefined;
-  const learner = party(learnerId, "learner", payment?.id ?? null);
-  const artist = party(artistId, "artist", payment?.id ?? null);
+  const look = !booking && payment ? await one<{ id: string; title: string }>("SELECT id, title FROM looks WHERE id = ?", payment.ref_id) : undefined;
+  const learner = await party(learnerId, "learner", payment?.id ?? null);
+  const artist = await party(artistId, "artist", payment?.id ?? null);
   const title = booking ? `Live session: ${artist.name} with ${learner.name}` : `Tutorial: “${look?.title ?? "deleted"}” bought by ${learner.name}`;
   const status = booking
     ? bookingLabel(booking)
@@ -239,7 +239,7 @@ export function caseFile(id: string, tz: string): CaseFile | null {
   const money: [string, string][] = [];
   if (payment) {
     const card = payment.total_cents - payment.user_fee_cents - payment.expert_fee_cents - payment.expert_net_cents;
-    const kept = one<{ c: number | null }>("SELECT SUM(amount_cents) AS c FROM ledger WHERE payment_id = ? AND type IN ('earning','reversal')", payment.id)?.c;
+    const kept = (await one<{ c: number | null }>("SELECT SUM(amount_cents) AS c FROM ledger WHERE payment_id = ? AND type IN ('earning','reversal')", payment.id))?.c;
     money.push(
       ["Artist’s price", formatUsd(payment.price_cents)],
       ["Learner paid", formatUsd(payment.total_cents)],
@@ -250,10 +250,10 @@ export function caseFile(id: string, tz: string): CaseFile | null {
       ["Payment status", `${payment.status}${payment.provider === "test" ? " (test mode)" : ""}`],
     );
     if (payment.provider_ref) money.push(["Stripe reference", payment.provider_ref]);
-    const charges = all<{ amount_cents: number; memo: string }>("SELECT amount_cents, memo FROM ledger WHERE payment_id = ? AND type = 'charge'", payment.id);
+    const charges = await all<{ amount_cents: number; memo: string }>("SELECT amount_cents, memo FROM ledger WHERE payment_id = ? AND type = 'charge'", payment.id);
     for (const c of charges) money.push(["Artist charged", `${formatUsd(-c.amount_cents)}: ${c.memo}`]);
     if (payment.payout_id) {
-      const po = one<{ amount_cents: number; fee_cents: number | null; status: string; sent_at: string | null }>(
+      const po = await one<{ amount_cents: number; fee_cents: number | null; status: string; sent_at: string | null }>(
         "SELECT amount_cents, fee_cents, status, sent_at FROM payouts WHERE id = ?",
         payment.payout_id,
       );
@@ -264,7 +264,7 @@ export function caseFile(id: string, tz: string): CaseFile | null {
   // --- What was agreed ---
   const agreement: [string, string][] = [];
   if (booking) {
-    const booked = one<{ ip: string | null; user_agent: string | null }>(
+    const booked = await one<{ ip: string | null; user_agent: string | null }>(
       "SELECT ip, user_agent FROM events WHERE subject = 'booking' AND subject_id = ? AND kind = 'booked' ORDER BY created_at LIMIT 1",
       booking.id,
     );
@@ -287,7 +287,7 @@ export function caseFile(id: string, tz: string): CaseFile | null {
   // --- Evidence: checklists, reports, fixes ---
   const evidence: CaseFile["evidence"] = [];
   if (booking) {
-    for (const c of all<{ kind: string; items: string; note: string | null; created_at: string }>(
+    for (const c of await all<{ kind: string; items: string; note: string | null; created_at: string }>(
       "SELECT kind, items, note, created_at FROM checklists WHERE booking_id = ? ORDER BY created_at",
       booking.id,
     )) {
@@ -296,11 +296,11 @@ export function caseFile(id: string, tz: string): CaseFile | null {
   }
   if (payment && look) {
     // The artist's checklist for the video this learner bought, ticked before it went up (lib/admin-checklists.ts).
-    const lv = one<{ video_file: string | null; published_at: string | null; video_at: string | null }>(
+    const lv = await one<{ video_file: string | null; published_at: string | null; video_at: string | null }>(
       "SELECT l.video_file, l.published_at, (SELECT f.created_at FROM files f WHERE f.id = l.video_file) AS video_at FROM looks l WHERE l.id = ?",
       look.id,
     );
-    const { tick, bought } = lv ? saleTutorialTick({ id: look.id, ...lv }, payment) : { tick: null, bought: null };
+    const { tick, bought } = lv ? await saleTutorialTick({ id: look.id, ...lv }, payment) : { tick: null, bought: null };
     evidence.push(
       tick
         ? { title: "Artist’s checklist for this video", body: itemsText(tick.items, tick.note), at: tick.created_at }
@@ -311,9 +311,9 @@ export function caseFile(id: string, tz: string): CaseFile | null {
     );
   }
   if (payment) {
-    const lc = one<{ items: string; note: string | null; created_at: string }>("SELECT items, note, created_at FROM learner_checks WHERE payment_id = ?", payment.id);
+    const lc = await one<{ items: string; note: string | null; created_at: string }>("SELECT items, note, created_at FROM learner_checks WHERE payment_id = ?", payment.id);
     if (lc) evidence.push({ title: "Learner’s checklist", body: itemsText(lc.items, lc.note), at: lc.created_at });
-    const pr = one<{ reason: string; details: string; status: string; outcome: string | null; fault: string | null; note: string | null; created_at: string }>(
+    const pr = await one<{ reason: string; details: string; status: string; outcome: string | null; fault: string | null; note: string | null; created_at: string }>(
       "SELECT reason, details, status, outcome, fault, note, created_at FROM problem_reports WHERE payment_id = ?",
       payment.id,
     );
@@ -324,14 +324,14 @@ export function caseFile(id: string, tz: string): CaseFile | null {
         at: pr.created_at,
       });
     }
-    for (const f of all<{ note: string; ready_note: string | null; outcome: string | null; asked_at: string }>(
+    for (const f of await all<{ note: string; ready_note: string | null; outcome: string | null; asked_at: string }>(
       "SELECT note, ready_note, outcome, asked_at FROM fix_requests WHERE payment_id = ? ORDER BY asked_at",
       payment.id,
     )) {
       evidence.push({ title: "Fix asked of the artist", body: [f.note, f.ready_note ? `Artist: ${f.ready_note}` : "", f.outcome ? `Outcome: ${f.outcome.replace("_", " ")}` : "Waiting"].filter(Boolean).join("\n"), at: f.asked_at });
     }
   }
-  const reminders: CaseFile["reminders"] = all<{
+  const reminders: CaseFile["reminders"] = (await all<{
     kind: string; step: string; user_id: string; deadline: string | null; created_at: string;
     subject: string | null; status: string | null; provider: string | null; provider_id: string | null; body: string | null;
   }>(
@@ -339,7 +339,7 @@ export function caseFile(id: string, tz: string): CaseFile | null {
        FROM reminders r LEFT JOIN email_log e ON e.reminder_id = r.id
       WHERE r.ref_id IN (?, ?) AND r.user_id IN (?, ?, 'team') ORDER BY r.created_at LIMIT 60`,
     booking?.id ?? "", payment?.id ?? "", learnerId, artistId,
-  ).map((r) => ({
+  )).map((r) => ({
     at: r.created_at,
     to: r.user_id === "team" ? "team" : r.user_id === learnerId ? "learner" : "artist",
     kind: r.kind,
@@ -351,10 +351,10 @@ export function caseFile(id: string, tz: string): CaseFile | null {
     providerId: r.provider_id,
     body: r.body,
   }));
-  const recordings = booking ? all<{ file_id: string; created_at: string }>("SELECT file_id, created_at FROM recordings WHERE booking_id = ? ORDER BY created_at", booking.id) : [];
+  const recordings = booking ? await all<{ file_id: string; created_at: string }>("SELECT file_id, created_at FROM recordings WHERE booking_id = ? ORDER BY created_at", booking.id) : [];
   const video =
     payment && look
-      ? { ...boughtVideo(look.id, payment), byFix: !!one("SELECT 1 FROM fix_requests WHERE payment_id = ? AND new_video = 1 AND ready_at IS NOT NULL", payment.id) }
+      ? { ...(await boughtVideo(look.id, payment)), byFix: !!await one("SELECT 1 FROM fix_requests WHERE payment_id = ? AND new_video = 1 AND ready_at IS NOT NULL", payment.id) }
       : null;
 
   // --- Timeline ---
@@ -364,7 +364,7 @@ export function caseFile(id: string, tz: string): CaseFile | null {
   if (booking) subjects.push(["booking", booking.id]);
   if (payment) subjects.push(["payment", payment.id]);
   for (const [s, sid] of subjects) {
-    for (const e of all<{ kind: string; actor_id: string | null; detail: string | null; ip: string | null; created_at: string }>(
+    for (const e of await all<{ kind: string; actor_id: string | null; detail: string | null; ip: string | null; created_at: string }>(
       "SELECT kind, actor_id, detail, ip, created_at FROM events WHERE subject = ? AND subject_id = ? ORDER BY created_at",
       s, sid,
     )) {
@@ -387,16 +387,16 @@ export function caseFile(id: string, tz: string): CaseFile | null {
   if (payment?.released_at) tl.push({ at: payment.released_at, who: "site", title: "Card reservation released, nothing charged" });
   for (const e of evidence) if (e.at) tl.push({ at: e.at, who: e.title.startsWith("Learner") || e.title.startsWith("Problem") ? "learner" : e.title.startsWith("Fix") ? "team" : "artist", title: e.title });
   if (payment) {
-    for (const r of all<{ amount_cents: number; reason: string; admin_id: string | null; created_at: string }>(
+    for (const r of await all<{ amount_cents: number; reason: string; admin_id: string | null; created_at: string }>(
       "SELECT amount_cents, reason, admin_id, created_at FROM refunds WHERE payment_id = ? ORDER BY created_at",
       payment.id,
     )) {
       tl.push({ at: r.created_at, who: r.admin_id ? "team" : "site", title: `Refunded ${formatUsd(r.amount_cents)}`, detail: r.reason, tone: "bad" });
     }
-    for (const c of all<{ amount_cents: number; memo: string; created_at: string }>("SELECT amount_cents, memo, created_at FROM ledger WHERE payment_id = ? AND type = 'charge'", payment.id)) {
+    for (const c of await all<{ amount_cents: number; memo: string; created_at: string }>("SELECT amount_cents, memo, created_at FROM ledger WHERE payment_id = ? AND type = 'charge'", payment.id)) {
       tl.push({ at: c.created_at, who: "site", title: `Artist charged ${formatUsd(-c.amount_cents)}`, detail: c.memo });
     }
-    for (const d of all<{ reason: string | null; status: string; ruling: string | null; ruled_at: string | null; created_at: string; amount_cents: number }>(
+    for (const d of await all<{ reason: string | null; status: string; ruling: string | null; ruled_at: string | null; created_at: string; amount_cents: number }>(
       "SELECT reason, status, ruling, ruled_at, created_at, amount_cents FROM disputes WHERE payment_id = ? ORDER BY created_at",
       payment.id,
     )) {
@@ -406,7 +406,7 @@ export function caseFile(id: string, tz: string): CaseFile | null {
   }
   // What each was told: notifications, and the emails sent to either of them since it started.
   const ids = [booking?.id ?? "", payment?.id ?? ""];
-  for (const n of all<{ user_id: string; kind: string; title: string | null; created_at: string }>(
+  for (const n of await all<{ user_id: string; kind: string; title: string | null; created_at: string }>(
     booking
       ? "SELECT user_id, kind, title, created_at FROM notifications WHERE booking_id = ?"
       : "SELECT user_id, kind, title, created_at FROM notifications WHERE look_id = ? AND user_id IN (?, ?) AND created_at >= ?",
@@ -415,7 +415,7 @@ export function caseFile(id: string, tz: string): CaseFile | null {
     tl.push({ at: n.created_at, who: "site", title: `Told the ${n.user_id === learnerId ? "learner" : "artist"}: ${n.title ?? n.kind.replaceAll("_", " ")}` });
   }
   // With the reminders emailed to our team about it (lib/team-reminders.ts): kept with no account, as "team".
-  for (const m of all<{ user_id: string | null; subject: string; status: string; reminder_id: string | null; created_at: string; to_team: number | null }>(
+  for (const m of await all<{ user_id: string | null; subject: string; status: string; reminder_id: string | null; created_at: string; to_team: number | null }>(
     `SELECT e.user_id, e.subject, e.status, e.reminder_id, e.created_at, r.user_id = 'team' AS to_team
        FROM email_log e LEFT JOIN reminders r ON r.id = e.reminder_id
       WHERE (e.user_id IN (?, ?) OR r.user_id = 'team') AND e.ref_id IN (?, ?)
@@ -430,13 +430,13 @@ export function caseFile(id: string, tz: string): CaseFile | null {
     });
   }
   // By our team, or by the site carrying out their decision (admin_id empty: getting back what a dispute cost, say).
-  for (const a of all<{ summary: string; created_at: string; admin_id: string | null }>(
+  for (const a of await all<{ summary: string; created_at: string; admin_id: string | null }>(
     "SELECT summary, created_at, admin_id FROM admin_log WHERE target_id IN (?, ?) AND action != 'case_note' ORDER BY created_at",
     ids[0], ids[1],
   )) {
     tl.push({ at: a.created_at, who: a.admin_id ? "team" : "site", title: a.summary });
   }
-  for (const z of all<{ actor_id: string; detail: string | null; created_at: string }>(
+  for (const z of await all<{ actor_id: string; detail: string | null; created_at: string }>(
     "SELECT actor_id, detail, created_at FROM events WHERE subject = 'user' AND kind = 'timezone_confirmed' AND subject_id IN (?, ?) AND created_at >= ?",
     learnerId, artistId, start,
   )) {
@@ -446,8 +446,8 @@ export function caseFile(id: string, tz: string): CaseFile | null {
   tl.sort((a, b) => a.at.localeCompare(b.at));
 
   const open = {
-    reports: payment ? Number(!!one("SELECT 1 FROM problem_reports WHERE payment_id = ? AND status = 'open'", payment.id)) : 0,
-    disputes: payment ? Number(one<{ n: number }>("SELECT COUNT(*) AS n FROM disputes WHERE payment_id = ? AND outcome IS NULL", payment.id)?.n ?? 0) : 0,
+    reports: payment ? Number(!!await one("SELECT 1 FROM problem_reports WHERE payment_id = ? AND status = 'open'", payment.id)) : 0,
+    disputes: payment ? Number((await one<{ n: number }>("SELECT COUNT(*) AS n FROM disputes WHERE payment_id = ? AND outcome IS NULL", payment.id))?.n ?? 0) : 0,
   };
   return { booking, payment, kind, title, status, learner, artist, money, agreement, evidence, reminders, recordings, video, timeline: tl, open };
 }

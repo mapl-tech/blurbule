@@ -75,26 +75,26 @@ function ConfirmDelete({ action, label, keep, question, confirm }: { action: (fo
 async function Editor({ params }: { params: PageProps<"/studio/looks/[id]">["params"] }) {
   const { id } = await params;
   const user = await requireArtist(`/studio/looks/${id}`);
-  const look = getLook(id);
+  const look = await getLook(id);
   if (!look || look.expert_id !== user.id) notFound();
-  const chapters = getChapters(id);
-  const products = getProducts(id);
+  const chapters = await getChapters(id);
+  const products = await getProducts(id);
   const transcript = parseJson<{ video?: string; lines?: TranscriptLine[] } | null>(look.transcript, null);
   const videoUrl = mediaUrl(look.video_file);
-  const problems = publishProblems(id);
-  const video = videoJobState(id);
-  const sold = one<{ n: number }>("SELECT COUNT(*) AS n FROM purchases WHERE look_id = ?", id)!.n;
+  const problems = await publishProblems(id);
+  const video = await videoJobState(id);
+  const sold = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM purchases WHERE look_id = ?", id))!.n;
   const published = look.status === "published";
   // How it's taught (the user, 2026-12-12): the video, its checklist and captions are only for a tutorial.
   const tutorial = !!look.sell_tutorial;
-  const liveOn = !!one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1", user.id);
+  const liveOn = !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1", user.id);
   // The checklist for the video as it is now: to publish the look, or for a look on sale since before checklists began.
   // A look on sale, or off sale until it's fixed, ticks it before each new video instead (VideoUploader).
-  const askTick = !!look.video_file && !video.processing && !look.held_at && !look.removed_at && !tutorialChecked(id, look.video_file);
+  const askTick = !!look.video_file && !video.processing && !look.held_at && !look.removed_at && !await tutorialChecked(id, look.video_file);
   const tickFirst = look.removed_at ? null : look.held_at ? "held" : published ? "published" : null;
 
   // Links the store blocked earlier are re-checked in the background (at most every 6 hours).
-  const stale = staleProductIds(id);
+  const stale = await staleProductIds(id);
   if (stale.length) after(async () => { for (const pid of stale) await verifyStoredProduct(pid); });
 
   return (

@@ -112,12 +112,12 @@ export type ArtistRow = {
 const searchSql = "(?3 = '' OR u.name LIKE '%' || ?3 || '%' OR u.email LIKE '%' || ?3 || '%' OR u.id LIKE ?3 || '%')";
 
 /** The rows of one side's list, newest sign-up first, with a filter and a search on name, email or id. */
-export function peopleList(side: PeopleSide, filter: string, q: string) {
+export async function peopleList(side: PeopleSide, filter: string, q: string) {
   const f = PEOPLE_FILTERS[side].find((x) => x.key === filter) ?? PEOPLE_FILTERS[side][0];
   const since = new Date(Date.now() - 30 * DAY).toISOString();
   // Every query uses ?1 (the side check needs none, so it's bound and ignored), ?2 and ?3, so the params always fit.
   if (side === "learner") {
-    return all<LearnerRow>(
+    return await all<LearnerRow>(
       `SELECT u.id, u.name, u.email, u.password_hash = 'deleted' AS deleted, COALESCE(u.learner_since, u.created_at) AS joined,
               u.last_seen_at, u.email_verified_at, COALESCE(u.learner_left_at, u.deleted_at) AS left_at, u.learner_since IS NOT NULL AS on_side,
               EXISTS (SELECT 1 FROM face_profiles f WHERE f.user_id = u.id AND f.side = 'learner') AS face,
@@ -133,7 +133,7 @@ export function peopleList(side: PeopleSide, filter: string, q: string) {
       side, since, q,
     );
   }
-  return all<ArtistRow>(
+  return await all<ArtistRow>(
     `SELECT u.id, u.name, u.email, u.password_hash = 'deleted' AS deleted, COALESCE(u.artist_since, u.created_at) AS joined,
             u.last_seen_at, u.email_verified_at, COALESCE(u.artist_left_at, e.left_at, u.deleted_at) AS left_at, u.artist_since IS NOT NULL AS on_side,
             COALESCE(e.live_enabled, 0) AS live_enabled, e.hidden_at, e.hidden_note, e.hidden_booking_id IS NOT NULL AS hidden_missed,
@@ -155,10 +155,10 @@ export function peopleList(side: PeopleSide, filter: string, q: string) {
 }
 
 /** The figures above each list. */
-export function peopleStats(side: PeopleSide) {
+export async function peopleStats(side: PeopleSide) {
   const since = new Date(Date.now() - 30 * DAY).toISOString();
   if (side === "learner") {
-    return one<{ total: number; fresh: number; active: number; buyers: number; spent: number; deleted: number }>(
+    return (await one<{ total: number; fresh: number; active: number; buyers: number; spent: number; deleted: number }>(
       `SELECT COUNT(CASE WHEN u.learner_since IS NOT NULL THEN 1 END) AS total,
               COUNT(CASE WHEN u.learner_since >= ?1 THEN 1 END) AS fresh,
               COUNT(CASE WHEN u.learner_since IS NOT NULL AND u.last_seen_at >= ?1 THEN 1 END) AS active,
@@ -167,9 +167,9 @@ export function peopleStats(side: PeopleSide) {
               COUNT(CASE WHEN u.learner_since IS NULL THEN 1 END) AS deleted
          FROM users u WHERE u.role != 'admin' AND ${EVER_LEARNER}`,
       since,
-    )!;
+    ))!;
   }
-  return one<{ total: number; fresh: number; teaching: number; sellers: number; tutorial_cents: number; live_cents: number; deleted: number }>(
+  return (await one<{ total: number; fresh: number; teaching: number; sellers: number; tutorial_cents: number; live_cents: number; deleted: number }>(
     `SELECT COUNT(CASE WHEN u.artist_since IS NOT NULL THEN 1 END) AS total,
             COUNT(CASE WHEN u.artist_since >= ?1 THEN 1 END) AS fresh,
             COUNT(CASE WHEN u.artist_since IS NOT NULL AND EXISTS (SELECT 1 FROM looks l WHERE l.expert_id = u.id AND l.status = 'published') THEN 1 END) AS teaching,
@@ -179,12 +179,12 @@ export function peopleStats(side: PeopleSide) {
             COUNT(CASE WHEN u.artist_since IS NULL THEN 1 END) AS deleted
        FROM users u WHERE u.role != 'admin' AND ${EVER_ARTIST}`,
     since,
-  )!;
+  ))!;
 }
 
 /** How many each filter pill holds. */
-export function filterCounts(side: PeopleSide) {
-  return Object.fromEntries(PEOPLE_FILTERS[side].map((f) => [f.key, peopleList(side, f.key, "").length]));
+export async function filterCounts(side: PeopleSide) {
+  return Object.fromEntries(await Promise.all(PEOPLE_FILTERS[side].map(async (f) => [f.key, (await peopleList(side, f.key, "")).length] as const)));
 }
 
 // --- One person's file -----------------------------------------------------------------------------------------------
@@ -196,8 +196,8 @@ export type Person = {
   google: number; ever_learner: number; ever_artist: number; suspended_at: string | null; suspended_note: string | null;
 };
 
-export function person(id: string) {
-  return one<Person>(
+export async function person(id: string) {
+  return await one<Person>(
     `SELECT u.id, u.name, u.email, u.role, u.timezone, u.created_at, u.email_verified_at, u.last_seen_at, u.terms_accepted_at,
             u.learner_since, u.artist_since, u.learner_left_at, COALESCE(u.artist_left_at, (SELECT e.left_at FROM expert_profiles e WHERE e.user_id = u.id)) AS artist_left_at,
             u.deleted_at, u.suspended_at, u.suspended_note, u.password_hash = 'deleted' AS deleted, u.password_hash NOT IN ('deleted','none') AS has_password,
@@ -244,26 +244,26 @@ const sessionSql = (who: "user_id" | "expert_id") => {
 };
 
 /** Everything about their learner side. */
-export function learnerSide(id: string) {
-  const face = facePhotos(id, "learner");
-  const purchases = all<Sale>(`${SALE_SQL} AND p.user_id = ? AND p.kind = 'video' ORDER BY p.created_at DESC`, id);
-  const sessions = all<SessionRow>(sessionSql("user_id"), id);
-  const picks = all<{ expert_id: string; name: string; choice: "saved" | "passed"; created_at: string }>(
+export async function learnerSide(id: string) {
+  const face = await facePhotos(id, "learner");
+  const purchases = await all<Sale>(`${SALE_SQL} AND p.user_id = ? AND p.kind = 'video' ORDER BY p.created_at DESC`, id);
+  const sessions = await all<SessionRow>(sessionSql("user_id"), id);
+  const picks = await all<{ expert_id: string; name: string; choice: "saved" | "passed"; created_at: string }>(
     "SELECT a.expert_id, u.display_name AS name, a.choice, a.created_at FROM artist_picks a JOIN users u ON u.id = a.expert_id WHERE a.user_id = ? ORDER BY a.created_at DESC",
     id,
   );
-  const reports = all<{ id: string; payment_id: string; reason: string; status: string; created_at: string; kind: "video" | "live" }>(
+  const reports = await all<{ id: string; payment_id: string; reason: string; status: string; created_at: string; kind: "video" | "live" }>(
     `SELECT r.id, r.payment_id, r.reason, r.status, r.created_at, p.kind FROM problem_reports r JOIN payments p ON p.id = r.payment_id
       WHERE r.user_id = ? ORDER BY r.created_at DESC`,
     id,
   );
-  const owes = one<{ c: number }>("SELECT COALESCE(SUM(amount_cents), 0) AS c FROM learner_charges WHERE user_id = ? AND paid_at IS NULL", id)!.c;
-  const money = one<{ spent: number; refunded: number }>(
+  const owes = (await one<{ c: number }>("SELECT COALESCE(SUM(amount_cents), 0) AS c FROM learner_charges WHERE user_id = ? AND paid_at IS NULL", id))!.c;
+  const money = (await one<{ spent: number; refunded: number }>(
     `SELECT COALESCE(SUM(p.total_cents), 0) AS spent, COALESCE(SUM(COALESCE(p.refunded_cents, 0)), 0) AS refunded
        FROM payments p WHERE p.user_id = ? AND ${CHARGED}`,
     id,
-  )!;
-  const recordings = recordingsFor(id, "user_id");
+  ))!;
+  const recordings = await recordingsFor(id, "user_id");
   return { face, purchases, sessions, picks, reports, owes, money, recordings };
 }
 
@@ -278,8 +278,8 @@ export type ArtistLook = {
 };
 
 /** Someone's face photo for one side (private: only they and our team see it), with what it says. */
-export function facePhotos(id: string, side: "learner" | "artist") {
-  return one<{ skin_depth: number | null; skin_depth_2: number | null; undertone: string | null; skin_type: string | null; consent_at: string | null; updated_at: string | null; photo_front: string | null; photo_left: string | null; photo_right: string | null; taken_at: string | null }>(
+export async function facePhotos(id: string, side: "learner" | "artist") {
+  return await one<{ skin_depth: number | null; skin_depth_2: number | null; undertone: string | null; skin_type: string | null; consent_at: string | null; updated_at: string | null; photo_front: string | null; photo_left: string | null; photo_right: string | null; taken_at: string | null }>(
     `SELECT f.skin_depth, f.skin_depth_2, f.undertone, f.skin_type, f.consent_at, f.updated_at, f.photo_front, f.photo_left, f.photo_right,
             (SELECT x.created_at FROM files x WHERE x.id = f.photo_front) AS taken_at
        FROM face_profiles f WHERE f.user_id = ? AND f.side = ?`,
@@ -289,9 +289,9 @@ export function facePhotos(id: string, side: "learner" | "artist") {
 }
 
 /** Recordings of the live sessions they took (user_id) or gave (expert_id): watch only (the user, 2026-12-12). */
-function recordingsFor(id: string, who: "user_id" | "expert_id") {
+async function recordingsFor(id: string, who: "user_id" | "expert_id") {
   const other = who === "user_id" ? "expert_id" : "user_id";
-  return all<{ file_id: string; created_at: string; booking_id: string; starts_at: string; other: string; other_id: string; size: number | null }>(
+  return await all<{ file_id: string; created_at: string; booking_id: string; starts_at: string; other: string; other_id: string; size: number | null }>(
     `SELECT r.file_id, r.created_at, b.id AS booking_id, b.starts_at, o.name AS other, o.id AS other_id, f.size
        FROM recordings r JOIN bookings b ON b.id = r.booking_id JOIN users o ON o.id = b.${other} LEFT JOIN files f ON f.id = r.file_id
       WHERE b.${who} = ? ORDER BY b.starts_at DESC`,
@@ -300,8 +300,8 @@ function recordingsFor(id: string, who: "user_id" | "expert_id") {
 }
 
 /** Everything about their artist side. */
-export function artistSide(id: string) {
-  const profile = one<{
+export async function artistSide(id: string) {
+  const profile = await one<{
     bio: string | null; years_experience: number | null; specialties: string | null; live_enabled: number; live_minutes: number | null;
     live_price_cents: number | null; hidden_at: string | null; hidden_note: string | null; left_at: string | null; card_brand: string | null;
     card_last4: string | null; card_exp: string | null; card_saved_at: string | null;
@@ -314,7 +314,7 @@ export function artistSide(id: string) {
       WHERE e.user_id = ?`,
     id,
   );
-  const looks = all<ArtistLook>(
+  const looks = await all<ArtistLook>(
     `SELECT l.id, l.title, l.status, l.created_at, l.published_at, l.price_cents, l.video_file, l.video_seconds, l.review_status, l.review_note,
             l.removed_at, l.removed_note, l.held_at, l.hidden_at, l.hidden_note, l.left_at, l.kind,
             l.photo_before, l.photo_front, l.sell_tutorial, l.sell_live, l.live_minutes, l.live_price_cents,
@@ -324,20 +324,20 @@ export function artistSide(id: string) {
        FROM looks l WHERE l.expert_id = ? ORDER BY l.created_at DESC`,
     id,
   );
-  const sales = all<Sale>(`${SALE_SQL} AND p.expert_id = ? ORDER BY p.created_at DESC`, id);
-  const sessions = all<SessionRow>(sessionSql("expert_id"), id);
-  const uploads = one<{ n: number; bytes: number }>(
+  const sales = await all<Sale>(`${SALE_SQL} AND p.expert_id = ? ORDER BY p.created_at DESC`, id);
+  const sessions = await all<SessionRow>(sessionSql("expert_id"), id);
+  const uploads = await one<{ n: number; bytes: number }>(
     "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM files WHERE owner_id = ? AND kind = 'video'",
     id,
   );
-  const face = facePhotos(id, "artist");
-  const recordings = recordingsFor(id, "expert_id");
+  const face = await facePhotos(id, "artist");
+  const recordings = await recordingsFor(id, "expert_id");
   return { profile, looks, sales, sessions, uploads, face, recordings, now: nowIso() };
 }
 
 /** What our team did about them or their tutorials, newest first (lib/admin-log.ts). */
-export function teamActions(id: string) {
-  return all<{ id: string; action: string; summary: string; created_at: string }>(
+export async function teamActions(id: string) {
+  return await all<{ id: string; action: string; summary: string; created_at: string }>(
     `SELECT a.id, a.action, a.summary, a.created_at FROM admin_log a
       WHERE (a.target_type = 'user' AND a.target_id = ?1)
          OR (a.target_type = 'look' AND a.target_id IN (SELECT l.id FROM looks l WHERE l.expert_id = ?1))

@@ -19,11 +19,11 @@ async function FreeTimes({ params }: { params: PageProps<"/sessions/[id]/free-ti
   const user = await requireUser(["learner"], `/sessions/${id}/free-times`);
   // Settled first, so a deadline that has passed has already let the booked time stand.
   await settleBookings();
-  const b = getBooking(id);
+  const b = await getBooking(id);
   if (!b || b.user_id !== user.id) notFound();
   const deadline = freeTimesDeadline(b);
   if (!awaitingFreeTimes(b) || !deadline) redirect(`/sessions/${id}`);
-  const artist = one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id)!;
+  const artist = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id))!;
   const when = (iso: string) => formatWhen(iso, user.timezone);
   const dayLabel = (iso: string) => formatWhen(iso, user.timezone, { hour: undefined, minute: undefined, timeZoneName: undefined, weekday: "long" });
   const timeLabel = (iso: string) => formatWhen(iso, user.timezone, { weekday: undefined, month: undefined, day: undefined, timeZoneName: undefined });

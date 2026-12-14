@@ -13,7 +13,7 @@ async function Verify({ searchParams }: { searchParams: PageProps<"/verify-email
   const user = await getCurrentUser();
   // On to the portal they use: for a learner, their matches.
   const home = !user ? "/login" : (await homeFor(user)).replace(/^\/portal$/, "/matches");
-  const waiting = user ? (pendingEmail(user.id) ?? (user.email_verified_at ? null : user.email)) : null;
+  const waiting = user ? (await pendingEmail(user.id) ?? (user.email_verified_at ? null : user.email)) : null;
   const next = (label: string) => (
     <Link href={home} className="btn btn-primary">
       {user ? label : "Log in"}

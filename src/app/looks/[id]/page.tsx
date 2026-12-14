@@ -41,7 +41,7 @@ import { isFullLook, lookKindLabel } from "@/lib/look-kinds";
 /** The tab says which look this is. Drafts are private, so their names never reach the title. */
 export async function generateMetadata({ params }: PageProps<"/looks/[id]">) {
   const { id } = await params;
-  const look = one<{ title: string; status: string; hidden_at: string | null }>(
+  const look = await one<{ title: string; status: string; hidden_at: string | null }>(
     "SELECT l.title, l.status, e.hidden_at FROM looks l LEFT JOIN expert_profiles e ON e.user_id = l.expert_id WHERE l.id = ?",
     id,
   );
@@ -65,49 +65,49 @@ async function LookDetail({
   const sp = await searchParams;
   const viewer = await getCurrentUser();
   // Suspended by our team (lib/admin-moderate.ts): they can watch what they bought, not buy more.
-  const suspended = viewer ? suspendedNote(viewer.id) : null;
-  const look = getLook(id);
+  const suspended = viewer ? await suspendedNote(viewer.id) : null;
+  const look = await getLook(id);
   const isOwner = !!viewer && look?.expert_id === viewer.id;
   // A look the artist stopped selling stays open to everyone who bought it: they keep what they paid for.
-  const owned = !!look && hasPurchased(viewer?.id, look.id);
+  const owned = !!look && await hasPurchased(viewer?.id, look.id);
   // So does every look of an artist who's hidden after missing a session (bookings.hideArtist): not on show or for sale.
-  const hidden = !!look && !!one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND hidden_at IS NOT NULL", look.expert_id);
+  const hidden = !!look && !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND hidden_at IS NOT NULL", look.expert_id);
   const staff = viewer?.role === "admin";
   if (!look || ((look.status !== "published" || hidden) && !isOwner && !owned && !staff)) notFound();
 
-  const expert = one<{ name: string }>(
+  const expert = (await one<{ name: string }>(
     "SELECT u.display_name AS name FROM users u JOIN expert_profiles e ON e.user_id = u.id WHERE u.id = ?",
     look.expert_id,
-  )!;
+  ))!;
   const first = expert.name;
-  const face = getFaceProfile(look.expert_id, "artist");
+  const face = await getFaceProfile(look.expert_id, "artist");
   const lids = face ? parseJson<PartialFeatureSet>(face.features, {}).lidType : undefined;
-  const stats = lookStats(look.id);
+  const stats = await lookStats(look.id);
   const unlocked = owned || isOwner || viewer?.role === "admin";
-  if (owned) run("UPDATE purchases SET last_viewed_at = ? WHERE user_id = ? AND look_id = ?", nowIso(), viewer!.id, look.id);
+  if (owned) await run("UPDATE purchases SET last_viewed_at = ? WHERE user_id = ? AND look_id = ?", nowIso(), viewer!.id, look.id);
   // The tutorial's checklist (lib/learner-checks.ts): REPORT_HOURS after buying it, to say whether it had everything. It
   // follows the tutorial (components/LearnerCheckSection.tsx), and the card beside the video points down to it.
   const boughtWith =
-    owned && viewer ? (one<{ payment_id: string | null }>("SELECT payment_id FROM purchases WHERE user_id = ? AND look_id = ?", viewer.id, look.id)?.payment_id ?? null) : null;
-  const due = boughtWith ? checkDue(boughtWith, viewer!.id) : null;
-  const bought = boughtWith && !isOwner ? getPayment(boughtWith) : null;
+    owned && viewer ? ((await one<{ payment_id: string | null }>("SELECT payment_id FROM purchases WHERE user_id = ? AND look_id = ?", viewer.id, look.id))?.payment_id ?? null) : null;
+  const due = boughtWith ? await checkDue(boughtWith, viewer!.id) : null;
+  const bought = boughtWith && !isOwner ? await getPayment(boughtWith) : null;
 
-  const learnerFace = viewer?.learns && !isOwner ? getFaceProfile(viewer.id, "learner") : undefined;
+  const learnerFace = viewer?.learns && !isOwner ? await getFaceProfile(viewer.id, "learner") : undefined;
   const match = learnerFace && face ? matchScore(toMatchProfile(learnerFace), toMatchProfile(face)) : null;
 
-  const chapters = getChapters(look.id);
-  const products = getProducts(look.id);
+  const chapters = await getChapters(look.id);
+  const products = await getProducts(look.id);
   const transcript = unlocked ? lookTranscript(look) : null;
 
   // Store links that couldn't be checked yet are tried again in the background, at most every 6 hours, so they appear
   // here once they're confirmed even if the artist doesn't come back to the studio.
-  const stale = look.status === "published" ? staleProductIds(look.id) : [];
+  const stale = look.status === "published" ? await staleProductIds(look.id) : [];
   if (stale.length) after(async () => { for (const pid of stale) await verifyStoredProduct(pid); });
   const fees = splitFees(look.price_cents);
   // Taught as a video tutorial, live, or both (the user, 2026-12-12). A tutorial needs its video to be sold.
   const tutorialOn = !!look.sell_tutorial && !!look.video_file;
   // Bookable live now: on sale live, with its artist taking live sessions (bookings.liveLook).
-  const live = look.status === "published" && !hidden ? liveLook(look.id) : undefined;
+  const live = look.status === "published" && !hidden ? await liveLook(look.id) : undefined;
   const canBook = !!live && !isOwner && (!viewer || viewer.learns);
   // Learners and visitors buy; an artist who doesn't learn can't (their own looks are already open to them).
   const canBuy = tutorialOn && !unlocked && !hidden && (!viewer || viewer.learns);

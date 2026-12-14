@@ -34,7 +34,7 @@ async function TabsWithCounts() {
   // The tabs are the way around, so they show even if the counting fails; the page itself still says what's wrong.
   let counts: AdminTabCounts = {};
   try {
-    counts = tabCounts(adminCounts());
+    counts = tabCounts(await adminCounts());
   } catch (err) {
     console.error("[admin] Couldn't count what's waiting on each tab.", err);
   }

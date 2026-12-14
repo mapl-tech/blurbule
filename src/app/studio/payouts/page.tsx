@@ -48,16 +48,16 @@ const payoutStatus = (p: Payout) =>
 async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payouts">["searchParams"] }) {
   const user = await requireArtist("/studio/payouts");
   const sp = await searchParams;
-  const account = payoutAccount(user.id);
-  const tax = taxProfile(user.id);
-  const card = artistCard(user.id);
-  const issues = paymentIssues(user.id);
-  const owed = artistDebt(user.id);
-  const charges = all<Charge>(
+  const account = await payoutAccount(user.id);
+  const tax = await taxProfile(user.id);
+  const card = await artistCard(user.id);
+  const issues = await paymentIssues(user.id);
+  const owed = await artistDebt(user.id);
+  const charges = await all<Charge>(
     "SELECT id, -amount_cents AS amount_cents, memo, created_at FROM ledger WHERE expert_id = ? AND type = 'charge' ORDER BY created_at DESC LIMIT 20",
     user.id,
   );
-  const payouts = payoutsFor(user.id, 30);
+  const payouts = await payoutsFor(user.id, 30);
   const day = (iso: string) => formatWhen(iso, user.timezone, { weekday: undefined, hour: undefined, minute: undefined, timeZoneName: undefined, year: "numeric" });
   const issue = (about: PaymentIssue["about"]) => issues.find((i) => i.about === about);
   const steps: { done: boolean; label: string; href: string }[] = [

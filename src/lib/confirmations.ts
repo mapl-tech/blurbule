@@ -82,9 +82,9 @@ export function changeWords(d: ChangeDetails, currentEmail: string) {
 export async function askToConfirm(user: Person, details: ChangeDetails, origin: string): Promise<boolean> {
   const token = randomBytes(32).toString("base64url");
   const tokenHash = hashToken(token);
-  tx(() => {
-    run("DELETE FROM confirmations WHERE user_id = ? AND kind = ? AND used_at IS NULL", user.id, details.kind);
-    run(
+  await tx(async () => {
+    await run("DELETE FROM confirmations WHERE user_id = ? AND kind = ? AND used_at IS NULL", user.id, details.kind);
+    await run(
       "INSERT INTO confirmations (token_hash, user_id, kind, details, email, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
       tokenHash, user.id, details.kind, seal(JSON.stringify(details)), user.email, new Date(Date.now() + CONFIRM_LINK_MINUTES * 60_000).toISOString(),
     );
@@ -98,7 +98,7 @@ export async function askToConfirm(user: Person, details: ChangeDetails, origin:
     footnote: `The link works once, for ${CONFIRM_LINK_MINUTES} minutes. If you didn’t ask for this, ignore this email and nothing will change. Someone may have logged in to your account, so change your password and write to us at ${CONTACT_EMAIL}.`,
     replyTo: CONTACT_EMAIL,
   });
-  if (!sent) run("DELETE FROM confirmations WHERE token_hash = ?", tokenHash);
+  if (!sent) await run("DELETE FROM confirmations WHERE token_hash = ?", tokenHash);
   return sent;
 }
 
@@ -115,10 +115,10 @@ function toChange(r: Row | undefined): PendingChange | undefined {
 }
 
 /** A link's change while it still works: not used, not expired. */
-export function pendingChange(token: string): PendingChange | undefined {
+export async function pendingChange(token: string): Promise<PendingChange | undefined> {
   if (!token || token.length > 100) return undefined;
   return toChange(
-    one<Row>(
+    await one<Row>(
       "SELECT token_hash, user_id, email, expires_at, details FROM confirmations WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
       hashToken(token), nowIso(),
     ),
@@ -126,9 +126,9 @@ export function pendingChange(token: string): PendingChange | undefined {
 }
 
 /** Someone's change of one kind still waiting for its link, if there is one (the Account page shows a move to a new address). */
-export function waitingChange(userId: string, kind: ChangeKind): PendingChange | undefined {
+export async function waitingChange(userId: string, kind: ChangeKind): Promise<PendingChange | undefined> {
   return toChange(
-    one<Row>(
+    await one<Row>(
       `SELECT token_hash, user_id, email, expires_at, details FROM confirmations
         WHERE user_id = ? AND kind = ? AND used_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 1`,
       userId, kind, nowIso(),
@@ -137,11 +137,11 @@ export function waitingChange(userId: string, kind: ChangeKind): PendingChange |
 }
 
 /** Marks a link used and wipes what it held. False if it was used already, so two presses can't both go through. */
-export function spendChange(tokenHash: string): boolean {
-  return run("UPDATE confirmations SET used_at = ?, details = '' WHERE token_hash = ? AND used_at IS NULL", nowIso(), tokenHash).changes === 1;
+export async function spendChange(tokenHash: string): Promise<boolean> {
+  return (await run("UPDATE confirmations SET used_at = ?, details = '' WHERE token_hash = ? AND used_at IS NULL", nowIso(), tokenHash)).changes === 1;
 }
 
 /** Puts a used link back, when what it confirms couldn't be finished just then, so the button can be pressed again. */
-export function restoreChange(tokenHash: string, details: ChangeDetails) {
-  run("UPDATE confirmations SET used_at = NULL, details = ? WHERE token_hash = ?", seal(JSON.stringify(details)), tokenHash);
+export async function restoreChange(tokenHash: string, details: ChangeDetails) {
+  await run("UPDATE confirmations SET used_at = NULL, details = ? WHERE token_hash = ?", seal(JSON.stringify(details)), tokenHash);
 }

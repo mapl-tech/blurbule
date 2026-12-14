@@ -214,7 +214,7 @@ async function AdminAffiliates({ searchParams }: { searchParams: PageProps<"/adm
   const show: Show = str("show") === "set" ? "set" : str("show") === "nocode" || str("show") === "unset" ? "nocode" : "all";
   const q = str("q").trim().slice(0, 100);
 
-  const record = storeRecord();
+  const record = await storeRecord();
   const partners = record.filter((s) => s.partner).sort((a, b) => a.name.localeCompare(b.name));
   const working = partners.filter((s) => s.code === "set");
   // Links buyers can open now (checked, in published tutorials), and those carrying Blurbule's code.

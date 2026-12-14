@@ -49,14 +49,14 @@ async function Studio() {
   const user = await requireArtist("/studio");
   await settleBookings();
   const now = nowIso();
-  const p = one<{ live_enabled: number; hidden_at: string | null }>("SELECT live_enabled, hidden_at FROM expert_profiles WHERE user_id = ?", user.id)!;
+  const p = (await one<{ live_enabled: number; hidden_at: string | null }>("SELECT live_enabled, hidden_at FROM expert_profiles WHERE user_id = ?", user.id))!;
   // Looks taught live, each at its own length and price (the user, 2026-12-12); the shortest decides the open times shown.
-  const liveLooks = one<{ n: number; shortest: number | null }>(
+  const liveLooks = (await one<{ n: number; shortest: number | null }>(
     `SELECT COUNT(*) AS n, MIN(l.live_minutes) AS shortest FROM looks l WHERE l.expert_id = ? AND ${LIVE_LOOK}`,
     user.id,
-  )!;
-  const face = one<{ ok: number }>("SELECT 1 AS ok FROM face_profiles WHERE user_id = ? AND side = 'artist'", user.id);
-  const looks = all<StudioLook>(
+  ))!;
+  const face = await one<{ ok: number }>("SELECT 1 AS ok FROM face_profiles WHERE user_id = ? AND side = 'artist'", user.id);
+  const looks = await all<StudioLook>(
     `SELECT l.id, l.title, l.status, l.review_status, l.photo_front AS after, l.price_cents,
             (SELECT COUNT(*) FROM purchases pu WHERE pu.look_id = l.id) AS sales
        FROM looks l WHERE l.expert_id = ?
@@ -67,18 +67,18 @@ async function Studio() {
   const verifiedCount = looks.filter((l) => l.status === "published" && l.review_status === "verified").length;
   const toChange = looks.filter((l) => l.status === "published" && l.review_status === "changes").length;
   const sales = looks.reduce((n, l) => n + l.sales, 0);
-  const balance = expertBalance(user.id);
-  const upcoming = all<Upcoming>(
+  const balance = await expertBalance(user.id);
+  const upcoming = await all<Upcoming>(
     `SELECT b.*, u.display_name AS name FROM bookings b JOIN users u ON u.id = b.user_id
       WHERE b.expert_id = ? AND b.status IN ('confirmed','requested') AND b.ends_at > ? ORDER BY b.starts_at LIMIT 3`,
     user.id,
     now,
   );
-  const money = all<Money>(
+  const money = await all<Money>(
     "SELECT id, type, amount_cents, memo, available_at, created_at FROM ledger WHERE expert_id = ? ORDER BY created_at DESC LIMIT 3",
     user.id,
   );
-  const news = all<News>(
+  const news = await all<News>(
     // The artist side's notices only: someone who also learns has theirs in the learner portal.
     `SELECT n.id, n.kind, n.read_at, n.booking_id, b.starts_at, b.minutes, b.status, u.display_name AS name,
             n.look_id, lk.title AS look_title, lk.review_note
@@ -90,16 +90,16 @@ async function Studio() {
       ORDER BY n.created_at DESC LIMIT 3`,
     user.id,
   );
-  const open = p.live_enabled && liveLooks.shortest ? openSlots(user.id, liveLooks.shortest).length : 0;
+  const open = p.live_enabled && liveLooks.shortest ? (await openSlots(user.id, liveLooks.shortest)).length : 0;
 
   const checklist = [
     { done: true, label: "Create your account", href: "/studio" },
     { done: !!face, label: "Make your face profile, for matching", href: "/studio/onboarding" },
-    { done: hasArtistProfile(user.id), label: "Write your artist profile", href: "/studio/profile" },
+    { done: await hasArtistProfile(user.id), label: "Write your artist profile", href: "/studio/profile" },
     // A card first: it's needed to publish (the user, 2026-12-12: "artists must save a card").
-    { done: !!artistCard(user.id), label: "Save a card for any fees", href: "/studio/payouts#card" },
+    { done: !!await artistCard(user.id), label: "Save a card for any fees", href: "/studio/payouts#card" },
     { done: published > 0, label: "Publish your first look", href: "/studio/looks" },
-    { done: !!payoutAccount(user.id) && !!taxProfile(user.id), label: "Add where we pay you, and sign your tax form", href: "/studio/payouts" },
+    { done: !!await payoutAccount(user.id) && !!await taxProfile(user.id), label: "Add where we pay you, and sign your tax form", href: "/studio/payouts" },
     { done: !!p.live_enabled && liveLooks.n > 0, label: "Teach a look live (optional)", href: "/studio/live" },
   ];
   const doneCount = checklist.filter((c) => c.done).length;

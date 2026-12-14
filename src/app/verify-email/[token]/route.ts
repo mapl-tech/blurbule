@@ -7,9 +7,9 @@ import { confirmEmail, sendEmailChangedNotice } from "@/lib/account";
 // the result on /verify-email. Mail apps that open links to check them only confirm what the inbox already proves.
 export async function GET(_req: Request, ctx: RouteContext<"/verify-email/[token]">) {
   const { token } = await ctx.params;
-  const result = confirmEmail(token);
+  const result = await confirmEmail(token);
   if (result.ok && result.changedFrom) {
-    const user = one<{ email: string; display_name: string }>("SELECT email, display_name FROM users WHERE id = ?", result.userId)!;
+    const user = (await one<{ email: string; display_name: string }>("SELECT email, display_name FROM users WHERE id = ?", result.userId))!;
     const old = result.changedFrom;
     after(() => sendEmailChangedNotice(old, user.email, user.display_name));
   }

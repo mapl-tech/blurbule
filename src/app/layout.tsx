@@ -123,7 +123,7 @@ function SiteFooter() {
 async function DemoNotice() {
   "use cache";
   cacheLife("hours");
-  if (!one("SELECT 1 FROM users WHERE email LIKE '%@makemeup.test' LIMIT 1")) return null;
+  if (!await one("SELECT 1 FROM users WHERE email LIKE '%@makemeup.test' LIMIT 1")) return null;
   return <p className="max-w-[40rem] py-2 text-label text-pretty text-ink-3">This is a demo. The artists, looks and faces shown are sample data.</p>;
 }
 

@@ -32,12 +32,12 @@ const SQL = `SELECT p.id, p.kind, p.ref_id, p.price_cents, p.user_fee_cents, p.t
                LEFT JOIN bookings b ON p.kind = 'live' AND b.id = p.ref_id
               WHERE p.user_id = ? AND p.kind IN ('video', 'live') AND p.status IN ('paid', 'refunded')`;
 
-export function learnerPayments(userId: string, limit = 500): LearnerPayment[] {
-  return all<LearnerPayment>(`${SQL} ORDER BY COALESCE(p.paid_at, p.created_at) DESC LIMIT ?`, userId, limit);
+export async function learnerPayments(userId: string, limit = 500): Promise<LearnerPayment[]> {
+  return await all<LearnerPayment>(`${SQL} ORDER BY COALESCE(p.paid_at, p.created_at) DESC LIMIT ?`, userId, limit);
 }
 
-export function learnerPayment(userId: string, id: string): LearnerPayment | undefined {
-  return one<LearnerPayment>(`${SQL} AND p.id = ?`, userId, id);
+export async function learnerPayment(userId: string, id: string): Promise<LearnerPayment | undefined> {
+  return await one<LearnerPayment>(`${SQL} AND p.id = ?`, userId, id);
 }
 
 /** What was bought: the tutorial's title, or the live session. */

@@ -1,0 +1,2453 @@
+{
+ "admin_log": [
+  {
+   "name": "seq",
+   "type": "bigint",
+   "from_rowid": true
+  },
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "admin_id",
+   "type": "text"
+  },
+  {
+   "name": "action",
+   "type": "text"
+  },
+  {
+   "name": "target_type",
+   "type": "text"
+  },
+  {
+   "name": "target_id",
+   "type": "text"
+  },
+  {
+   "name": "summary",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "admin_notes": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "admin_id",
+   "type": "text"
+  },
+  {
+   "name": "body",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "artist_picks": [
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "expert_id",
+   "type": "text"
+  },
+  {
+   "name": "choice",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "attempts": [
+  {
+   "name": "key",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "available_hours": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "expert_id",
+   "type": "text"
+  },
+  {
+   "name": "date",
+   "type": "text"
+  },
+  {
+   "name": "start_min",
+   "type": "bigint"
+  },
+  {
+   "name": "end_min",
+   "type": "bigint"
+  }
+ ],
+ "blog_posts": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "slug",
+   "type": "text"
+  },
+  {
+   "name": "title",
+   "type": "text"
+  },
+  {
+   "name": "summary",
+   "type": "text"
+  },
+  {
+   "name": "tags",
+   "type": "text"
+  },
+  {
+   "name": "body",
+   "type": "text"
+  },
+  {
+   "name": "source",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "publish_at",
+   "type": "text"
+  },
+  {
+   "name": "approved_by",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "updated_at",
+   "type": "text"
+  }
+ ],
+ "bookings": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "expert_id",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "starts_at",
+   "type": "text"
+  },
+  {
+   "name": "ends_at",
+   "type": "text"
+  },
+  {
+   "name": "minutes",
+   "type": "bigint"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "payment_id",
+   "type": "text"
+  },
+  {
+   "name": "recording_consent",
+   "type": "bigint"
+  },
+  {
+   "name": "user_joined_at",
+   "type": "text"
+  },
+  {
+   "name": "expert_joined_at",
+   "type": "text"
+  },
+  {
+   "name": "recording_file",
+   "type": "text"
+  },
+  {
+   "name": "cancelled_at",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "reschedules",
+   "type": "bigint"
+  },
+  {
+   "name": "recording_checked_at",
+   "type": "text"
+  },
+  {
+   "name": "artist_moves",
+   "type": "bigint"
+  },
+  {
+   "name": "move_asked_at",
+   "type": "text"
+  },
+  {
+   "name": "requested_at",
+   "type": "text"
+  },
+  {
+   "name": "proposed_starts_at",
+   "type": "text"
+  },
+  {
+   "name": "proposed_ends_at",
+   "type": "text"
+  },
+  {
+   "name": "proposed_at",
+   "type": "text"
+  },
+  {
+   "name": "checklist_reminded_at",
+   "type": "text"
+  },
+  {
+   "name": "pay_released_at",
+   "type": "text"
+  },
+  {
+   "name": "reminded_3d_at",
+   "type": "text"
+  },
+  {
+   "name": "reminded_1d_at",
+   "type": "text"
+  },
+  {
+   "name": "policy_accepted_at",
+   "type": "text"
+  },
+  {
+   "name": "policy_version",
+   "type": "text"
+  },
+  {
+   "name": "free_times",
+   "type": "text"
+  },
+  {
+   "name": "free_times_at",
+   "type": "text"
+  },
+  {
+   "name": "move_lapsed_at",
+   "type": "text"
+  },
+  {
+   "name": "moved_at",
+   "type": "text"
+  },
+  {
+   "name": "learner_timezone",
+   "type": "text"
+  },
+  {
+   "name": "artist_timezone",
+   "type": "text"
+  },
+  {
+   "name": "look_id",
+   "type": "text"
+  },
+  {
+   "name": "learner_away_at",
+   "type": "text"
+  }
+ ],
+ "checklists": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "kind",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "look_id",
+   "type": "text"
+  },
+  {
+   "name": "video_file",
+   "type": "text"
+  },
+  {
+   "name": "booking_id",
+   "type": "text"
+  },
+  {
+   "name": "version",
+   "type": "bigint"
+  },
+  {
+   "name": "items",
+   "type": "text"
+  },
+  {
+   "name": "note",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "confirmations": [
+  {
+   "name": "token_hash",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "kind",
+   "type": "text"
+  },
+  {
+   "name": "details",
+   "type": "text"
+  },
+  {
+   "name": "email",
+   "type": "text"
+  },
+  {
+   "name": "expires_at",
+   "type": "text"
+  },
+  {
+   "name": "used_at",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "contact_messages": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "name",
+   "type": "text"
+  },
+  {
+   "name": "email",
+   "type": "text"
+  },
+  {
+   "name": "topic",
+   "type": "text"
+  },
+  {
+   "name": "message",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "page",
+   "type": "text"
+  },
+  {
+   "name": "browser",
+   "type": "text"
+  },
+  {
+   "name": "answered_at",
+   "type": "text"
+  },
+  {
+   "name": "answered_by",
+   "type": "text"
+  }
+ ],
+ "deductions": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "expert_id",
+   "type": "text"
+  },
+  {
+   "name": "booking_id",
+   "type": "text"
+  },
+  {
+   "name": "amount_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "reason",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "recovered_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "recovered_at",
+   "type": "text"
+  },
+  {
+   "name": "recovery_ref",
+   "type": "text"
+  }
+ ],
+ "disputes": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "provider",
+   "type": "text"
+  },
+  {
+   "name": "payment_id",
+   "type": "text"
+  },
+  {
+   "name": "amount_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "reason",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "outcome",
+   "type": "text"
+  },
+  {
+   "name": "evidence_due_at",
+   "type": "text"
+  },
+  {
+   "name": "answered",
+   "type": "bigint"
+  },
+  {
+   "name": "ruling",
+   "type": "text"
+  },
+  {
+   "name": "ruled_at",
+   "type": "text"
+  },
+  {
+   "name": "ruled_by",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "updated_at",
+   "type": "text"
+  },
+  {
+   "name": "recovery",
+   "type": "text"
+  },
+  {
+   "name": "recovered_at",
+   "type": "text"
+  },
+  {
+   "name": "recovering_at",
+   "type": "text"
+  }
+ ],
+ "email_log": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "to_email",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "subject",
+   "type": "text"
+  },
+  {
+   "name": "body",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "provider",
+   "type": "text"
+  },
+  {
+   "name": "ref_id",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "reminder_id",
+   "type": "text"
+  },
+  {
+   "name": "provider_id",
+   "type": "text"
+  }
+ ],
+ "email_tokens": [
+  {
+   "name": "token_hash",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "purpose",
+   "type": "text"
+  },
+  {
+   "name": "email",
+   "type": "text"
+  },
+  {
+   "name": "expires_at",
+   "type": "text"
+  },
+  {
+   "name": "used_at",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "events": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "subject",
+   "type": "text"
+  },
+  {
+   "name": "subject_id",
+   "type": "text"
+  },
+  {
+   "name": "kind",
+   "type": "text"
+  },
+  {
+   "name": "actor_id",
+   "type": "text"
+  },
+  {
+   "name": "detail",
+   "type": "text"
+  },
+  {
+   "name": "ip",
+   "type": "text"
+  },
+  {
+   "name": "user_agent",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "expert_profiles": [
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "bio",
+   "type": "text"
+  },
+  {
+   "name": "years_experience",
+   "type": "bigint"
+  },
+  {
+   "name": "specialties",
+   "type": "text"
+  },
+  {
+   "name": "verified",
+   "type": "bigint"
+  },
+  {
+   "name": "verified_at",
+   "type": "text"
+  },
+  {
+   "name": "live_enabled",
+   "type": "bigint"
+  },
+  {
+   "name": "live_minutes",
+   "type": "bigint"
+  },
+  {
+   "name": "live_price_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "recording_consent_at",
+   "type": "text"
+  },
+  {
+   "name": "payout_country",
+   "type": "text"
+  },
+  {
+   "name": "payout_status",
+   "type": "text"
+  },
+  {
+   "name": "stripe_account_id",
+   "type": "text"
+  },
+  {
+   "name": "hidden_at",
+   "type": "text"
+  },
+  {
+   "name": "hidden_booking_id",
+   "type": "text"
+  },
+  {
+   "name": "paypal_email",
+   "type": "text"
+  },
+  {
+   "name": "payout_bank",
+   "type": "text"
+  },
+  {
+   "name": "payout_due",
+   "type": "text"
+  },
+  {
+   "name": "payout_synced_at",
+   "type": "text"
+  },
+  {
+   "name": "debit_consent_at",
+   "type": "text"
+  },
+  {
+   "name": "debit_consent_version",
+   "type": "text"
+  },
+  {
+   "name": "hidden_note",
+   "type": "text"
+  },
+  {
+   "name": "left_at",
+   "type": "text"
+  },
+  {
+   "name": "stripe_customer_id",
+   "type": "text"
+  },
+  {
+   "name": "card_pm_id",
+   "type": "text"
+  },
+  {
+   "name": "card_brand",
+   "type": "text"
+  },
+  {
+   "name": "card_last4",
+   "type": "text"
+  },
+  {
+   "name": "card_exp",
+   "type": "text"
+  },
+  {
+   "name": "card_saved_at",
+   "type": "text"
+  },
+  {
+   "name": "card_warned",
+   "type": "text"
+  },
+  {
+   "name": "account_nudged_at",
+   "type": "text"
+  },
+  {
+   "name": "debt_reminded_at",
+   "type": "text"
+  }
+ ],
+ "face_profiles": [
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "side",
+   "type": "text"
+  },
+  {
+   "name": "undertone",
+   "type": "text"
+  },
+  {
+   "name": "features",
+   "type": "text"
+  },
+  {
+   "name": "detected",
+   "type": "text"
+  },
+  {
+   "name": "measurements",
+   "type": "text"
+  },
+  {
+   "name": "photo_front",
+   "type": "text"
+  },
+  {
+   "name": "photo_left",
+   "type": "text"
+  },
+  {
+   "name": "photo_right",
+   "type": "text"
+  },
+  {
+   "name": "consent_at",
+   "type": "text"
+  },
+  {
+   "name": "updated_at",
+   "type": "text"
+  },
+  {
+   "name": "skin_depth",
+   "type": "bigint"
+  },
+  {
+   "name": "skin_depth_2",
+   "type": "bigint"
+  },
+  {
+   "name": "consent_version",
+   "type": "text"
+  },
+  {
+   "name": "skin_type",
+   "type": "text"
+  },
+  {
+   "name": "skin_sensitive",
+   "type": "bigint"
+  }
+ ],
+ "files": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "owner_id",
+   "type": "text"
+  },
+  {
+   "name": "kind",
+   "type": "text"
+  },
+  {
+   "name": "path",
+   "type": "text"
+  },
+  {
+   "name": "mime",
+   "type": "text"
+  },
+  {
+   "name": "size",
+   "type": "bigint"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "fix_requests": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "look_id",
+   "type": "text"
+  },
+  {
+   "name": "payment_id",
+   "type": "text"
+  },
+  {
+   "name": "report_id",
+   "type": "text"
+  },
+  {
+   "name": "dispute_id",
+   "type": "text"
+  },
+  {
+   "name": "note",
+   "type": "text"
+  },
+  {
+   "name": "asked_by",
+   "type": "text"
+  },
+  {
+   "name": "asked_at",
+   "type": "text"
+  },
+  {
+   "name": "due_at",
+   "type": "text"
+  },
+  {
+   "name": "ready_at",
+   "type": "text"
+  },
+  {
+   "name": "ready_note",
+   "type": "text"
+  },
+  {
+   "name": "new_video",
+   "type": "bigint"
+  },
+  {
+   "name": "outcome",
+   "type": "text"
+  },
+  {
+   "name": "closed_at",
+   "type": "text"
+  }
+ ],
+ "learner_charges": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "payment_id",
+   "type": "text"
+  },
+  {
+   "name": "dispute_id",
+   "type": "text"
+  },
+  {
+   "name": "amount_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "reason",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "paid_payment_id",
+   "type": "text"
+  },
+  {
+   "name": "paid_at",
+   "type": "text"
+  },
+  {
+   "name": "reminded_at",
+   "type": "text"
+  },
+  {
+   "name": "written_off_at",
+   "type": "text"
+  },
+  {
+   "name": "written_off_by",
+   "type": "text"
+  },
+  {
+   "name": "written_off_note",
+   "type": "text"
+  }
+ ],
+ "learner_checks": [
+  {
+   "name": "payment_id",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "kind",
+   "type": "text"
+  },
+  {
+   "name": "version",
+   "type": "bigint"
+  },
+  {
+   "name": "items",
+   "type": "text"
+  },
+  {
+   "name": "note",
+   "type": "text"
+  },
+  {
+   "name": "video_file",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "ledger": [
+  {
+   "name": "seq",
+   "type": "bigint",
+   "from_rowid": true
+  },
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "expert_id",
+   "type": "text"
+  },
+  {
+   "name": "payment_id",
+   "type": "text"
+  },
+  {
+   "name": "type",
+   "type": "text"
+  },
+  {
+   "name": "amount_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "memo",
+   "type": "text"
+  },
+  {
+   "name": "available_at",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "charge_key",
+   "type": "text"
+  }
+ ],
+ "look_chapters": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "look_id",
+   "type": "text"
+  },
+  {
+   "name": "start_sec",
+   "type": "bigint"
+  },
+  {
+   "name": "title",
+   "type": "text"
+  }
+ ],
+ "look_products": [
+  {
+   "name": "seq",
+   "type": "bigint",
+   "from_rowid": true
+  },
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "look_id",
+   "type": "text"
+  },
+  {
+   "name": "chapter_id",
+   "type": "text"
+  },
+  {
+   "name": "category",
+   "type": "text"
+  },
+  {
+   "name": "brand",
+   "type": "text"
+  },
+  {
+   "name": "name",
+   "type": "text"
+  },
+  {
+   "name": "shade",
+   "type": "text"
+  },
+  {
+   "name": "shade_hex",
+   "type": "text"
+  },
+  {
+   "name": "submitted_url",
+   "type": "text"
+  },
+  {
+   "name": "clean_url",
+   "type": "text"
+  },
+  {
+   "name": "affiliate_url",
+   "type": "text"
+  },
+  {
+   "name": "retailer",
+   "type": "text"
+  },
+  {
+   "name": "verify_status",
+   "type": "text"
+  },
+  {
+   "name": "verify_detail",
+   "type": "text"
+  },
+  {
+   "name": "page_title",
+   "type": "text"
+  },
+  {
+   "name": "checked_at",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "looks": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "expert_id",
+   "type": "text"
+  },
+  {
+   "name": "title",
+   "type": "text"
+  },
+  {
+   "name": "summary",
+   "type": "text"
+  },
+  {
+   "name": "style_tags",
+   "type": "text"
+  },
+  {
+   "name": "difficulty",
+   "type": "text"
+  },
+  {
+   "name": "price_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "photo_front",
+   "type": "text"
+  },
+  {
+   "name": "photo_left",
+   "type": "text"
+  },
+  {
+   "name": "photo_right",
+   "type": "text"
+  },
+  {
+   "name": "video_file",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "published_at",
+   "type": "text"
+  },
+  {
+   "name": "video_seconds",
+   "type": "bigint"
+  },
+  {
+   "name": "transcript",
+   "type": "text"
+  },
+  {
+   "name": "kind",
+   "type": "text"
+  },
+  {
+   "name": "review_status",
+   "type": "text"
+  },
+  {
+   "name": "review_note",
+   "type": "text"
+  },
+  {
+   "name": "reviewed_at",
+   "type": "text"
+  },
+  {
+   "name": "photo_before",
+   "type": "text"
+  },
+  {
+   "name": "removed_at",
+   "type": "text"
+  },
+  {
+   "name": "removed_note",
+   "type": "text"
+  },
+  {
+   "name": "left_at",
+   "type": "text"
+  },
+  {
+   "name": "held_at",
+   "type": "text"
+  },
+  {
+   "name": "hidden_at",
+   "type": "text"
+  },
+  {
+   "name": "hidden_note",
+   "type": "text"
+  },
+  {
+   "name": "sell_tutorial",
+   "type": "bigint"
+  },
+  {
+   "name": "sell_live",
+   "type": "bigint"
+  },
+  {
+   "name": "live_minutes",
+   "type": "bigint"
+  },
+  {
+   "name": "live_price_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "badge_removed_at",
+   "type": "text"
+  },
+  {
+   "name": "badge_removed_by",
+   "type": "text"
+  },
+  {
+   "name": "badge_removed_video",
+   "type": "text"
+  },
+  {
+   "name": "badge_removed_note",
+   "type": "text"
+  }
+ ],
+ "newsletter_deliveries": [
+  {
+   "name": "issue_id",
+   "type": "text"
+  },
+  {
+   "name": "subscriber_id",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "attempts",
+   "type": "bigint"
+  },
+  {
+   "name": "sent_at",
+   "type": "text"
+  }
+ ],
+ "newsletter_issues": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "month",
+   "type": "text"
+  },
+  {
+   "name": "subject",
+   "type": "text"
+  },
+  {
+   "name": "intro",
+   "type": "text"
+  },
+  {
+   "name": "items",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "send_at",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "sent_at",
+   "type": "text"
+  },
+  {
+   "name": "approved_at",
+   "type": "text"
+  },
+  {
+   "name": "approved_by",
+   "type": "text"
+  }
+ ],
+ "newsletter_subscribers": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "email",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "token",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "confirmed_at",
+   "type": "text"
+  },
+  {
+   "name": "unsubscribed_at",
+   "type": "text"
+  }
+ ],
+ "notifications": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "kind",
+   "type": "text"
+  },
+  {
+   "name": "expert_id",
+   "type": "text"
+  },
+  {
+   "name": "booking_id",
+   "type": "text"
+  },
+  {
+   "name": "score",
+   "type": "bigint"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "read_at",
+   "type": "text"
+  },
+  {
+   "name": "look_id",
+   "type": "text"
+  },
+  {
+   "name": "title",
+   "type": "text"
+  },
+  {
+   "name": "body",
+   "type": "text"
+  },
+  {
+   "name": "path",
+   "type": "text"
+  }
+ ],
+ "oauth_signups": [
+  {
+   "name": "token_hash",
+   "type": "text"
+  },
+  {
+   "name": "provider",
+   "type": "text"
+  },
+  {
+   "name": "subject",
+   "type": "text"
+  },
+  {
+   "name": "email",
+   "type": "text"
+  },
+  {
+   "name": "first_name",
+   "type": "text"
+  },
+  {
+   "name": "last_name",
+   "type": "text"
+  },
+  {
+   "name": "next",
+   "type": "text"
+  },
+  {
+   "name": "sides",
+   "type": "text"
+  },
+  {
+   "name": "shades",
+   "type": "text"
+  },
+  {
+   "name": "expires_at",
+   "type": "text"
+  }
+ ],
+ "oauth_states": [
+  {
+   "name": "state_hash",
+   "type": "text"
+  },
+  {
+   "name": "provider",
+   "type": "text"
+  },
+  {
+   "name": "intent",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "code_verifier",
+   "type": "text"
+  },
+  {
+   "name": "nonce",
+   "type": "text"
+  },
+  {
+   "name": "redirect_uri",
+   "type": "text"
+  },
+  {
+   "name": "from_page",
+   "type": "text"
+  },
+  {
+   "name": "next",
+   "type": "text"
+  },
+  {
+   "name": "sides",
+   "type": "text"
+  },
+  {
+   "name": "shades",
+   "type": "text"
+  },
+  {
+   "name": "expires_at",
+   "type": "text"
+  }
+ ],
+ "payments": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "expert_id",
+   "type": "text"
+  },
+  {
+   "name": "kind",
+   "type": "text"
+  },
+  {
+   "name": "ref_id",
+   "type": "text"
+  },
+  {
+   "name": "price_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "user_fee_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "expert_fee_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "total_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "expert_net_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "platform_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "provider",
+   "type": "text"
+  },
+  {
+   "name": "provider_ref",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "paid_at",
+   "type": "text"
+  },
+  {
+   "name": "refunded_at",
+   "type": "text"
+  },
+  {
+   "name": "refund_reason",
+   "type": "text"
+  },
+  {
+   "name": "refunded_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "instant_access_at",
+   "type": "text"
+  },
+  {
+   "name": "transfer_ref",
+   "type": "text"
+  },
+  {
+   "name": "deducted_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "hold_share",
+   "type": "bigint"
+  },
+  {
+   "name": "authorized_at",
+   "type": "text"
+  },
+  {
+   "name": "released_at",
+   "type": "text"
+  },
+  {
+   "name": "settle_side",
+   "type": "text"
+  },
+  {
+   "name": "payout_id",
+   "type": "text"
+  },
+  {
+   "name": "livemode",
+   "type": "bigint"
+  }
+ ],
+ "payout_accounts": [
+  {
+   "name": "expert_id",
+   "type": "text"
+  },
+  {
+   "name": "method",
+   "type": "text"
+  },
+  {
+   "name": "holder_name",
+   "type": "text"
+  },
+  {
+   "name": "routing_number",
+   "type": "text"
+  },
+  {
+   "name": "account_last4",
+   "type": "text"
+  },
+  {
+   "name": "account_type",
+   "type": "text"
+  },
+  {
+   "name": "country",
+   "type": "text"
+  },
+  {
+   "name": "state",
+   "type": "text"
+  },
+  {
+   "name": "city",
+   "type": "text"
+  },
+  {
+   "name": "street",
+   "type": "text"
+  },
+  {
+   "name": "post_code",
+   "type": "text"
+  },
+  {
+   "name": "wise_recipient_id",
+   "type": "text"
+  },
+  {
+   "name": "returned_at",
+   "type": "text"
+  },
+  {
+   "name": "refused_at",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "updated_at",
+   "type": "text"
+  }
+ ],
+ "payouts": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "expert_id",
+   "type": "text"
+  },
+  {
+   "name": "amount_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "fee_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "received_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "destination",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "wise_recipient_id",
+   "type": "text"
+  },
+  {
+   "name": "wise_quote_id",
+   "type": "text"
+  },
+  {
+   "name": "wise_transfer_id",
+   "type": "text"
+  },
+  {
+   "name": "customer_tx_id",
+   "type": "text"
+  },
+  {
+   "name": "error",
+   "type": "text"
+  },
+  {
+   "name": "attempts",
+   "type": "bigint"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "sent_at",
+   "type": "text"
+  },
+  {
+   "name": "settled_at",
+   "type": "text"
+  },
+  {
+   "name": "sending_at",
+   "type": "text"
+  }
+ ],
+ "problem_reports": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "payment_id",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "reason",
+   "type": "text"
+  },
+  {
+   "name": "details",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "outcome",
+   "type": "text"
+  },
+  {
+   "name": "fault",
+   "type": "text"
+  },
+  {
+   "name": "note",
+   "type": "text"
+  },
+  {
+   "name": "claimed_at",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "resolved_at",
+   "type": "text"
+  },
+  {
+   "name": "resolved_by",
+   "type": "text"
+  }
+ ],
+ "purchases": [
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "look_id",
+   "type": "text"
+  },
+  {
+   "name": "payment_id",
+   "type": "text"
+  },
+  {
+   "name": "last_viewed_at",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "push_subscriptions": [
+  {
+   "name": "endpoint",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "p256dh",
+   "type": "text"
+  },
+  {
+   "name": "auth",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "recordings": [
+  {
+   "name": "file_id",
+   "type": "text"
+  },
+  {
+   "name": "booking_id",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "shrunk_at",
+   "type": "text"
+  },
+  {
+   "name": "shrink_attempts",
+   "type": "bigint"
+  },
+  {
+   "name": "shrink_after",
+   "type": "text"
+  },
+  {
+   "name": "original_size",
+   "type": "bigint"
+  }
+ ],
+ "refunds": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "payment_id",
+   "type": "text"
+  },
+  {
+   "name": "amount_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "artist_cents",
+   "type": "bigint"
+  },
+  {
+   "name": "reason",
+   "type": "text"
+  },
+  {
+   "name": "admin_id",
+   "type": "text"
+  },
+  {
+   "name": "removed_access",
+   "type": "bigint"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "fault",
+   "type": "text"
+  }
+ ],
+ "reminders": [
+  {
+   "name": "seq",
+   "type": "bigint",
+   "from_rowid": true
+  },
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "kind",
+   "type": "text"
+  },
+  {
+   "name": "ref_id",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "step",
+   "type": "text"
+  },
+  {
+   "name": "deadline",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "reports": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "reporter_id",
+   "type": "text"
+  },
+  {
+   "name": "artist_id",
+   "type": "text"
+  },
+  {
+   "name": "look_id",
+   "type": "text"
+  },
+  {
+   "name": "reason",
+   "type": "text"
+  },
+  {
+   "name": "details",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "handled_at",
+   "type": "text"
+  },
+  {
+   "name": "handled_by",
+   "type": "text"
+  }
+ ],
+ "sessions": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "expires_at",
+   "type": "text"
+  }
+ ],
+ "settings": [
+  {
+   "name": "key",
+   "type": "text"
+  },
+  {
+   "name": "value",
+   "type": "text"
+  },
+  {
+   "name": "updated_at",
+   "type": "text"
+  }
+ ],
+ "sign_in_links": [
+  {
+   "name": "provider",
+   "type": "text"
+  },
+  {
+   "name": "subject",
+   "type": "text"
+  },
+  {
+   "name": "user_id",
+   "type": "text"
+  },
+  {
+   "name": "email",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "last_used_at",
+   "type": "text"
+  }
+ ],
+ "signals": [
+  {
+   "name": "seq",
+   "type": "bigint"
+  },
+  {
+   "name": "booking_id",
+   "type": "text"
+  },
+  {
+   "name": "from_user",
+   "type": "text"
+  },
+  {
+   "name": "type",
+   "type": "text"
+  },
+  {
+   "name": "payload",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  }
+ ],
+ "store_notes": [
+  {
+   "name": "store",
+   "type": "text"
+  },
+  {
+   "name": "note",
+   "type": "text"
+  },
+  {
+   "name": "updated_by",
+   "type": "text"
+  },
+  {
+   "name": "updated_at",
+   "type": "text"
+  }
+ ],
+ "tax_profiles": [
+  {
+   "name": "expert_id",
+   "type": "text"
+  },
+  {
+   "name": "form",
+   "type": "text"
+  },
+  {
+   "name": "form_version",
+   "type": "text"
+  },
+  {
+   "name": "legal_name",
+   "type": "text"
+  },
+  {
+   "name": "business_name",
+   "type": "text"
+  },
+  {
+   "name": "classification",
+   "type": "text"
+  },
+  {
+   "name": "llc_code",
+   "type": "text"
+  },
+  {
+   "name": "other_text",
+   "type": "text"
+  },
+  {
+   "name": "citizenship",
+   "type": "text"
+  },
+  {
+   "name": "country",
+   "type": "text"
+  },
+  {
+   "name": "street",
+   "type": "text"
+  },
+  {
+   "name": "city",
+   "type": "text"
+  },
+  {
+   "name": "region",
+   "type": "text"
+  },
+  {
+   "name": "post_code",
+   "type": "text"
+  },
+  {
+   "name": "mailing",
+   "type": "text"
+  },
+  {
+   "name": "tin_type",
+   "type": "text"
+  },
+  {
+   "name": "tin_sealed",
+   "type": "text"
+  },
+  {
+   "name": "tin_last4",
+   "type": "text"
+  },
+  {
+   "name": "us_tin_sealed",
+   "type": "text"
+  },
+  {
+   "name": "ftin_not_required",
+   "type": "bigint"
+  },
+  {
+   "name": "birth_sealed",
+   "type": "text"
+  },
+  {
+   "name": "backup_withholding",
+   "type": "bigint"
+  },
+  {
+   "name": "signed_name",
+   "type": "text"
+  },
+  {
+   "name": "signed_at",
+   "type": "text"
+  },
+  {
+   "name": "signed_ip",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "updated_at",
+   "type": "text"
+  }
+ ],
+ "traffic_daily": [
+  {
+   "name": "day",
+   "type": "text"
+  },
+  {
+   "name": "kind",
+   "type": "text"
+  },
+  {
+   "name": "bytes",
+   "type": "bigint"
+  },
+  {
+   "name": "requests",
+   "type": "bigint"
+  }
+ ],
+ "uploads": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "owner_id",
+   "type": "text"
+  },
+  {
+   "name": "look_id",
+   "type": "text"
+  },
+  {
+   "name": "name",
+   "type": "text"
+  },
+  {
+   "name": "size",
+   "type": "bigint"
+  },
+  {
+   "name": "mime",
+   "type": "text"
+  },
+  {
+   "name": "seconds",
+   "type": "bigint"
+  },
+  {
+   "name": "received",
+   "type": "bigint"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "updated_at",
+   "type": "text"
+  }
+ ],
+ "users": [
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "email",
+   "type": "citext"
+  },
+  {
+   "name": "password_hash",
+   "type": "text"
+  },
+  {
+   "name": "name",
+   "type": "text"
+  },
+  {
+   "name": "role",
+   "type": "text"
+  },
+  {
+   "name": "timezone",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "display_name",
+   "type": "text"
+  },
+  {
+   "name": "email_verified_at",
+   "type": "text"
+  },
+  {
+   "name": "last_seen_at",
+   "type": "text"
+  },
+  {
+   "name": "terms_accepted_at",
+   "type": "text"
+  },
+  {
+   "name": "first_name",
+   "type": "text"
+  },
+  {
+   "name": "last_name",
+   "type": "text"
+  },
+  {
+   "name": "learner_since",
+   "type": "text"
+  },
+  {
+   "name": "artist_since",
+   "type": "text"
+  },
+  {
+   "name": "timezone_set_at",
+   "type": "text"
+  },
+  {
+   "name": "learner_left_at",
+   "type": "text"
+  },
+  {
+   "name": "artist_left_at",
+   "type": "text"
+  },
+  {
+   "name": "deleted_at",
+   "type": "text"
+  },
+  {
+   "name": "suspended_at",
+   "type": "text"
+  },
+  {
+   "name": "suspended_note",
+   "type": "text"
+  },
+  {
+   "name": "suspend_hid",
+   "type": "bigint"
+  }
+ ],
+ "video_jobs": [
+  {
+   "name": "seq",
+   "type": "bigint",
+   "from_rowid": true
+  },
+  {
+   "name": "id",
+   "type": "text"
+  },
+  {
+   "name": "look_id",
+   "type": "text"
+  },
+  {
+   "name": "source_file",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "attempts",
+   "type": "bigint"
+  },
+  {
+   "name": "progress",
+   "type": "double precision"
+  },
+  {
+   "name": "error",
+   "type": "text"
+  },
+  {
+   "name": "seconds_hint",
+   "type": "bigint"
+  },
+  {
+   "name": "in_bytes",
+   "type": "bigint"
+  },
+  {
+   "name": "out_bytes",
+   "type": "bigint"
+  },
+  {
+   "name": "run_after",
+   "type": "text"
+  },
+  {
+   "name": "created_at",
+   "type": "text"
+  },
+  {
+   "name": "started_at",
+   "type": "text"
+  },
+  {
+   "name": "finished_at",
+   "type": "text"
+  }
+ ]
+}

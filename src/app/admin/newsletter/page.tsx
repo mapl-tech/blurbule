@@ -46,15 +46,15 @@ async function AdminNewsletter({ searchParams }: { searchParams: PageProps<"/adm
   const q = typeof sp.q === "string" ? sp.q.trim().slice(0, 80) : "";
   const list = sp.list === "subscribed" || sp.list === "unsubscribed" || sp.list === "pending" ? sp.list : "";
 
-  const people = one<{ subscribed: number; unsubscribed: number; pending: number; month: number; left: number }>(
+  const people = (await one<{ subscribed: number; unsubscribed: number; pending: number; month: number; left: number }>(
     `SELECT COUNT(CASE WHEN status = 'subscribed' THEN 1 END) AS subscribed, COUNT(CASE WHEN status = 'unsubscribed' THEN 1 END) AS unsubscribed,
             COUNT(CASE WHEN status = 'pending' THEN 1 END) AS pending,
             COUNT(CASE WHEN status = 'subscribed' AND confirmed_at >= ?1 THEN 1 END) AS month,
             COUNT(CASE WHEN status = 'unsubscribed' AND unsubscribed_at >= ?1 THEN 1 END) AS "left"
        FROM newsletter_subscribers`,
     new Date(Date.parse(nowIso()) - 30 * 86_400_000).toISOString(),
-  )!;
-  const issues = all<Issue>(
+  ))!;
+  const issues = await all<Issue>(
     `SELECT i.*, (SELECT COUNT(*) FROM newsletter_deliveries d WHERE d.issue_id = i.id AND d.status = 'sent') AS sent,
             (SELECT COUNT(*) FROM newsletter_deliveries d WHERE d.issue_id = i.id AND d.status = 'failed') AS failed,
             (SELECT COUNT(*) FROM newsletter_deliveries d WHERE d.issue_id = i.id) AS total
@@ -65,7 +65,7 @@ async function AdminNewsletter({ searchParams }: { searchParams: PageProps<"/adm
   const sent = issues.filter((i) => i.status === "sent");
   const thisMonth = new Date().toISOString().slice(0, 7);
   const madeThisMonth = issues.some((i) => i.month === thisMonth);
-  const subscribers = all<Subscriber>(
+  const subscribers = await all<Subscriber>(
     `SELECT s.id, s.email, s.status, s.created_at, s.confirmed_at, s.unsubscribed_at,
             EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(s.email) AND u.password_hash != 'deleted') AS member
        FROM newsletter_subscribers s

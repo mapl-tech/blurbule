@@ -7,15 +7,15 @@ import type { PickChoice } from "@/lib/queries";
 
 export type PickResult = { ok: true } | { error: string };
 
-const isArtist = (id: string) => !!one("SELECT 1 FROM users WHERE id = ? AND artist_since IS NOT NULL", id);
+const isArtist = async (id: string) => !!await one("SELECT 1 FROM users WHERE id = ? AND artist_since IS NOT NULL", id);
 
 /** From the swipe deck: keep an artist (saved) or move them out of the deck (passed). Asking again changes the answer. */
 export async function pickArtist(expertId: string, choice: PickChoice): Promise<PickResult> {
   const user = await requireUser(["learner"], "/matches");
   // Never themselves: someone who learns and teaches isn't one of their own matches.
-  if (typeof expertId !== "string" || expertId === user.id || !isArtist(expertId)) return { error: "We couldn't find that artist. Refresh the page and try again." };
+  if (typeof expertId !== "string" || expertId === user.id || !await isArtist(expertId)) return { error: "We couldn't find that artist. Refresh the page and try again." };
   if (choice !== "saved" && choice !== "passed") return { error: "Choose save or pass." };
-  run(
+  await run(
     `INSERT INTO artist_picks (user_id, expert_id, choice) VALUES (?, ?, ?)
      ON CONFLICT (user_id, expert_id) DO UPDATE SET choice = excluded.choice, created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
     user.id,
@@ -31,7 +31,7 @@ export async function pickArtist(expertId: string, choice: PickChoice): Promise<
 export async function unpickArtist(expertId: string): Promise<PickResult> {
   const user = await requireUser(["learner"], "/matches");
   if (typeof expertId !== "string") return { error: "We couldn't find that artist. Refresh the page and try again." };
-  run("DELETE FROM artist_picks WHERE user_id = ? AND expert_id = ?", user.id, expertId);
+  await run("DELETE FROM artist_picks WHERE user_id = ? AND expert_id = ?", user.id, expertId);
   refresh();
   return { ok: true };
 }

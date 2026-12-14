@@ -25,17 +25,17 @@ async function AdminCases({ searchParams }: { searchParams: PageProps<"/admin/ca
   const legacyOwed = sp.show === "owed";
   const dShow: DisputesShow = sp.d === "waiting" || sp.d === "owed" ? sp.d : legacyOwed ? "owed" : "all";
   const rShow: RefundsShow = sp.r === "owed" || legacyOwed ? "owed" : "all";
-  const c = adminCounts();
+  const c = await adminCounts();
   const waiting = c.disputes + c.fixes - c.reportFixes;
   // What hangs on the open ones: each disputed amount not yet ruled on.
-  const atStake = one<{ c: number }>("SELECT COALESCE(SUM(amount_cents), 0) AS c FROM disputes WHERE ruling IS NULL AND status != 'warning_closed'")!.c;
-  const refunds = one<{ n: number; c: number; artist: number }>("SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) AS c, COALESCE(SUM(artist_cents), 0) AS artist FROM refunds")!;
-  const disputes = one<{ won: number; lost: number; open: number }>(
+  const atStake = (await one<{ c: number }>("SELECT COALESCE(SUM(amount_cents), 0) AS c FROM disputes WHERE ruling IS NULL AND status != 'warning_closed'"))!.c;
+  const refunds = (await one<{ n: number; c: number; artist: number }>("SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) AS c, COALESCE(SUM(artist_cents), 0) AS artist FROM refunds"))!;
+  const disputes = (await one<{ won: number; lost: number; open: number }>(
     "SELECT COUNT(CASE WHEN outcome = 'won' THEN 1 END) AS won, COUNT(CASE WHEN outcome = 'lost' THEN 1 END) AS lost, COUNT(CASE WHEN outcome IS NULL AND status != 'warning_closed' THEN 1 END) AS open FROM disputes",
-  )!;
+  ))!;
 
   const found = q
-    ? all<Found>(
+    ? await all<Found>(
         `SELECT p.id, p.kind, p.ref_id, p.total_cents, p.refunded_cents, p.status, p.paid_at, lu.name AS learner, au.name AS artist, l.title
            FROM payments p JOIN users lu ON lu.id = p.user_id JOIN users au ON au.id = p.expert_id
            LEFT JOIN looks l ON p.kind = 'video' AND l.id = p.ref_id
@@ -50,7 +50,7 @@ async function AdminCases({ searchParams }: { searchParams: PageProps<"/admin/ca
   // Every refund and bank dispute (the user, 2026-12-13), and what's still owed to us across them all. Bank disputes and
   // refunds we made without a bank are kept apart (the user, 2026-12-13); a refunded sale that was disputed too is a
   // dispute. Disputes waiting for our team come first, then the latest.
-  const everything = refundCases("all");
+  const everything = await refundCases("all");
   const owedTotal = everything.cases.reduce((s, x) => s + x.owed.cents, 0);
   const isOwed = (c: (typeof everything.cases)[number]) => c.owed.cents > 0;
   const disputeCases = everything.cases

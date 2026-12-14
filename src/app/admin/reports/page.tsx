@@ -29,13 +29,13 @@ async function AdminReports({ searchParams }: { searchParams: PageProps<"/admin/
   const tz = adminZone(me.timezone);
   const sp = await searchParams;
   const show = SHOWS.find((s) => s.key === sp.show)?.key ?? "open";
-  const c = reportCounts();
-  const items = reportItems(show, tz);
+  const c = await reportCounts();
+  const items = await reportItems(show, tz);
   const notice = typeof sp.report === "string" ? NOTICES[sp.report] : undefined;
-  const removed = removedLooks();
+  const removed = await removedLooks();
   const counts = { open: c.open, decided: c.decided, all: c.open + c.decided };
   // Reports that led to a refund or a bank dispute are on the Cases tab now (the user, 2026-12-13).
-  const moved = movedReports();
+  const moved = await movedReports();
 
   return (
     <div className="container-page pt-10 pb-20">

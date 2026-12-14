@@ -44,10 +44,10 @@ export async function livePosts(): Promise<PostListing[]> {
   "use cache";
   cacheTag(BLOG_TAG);
   cacheLife("hours");
-  return all<Pick<PostRow, "slug" | "title" | "summary" | "body" | "publish_at">>(
+  return (await all<Pick<PostRow, "slug" | "title" | "summary" | "body" | "publish_at">>(
     `SELECT slug, title, summary, body, publish_at FROM blog_posts WHERE ${LIVE} ORDER BY publish_at DESC`,
     nowIso(),
-  ).map((p) => ({
+  )).map((p) => ({
     slug: p.slug,
     title: smartQuotes(p.title),
     summary: smartQuotes(p.summary),
@@ -61,7 +61,7 @@ export async function livePost(slug: string): Promise<PostRow | null> {
   "use cache";
   cacheTag(BLOG_TAG);
   cacheLife("hours");
-  const post = one<PostRow>(`SELECT * FROM blog_posts WHERE slug = ? AND ${LIVE}`, slug, nowIso());
+  const post = await one<PostRow>(`SELECT * FROM blog_posts WHERE slug = ? AND ${LIVE}`, slug, nowIso());
   return post ? { ...post, title: smartQuotes(post.title), summary: smartQuotes(post.summary) } : null;
 }
 
@@ -76,7 +76,7 @@ const CONTENT = join(process.cwd(), "src", "content", "blog");
  * Adds each article in src/content/blog that isn't in the database yet, as a draft, so new articles shipped with the
  * site wait for approval like any other. One already there is never overwritten: it may have been edited since.
  */
-export function importBundledDrafts(): number {
+export async function importBundledDrafts(): Promise<number> {
   let files: string[];
   try {
     files = readdirSync(CONTENT).filter((f) => f.endsWith(".md"));
@@ -88,7 +88,7 @@ export function importBundledDrafts(): number {
     const post = parseFrontMatter(readFileSync(join(CONTENT, f), "utf8"));
     if (!post) continue;
     const { meta, body } = post;
-    const r = run(
+    const r = await run(
       "INSERT OR IGNORE INTO blog_posts (id, slug, title, summary, tags, body) VALUES (?, ?, ?, ?, ?, ?)",
       newId(), meta.slug, meta.title, meta.summary, JSON.stringify(meta.tags), body,
     );
@@ -101,8 +101,8 @@ export function importBundledDrafts(): number {
 const SLOT = { weekday: 2, hour: 9 };
 
 /** The next free weekly slot: the first Tuesday morning after now, and after the last post already queued. */
-export function nextSlot(now = new Date()): string {
-  const latest = one<{ at: string | null }>("SELECT MAX(publish_at) AS at FROM blog_posts WHERE status = 'scheduled'")?.at;
+export async function nextSlot(now = new Date()): Promise<string> {
+  const latest = (await one<{ at: string | null }>("SELECT MAX(publish_at) AS at FROM blog_posts WHERE status = 'scheduled'"))?.at;
   let after = DateTime.fromJSDate(now, { zone: TEAM_ZONE });
   const queued = latest ? DateTime.fromISO(latest, { zone: TEAM_ZONE }) : null;
   if (queued && queued >= after) after = queued;
@@ -115,13 +115,13 @@ export function nextSlot(now = new Date()): string {
  * On or after the 1st of each month: a draft round-up of the tutorials our team verified last month, to be read and
  * approved like any post. Once a month, and only when there are at least three, so it's worth reading.
  */
-export function draftMonthlyRoundup(now = new Date()): string | null {
+export async function draftMonthlyRoundup(now = new Date()): Promise<string | null> {
   const thisMonth = DateTime.fromJSDate(now, { zone: TEAM_ZONE }).startOf("month");
   const last = thisMonth.minus({ months: 1 });
   const slug = `new-on-blurbule-${last.toFormat("yyyy-LL")}`;
   // Drafted before the rename (2026-12-11), a month's round-up had the old name in its address: still only one a month.
-  if (one("SELECT 1 FROM blog_posts WHERE slug IN (?, ?)", slug, `new-on-makemeup-${last.toFormat("yyyy-LL")}`)) return null;
-  const looks = all<{ id: string; title: string; kind: string; artist: string }>(
+  if (await one("SELECT 1 FROM blog_posts WHERE slug IN (?, ?)", slug, `new-on-makemeup-${last.toFormat("yyyy-LL")}`)) return null;
+  const looks = await all<{ id: string; title: string; kind: string; artist: string }>(
     `SELECT l.id, l.title, l.kind, u.display_name AS artist
        FROM looks l JOIN users u ON u.id = l.expert_id JOIN expert_profiles e ON e.user_id = l.expert_id
       WHERE l.status = 'published' AND e.hidden_at IS NULL AND l.review_status = 'verified' AND l.reviewed_at >= ? AND l.reviewed_at < ?
@@ -140,7 +140,7 @@ export function draftMonthlyRoundup(now = new Date()): string | null {
     "",
     "The best tutorial for you depends on your face. [Find your matches](/start) to see the artists who share your skin tone, undertone and features first, or [find your shade](/skin-tone) from a single photo.",
   ].join("\n");
-  run(
+  await run(
     "INSERT INTO blog_posts (id, slug, title, summary, tags, body, source) VALUES (?, ?, ?, ?, ?, ?, 'roundup')",
     newId(),
     slug,

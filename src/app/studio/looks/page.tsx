@@ -20,7 +20,7 @@ export const metadata = { title: "Your looks" };
 
 async function Looks() {
   const user = await requireArtist("/studio/looks");
-  const looks = all<{
+  const looks = await all<{
     id: string; title: string; status: string; kind: string; review_status: ReviewStatus; price_cents: number; photo_before: string | null;
     photo_front: string | null; sales: number; removed_at: string | null; held_at: string | null; ticked: number;
     sell_tutorial: number; sell_live: number; live_minutes: number | null; live_price_cents: number | null;

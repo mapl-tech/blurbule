@@ -9,7 +9,7 @@ import { mailAdmins, newsletterTick } from "./newsletter";
  */
 export async function runScheduledJobs(now = new Date()) {
   await runMoneyJobs();
-  const roundup = draftMonthlyRoundup(now);
+  const roundup = await draftMonthlyRoundup(now);
   if (roundup) {
     await mailAdmins(
       "A new blog draft is ready to check",

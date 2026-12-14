@@ -52,7 +52,7 @@ async function AdminMessages({ searchParams }: { searchParams: PageProps<"/admin
   const q = typeof sp.q === "string" ? sp.q.trim().slice(0, 80) : "";
   const answered = sp.answered === "no" || sp.answered === "yes" ? sp.answered : "";
 
-  const messages = all<Message>(
+  const messages = await all<Message>(
     `SELECT m.id, m.name, m.email, m.topic, m.message, m.created_at, m.page, m.browser, m.user_id,
             u.id AS account_id, u.role, u.learner_since IS NOT NULL AS learns, u.artist_since IS NOT NULL AS teaches, u.name AS account_name,
             m.answered_at, a.name AS answered_by
@@ -67,17 +67,17 @@ async function AdminMessages({ searchParams }: { searchParams: PageProps<"/admin
     q,
     answered,
   );
-  const byTopic = new Map(all<{ topic: ContactTopic; n: number }>("SELECT topic, COUNT(*) AS n FROM contact_messages GROUP BY topic").map((r) => [r.topic, r.n]));
+  const byTopic = new Map((await all<{ topic: ContactTopic; n: number }>("SELECT topic, COUNT(*) AS n FROM contact_messages GROUP BY topic")).map((r) => [r.topic, r.n]));
   const total = [...byTopic.values()].reduce((a, b) => a + b, 0);
   const now = Date.parse(nowIso());
   const since = (days: number) => new Date(now - days * DAY).toISOString();
-  const week = all<{ n: number }>("SELECT COUNT(*) AS n FROM contact_messages WHERE created_at >= ?", since(7))[0].n;
+  const week = (await all<{ n: number }>("SELECT COUNT(*) AS n FROM contact_messages WHERE created_at >= ?", since(7)))[0].n;
   // Members: signed in when they wrote, or writing with the email of an account. Everyone else is a guest.
-  const members = all<{ n: number }>(
+  const members = (await all<{ n: number }>(
     `SELECT COUNT(*) AS n FROM contact_messages m
       WHERE m.user_id IS NOT NULL OR EXISTS (SELECT 1 FROM users x WHERE lower(x.email) = lower(m.email) AND x.password_hash != 'deleted')`,
-  )[0].n;
-  const waiting = all<{ n: number }>("SELECT COUNT(*) AS n FROM contact_messages WHERE answered_at IS NULL")[0].n;
+  ))[0].n;
+  const waiting = (await all<{ n: number }>("SELECT COUNT(*) AS n FROM contact_messages WHERE answered_at IS NULL"))[0].n;
   const money = (byTopic.get("payment") ?? 0) + (byTopic.get("payout") ?? 0) + (byTopic.get("live") ?? 0);
   const top = [...byTopic.entries()].sort((a, b) => b[1] - a[1])[0];
 

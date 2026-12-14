@@ -20,7 +20,7 @@ import { formatWhen } from "./ui";
  *   where "tutorial": straight after the tutorial on the look page (the user, 2026-12-13: "the video tutorials should also
  *   be followed by the checklist for the learner to fill for satisfaction"); nothing once there's nothing to do or say.
  */
-export function LearnerCheckSection({
+export async function LearnerCheckSection({
   payment,
   userId,
   timezone,
@@ -36,13 +36,13 @@ export function LearnerCheckSection({
 }) {
   const kind = payment.kind === "video" ? "video" : "live";
   // A session the learner wasn't at, recorded for them (the user, 2026-12-13): they check the recording.
-  const recorded = isRecordedSession(payment);
-  const report = reportFor(payment.id);
-  const reportable = canReport(payment, userId);
-  const until = reportDeadline(payment);
-  const check = learnerCheck(payment.id);
+  const recorded = await isRecordedSession(payment);
+  const report = await reportFor(payment.id);
+  const reportable = await canReport(payment, userId);
+  const until = await reportDeadline(payment);
+  const check = await learnerCheck(payment.id);
   const fromCheck = !!check && check.items.some((i) => !i.ticked);
-  const checkable = canCheck(payment, userId);
+  const checkable = await canCheck(payment, userId);
   const title = check || checkable ? (kind === "video" ? "Check your tutorial" : "Check your session") : "Something wrong?";
 
   const reported = report && (
@@ -71,7 +71,7 @@ export function LearnerCheckSection({
             fixing: "Our team has asked the artist to fix it. We’ll check their fix and let you know.",
             checking: "The artist has sent a fix, and our team is checking it.",
             decided: report.outcome === "refunded" ? "It’s settled: you were refunded." : "It’s settled. Our team has written to you about it.",
-          }[reportStage(report)]
+          }[(await reportStage(report))]
         }
       </p>
     </div>

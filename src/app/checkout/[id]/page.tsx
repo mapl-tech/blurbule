@@ -17,7 +17,7 @@ export const metadata = { title: "Checkout" };
 async function Checkout({ params }: { params: PageProps<"/checkout/[id]">["params"] }) {
   const { id } = await params;
   const user = await requireUser(undefined, `/checkout/${id}`);
-  const p = getPayment(id);
+  const p = await getPayment(id);
   if (!p || p.user_id !== user.id) notFound();
   // Someone paying what they owe Blurbule (payments.createSettlement), by card, Stripe's fee added: an artist, or a
   // learner after a bank dispute our team found wasn't valid.
@@ -27,14 +27,14 @@ async function Checkout({ params }: { params: PageProps<"/checkout/[id]">["param
     redirect(learnerSettle ? "/payments?settled=1" : settle ? "/account?settled=1#delete" : p.kind === "video" ? `/looks/${p.ref_id}` : `/sessions/${p.ref_id}`);
   }
 
-  const expert = one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", p.expert_id)!;
+  const expert = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", p.expert_id))!;
   const item = settle
     ? "What you owe Blurbule"
     : p.kind === "video"
-      ? one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id)?.title ?? "Tutorial"
-      : (() => {
+      ? (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title ?? "Tutorial"
+      : await (async () => {
           // Booked for a look since 2026-12-12: "Soft glam, 45 minutes on Monday…".
-          const b = one<{ starts_at: string; minutes: number; title: string | null }>(
+          const b = await one<{ starts_at: string; minutes: number; title: string | null }>(
             "SELECT b.starts_at, b.minutes, l.title FROM bookings b LEFT JOIN looks l ON l.id = b.look_id WHERE b.id = ?",
             p.ref_id,
           );
@@ -46,7 +46,7 @@ async function Checkout({ params }: { params: PageProps<"/checkout/[id]">["param
   // A live session is reserved (held on the card), and charged once the artist confirms (payments.authorizePayment).
   const hold = p.kind === "live";
   // The time is kept for PAYMENT_HOLD_MINUTES from when it was chosen (first come, first served).
-  const heldAt = hold && !settle ? one<{ created_at: string }>("SELECT created_at FROM bookings WHERE id = ?", p.ref_id)?.created_at : undefined;
+  const heldAt = hold && !settle ? (await one<{ created_at: string }>("SELECT created_at FROM bookings WHERE id = ?", p.ref_id))?.created_at : undefined;
   const heldUntil = heldAt ? new Date(Date.parse(heldAt) + PAYMENT_HOLD_MINUTES * 60_000).toISOString() : null;
   const test = PAYMENT_PROVIDER === "test";
   if (!test && !STRIPE_PUBLISHABLE_KEY) console.error("[checkout] STRIPE_PUBLISHABLE_KEY isn't set, so Stripe's card form can't open.");
@@ -107,7 +107,7 @@ async function Checkout({ params }: { params: PageProps<"/checkout/[id]">["param
         <h2 id="pay-h" className="mb-5 text-title font-semibold text-ink">
           {hold ? "Reserve your time slot" : "Pay by card"}
         </h2>
-        {stillPayable(p) ? (
+        {await stillPayable(p) ? (
           <CheckoutMethods paymentId={p.id} stripeKey={STRIPE_PUBLISHABLE_KEY}>
             {test ? (
               <TestCheckoutForm paymentId={p.id} totalLabel={formatUsd(p.total_cents)} hold={hold} />
@@ -122,7 +122,7 @@ async function Checkout({ params }: { params: PageProps<"/checkout/[id]">["param
             This checkout has {p.status === "failed" ? "failed" : "expired"}, so nothing was charged.{" "}
             <Link
               className="font-semibold underline underline-offset-4"
-              href={learnerSettle ? "/payments" : settle ? "/studio/payouts" : p.kind === "video" ? `/looks/${p.ref_id}` : bookAgainHref(p.ref_id, p.expert_id)}
+              href={learnerSettle ? "/payments" : settle ? "/studio/payouts" : p.kind === "video" ? `/looks/${p.ref_id}` : await bookAgainHref(p.ref_id, p.expert_id)}
             >
               Start again
             </Link>

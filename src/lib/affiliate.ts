@@ -495,13 +495,13 @@ export async function checkProductPage(cleanUrl: string, store: Store, item: { b
  * Up to 5 of a look's products whose check is due: never checked, or the store blocked or didn't answer more than 6
  * hours ago. They're marked as being checked straight away, so several page views at once check each link only once.
  */
-export function staleProductIds(lookId: string): string[] {
-  const ids = all<{ id: string }>(
+export async function staleProductIds(lookId: string): Promise<string[]> {
+  const ids = (await all<{ id: string }>(
     `SELECT id FROM look_products WHERE look_id = ? AND verify_status IN ('unreachable','pending')
        AND (checked_at IS NULL OR checked_at < ?) LIMIT 5`,
     lookId, new Date(Date.now() - 6 * 3600_000).toISOString(),
-  ).map((r) => r.id);
-  if (ids.length) run(`UPDATE look_products SET checked_at = ? WHERE id IN (${ids.map(() => "?").join(",")})`, nowIso(), ...ids);
+  )).map((r) => r.id);
+  if (ids.length) await run(`UPDATE look_products SET checked_at = ? WHERE id IN (${ids.map(() => "?").join(",")})`, nowIso(), ...ids);
   return ids;
 }
 
@@ -521,14 +521,14 @@ export const SAME_PAGE_AND_PRODUCT = `clean_url = ? AND lower(brand) = lower(?) 
 
 /** Cleans, re-applies the platform affiliate code and checks the page for one stored product. */
 export async function verifyStoredProduct(productId: string) {
-  const p = one<{ id: string; brand: string; name: string; shade: string | null; submitted_url: string }>(
+  const p = await one<{ id: string; brand: string; name: string; shade: string | null; submitted_url: string }>(
     "SELECT id, brand, name, shade, submitted_url FROM look_products WHERE id = ?",
     productId,
   );
   if (!p) return;
   const cleaned = cleanProductUrl(p.submitted_url);
   if (!cleaned.ok) {
-    run(
+    await run(
       `UPDATE look_products SET verify_status='rejected', verify_detail=?, clean_url=NULL, affiliate_url=NULL, retailer=NULL, checked_at=? WHERE id=?`,
       cleaned.error,
       nowIso(),
@@ -539,7 +539,7 @@ export async function verifyStoredProduct(productId: string) {
   let outcome = await checkProductPage(cleaned.cleanUrl, cleaned.store, p);
   if (outcome.status === "unreachable") {
     // The store turned the check away, but someone at Blurbule may already have opened this page for this product.
-    const seen = one<{ verify_status: "verified" | "mismatch" }>(
+    const seen = await one<{ verify_status: "verified" | "mismatch" }>(
       `SELECT verify_status FROM look_products
         WHERE ${SAME_PAGE_AND_PRODUCT} AND id != ? AND verify_status IN ('verified', 'mismatch') AND verify_detail LIKE 'Checked by Blurbule:%'
         ORDER BY checked_at DESC LIMIT 1`,
@@ -565,7 +565,7 @@ export async function verifyStoredProduct(productId: string) {
   const aff = withPlatformAffiliate(link, retailer);
   const note = cleaned.removedAffiliate || outcome.viaCode ? AFFILIATE_REMOVED_NOTE : "";
   const name = retailer?.name ?? (outcome.siteName || new URL(link).hostname.replace(/^www\./, ""));
-  run(
+  await run(
     `UPDATE look_products SET verify_status=?, verify_detail=?, page_title=?, clean_url=?, affiliate_url=?, retailer=?, checked_at=? WHERE id=?`,
     outcome.status,
     outcome.detail + note,

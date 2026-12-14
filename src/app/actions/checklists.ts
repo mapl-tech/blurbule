@@ -14,7 +14,7 @@ const ticked = (formData: FormData) => formData.getAll("item").map(String);
 /** Ticks off a look's video as it is now: to publish the look, or for a look on sale since before checklists began. */
 export async function tickTutorialChecklist(lookId: string, _prev: ChecklistState, formData: FormData): Promise<ChecklistState> {
   const user = await requireUser(["expert"]);
-  const res = tickTutorial(lookId, user.id, ticked(formData));
+  const res = await tickTutorial(lookId, user.id, ticked(formData));
   if ("error" in res) return { error: res.error };
   refresh();
   return { ok: "Ticked off. Thank you." };
@@ -24,7 +24,7 @@ export async function tickTutorialChecklist(lookId: string, _prev: ChecklistStat
 export async function readyForSession(bookingId: string, _prev: ChecklistState, formData: FormData): Promise<ChecklistState> {
   const user = await requireUser(["expert"]);
   if (formData.get("ready") !== "on") return { error: "Tick the box to say you’ve read it and you’re ready." };
-  const res = markReady(bookingId, user.id);
+  const res = await markReady(bookingId, user.id);
   if ("error" in res) return { error: res.error };
   refresh();
   return { ok: "You’re ready. Join when the room opens." };

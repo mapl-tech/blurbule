@@ -31,8 +31,8 @@ export type PayoutAccount = {
   updated_at: string;
 };
 
-export function payoutAccount(expertId: string) {
-  return one<PayoutAccount>("SELECT * FROM payout_accounts WHERE expert_id = ?", expertId);
+export async function payoutAccount(expertId: string) {
+  return await one<PayoutAccount>("SELECT * FROM payout_accounts WHERE expert_id = ?", expertId);
 }
 
 /**
@@ -161,9 +161,9 @@ export async function makeRecipient(expertId: string, a: UsAccount, method: "ban
  * Saves an artist's account. Replaces the account they had; payouts already on their way still go to the old one.
  * Shares Blurbule was holding because they had no account are sent on the next run (lib/payouts.ts).
  */
-export function storePayoutAccount(expertId: string, a: StoredAccount) {
+export async function storePayoutAccount(expertId: string, a: StoredAccount) {
   const now = nowIso();
-  run(
+  await run(
     `INSERT INTO payout_accounts (expert_id, method, holder_name, routing_number, account_last4, account_type, country, state, city, street,
        post_code, wise_recipient_id, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

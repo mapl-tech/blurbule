@@ -29,16 +29,16 @@ export function countTraffic(kind: TrafficKind, bytes: number, request = false) 
 }
 
 /** Writes what's been counted since last time. */
-export function flushTraffic() {
+export async function flushTraffic() {
   globalThis.__mmuTrafficTimer = undefined;
   if (!pending.size) return;
   const rows = [...pending.entries()];
   pending.clear();
   try {
-    tx(() => {
+    await tx(async () => {
       for (const [key, e] of rows) {
         const [day, kind] = key.split("|");
-        run(
+        await run(
           `INSERT INTO traffic_daily (day, kind, bytes, requests) VALUES (?, ?, ?, ?)
            ON CONFLICT(day, kind) DO UPDATE SET bytes = bytes + excluded.bytes, requests = requests + excluded.requests`,
           day, kind, e.bytes, e.requests,

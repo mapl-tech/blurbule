@@ -26,22 +26,22 @@ import { getLook, hasPurchased } from "@/lib/queries";
 
 export async function buyLook(lookId: string, formData: FormData) {
   const user = await requireUser(["learner"], `/looks/${lookId}`);
-  const look = getLook(lookId);
+  const look = await getLook(lookId);
   // Not on sale while its artist is hidden (bookings.hideArtist).
-  const hidden = !!look && !!one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND hidden_at IS NOT NULL", look.expert_id);
+  const hidden = !!look && !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND hidden_at IS NOT NULL", look.expert_id);
   if (!look || look.status !== "published" || hidden) redirect("/matches");
   // A look taught only live has no tutorial to buy: its page offers the session instead.
   if (!look.sell_tutorial || !look.video_file) redirect(`/looks/${lookId}`);
   // Paying waits until the email is confirmed; the look page says so and offers the link again.
-  if (hasPurchased(user.id, lookId) || look.expert_id === user.id || !user.email_verified_at) redirect(`/looks/${lookId}`);
+  if (await hasPurchased(user.id, lookId) || look.expert_id === user.id || !user.email_verified_at) redirect(`/looks/${lookId}`);
   // The box agreeing to start straight away (and so giving up the right to cancel) must be ticked.
   if (formData.get("startNow") !== "yes") redirect(`/looks/${lookId}?agree=1#buy-h`);
   // Owing after a bank dispute our team ruled wasn't valid: that's paid first (the user, 2026-12-12).
-  if (learnerOwes(user.id) > 0) redirect("/payments?owe=1");
+  if (await learnerOwes(user.id) > 0) redirect("/payments?owe=1");
   // Suspended by our team: the look page says so (lib/admin-moderate.ts).
-  if (suspendedNote(user.id)) redirect(`/looks/${lookId}`);
+  if (await suspendedNote(user.id)) redirect(`/looks/${lookId}`);
 
-  const payment = createPayment({
+  const payment = await createPayment({
     userId: user.id,
     expertId: look.expert_id,
     kind: "video",
@@ -65,7 +65,7 @@ function zoneChanged(formData: FormData, user: { timezone: string }) {
 
 /** Books a live session of one look (the user, 2026-12-12), at the look's own length and price. */
 export async function bookSlot(lookId: string, _prev: BookState, formData: FormData): Promise<BookState> {
-  const expertId = one<{ expert_id: string }>("SELECT expert_id FROM looks WHERE id = ?", lookId)?.expert_id ?? "";
+  const expertId = (await one<{ expert_id: string }>("SELECT expert_id FROM looks WHERE id = ?", lookId))?.expert_id ?? "";
   const user = await requireUser(["learner"], `/experts/${expertId}/book?look=${lookId}`);
   const zoneError = zoneChanged(formData, user);
   if (zoneError) return { error: zoneError };
@@ -73,15 +73,15 @@ export async function bookSlot(lookId: string, _prev: BookState, formData: FormD
   if (!user.email_verified_at) return { error: `Confirm your email first: follow the link we sent to ${user.email}.` };
   const startsAt = String(formData.get("startsAt") ?? "");
   if (!startsAt) return { error: "Choose a time first." };
-  const suspended = suspendedNote(user.id);
+  const suspended = await suspendedNote(user.id);
   if (suspended) return { error: suspended };
-  const owes = learnerOwes(user.id);
+  const owes = await learnerOwes(user.id);
   if (owes > 0) return { error: `First pay the ${formatUsd(owes)} you owe after a bank dispute, on your Payments page.` };
   // The cancellation rules, with this booking's own amounts, agreed before booking: kept with the time and wording's date.
   if (formData.get("cancelPolicy") !== "on") return { error: "Tick the box to agree to the cancellation rules." };
   let result;
   try {
-    result = createBooking({
+    result = await createBooking({
       lookId,
       userId: user.id,
       startsAt,
@@ -91,7 +91,7 @@ export async function bookSlot(lookId: string, _prev: BookState, formData: FormD
     if (err instanceof BookingError) return { error: err.message };
     throw err;
   }
-  run("UPDATE bookings SET policy_accepted_at = ?, policy_version = ?, learner_timezone = ? WHERE id = ?", nowIso(), CANCEL_POLICY_VERSION, user.timezone, result.bookingId);
+  await run("UPDATE bookings SET policy_accepted_at = ?, policy_version = ?, learner_timezone = ? WHERE id = ?", nowIso(), CANCEL_POLICY_VERSION, user.timezone, result.bookingId);
   // What they agreed to, when, from where, and the time zone the time was shown in: for any dispute about it later.
   await logEvent("booking", result.bookingId, "booked", user.id, {
     starts_at: startsAt,
@@ -105,7 +105,7 @@ export async function bookSlot(lookId: string, _prev: BookState, formData: FormD
 /** A learner pays what they owe after a bank dispute our team ruled wasn't valid, by card, Stripe's fee added. */
 export async function payWhatYouOwe() {
   const user = await requireUser(undefined, "/payments");
-  const p = createSettlement(user.id, "learner");
+  const p = await createSettlement(user.id, "learner");
   redirect(p ? `/checkout/${p.id}` : "/payments");
 }
 
@@ -114,7 +114,7 @@ export type CheckoutState = { error?: string } | undefined;
 /** Built-in test checkout. Mirrors Stripe's test cards so the flow can be tried without real money. */
 export async function payWithTestCard(paymentId: string, _prev: CheckoutState, formData: FormData): Promise<CheckoutState> {
   const user = await requireUser();
-  const p = getPayment(paymentId);
+  const p = await getPayment(paymentId);
   if (!p || p.user_id !== user.id || p.provider !== "test") return { error: "This checkout isn't available." };
   if (p.status !== "pending") {
     return {
@@ -122,24 +122,24 @@ export async function payWithTestCard(paymentId: string, _prev: CheckoutState, f
     };
   }
   if (p.kind === "live") {
-    const b = one<{ status: string }>("SELECT status FROM bookings WHERE id = ?", p.ref_id);
+    const b = await one<{ status: string }>("SELECT status FROM bookings WHERE id = ?", p.ref_id);
     if (b?.status !== "pending_payment") return { error: "This time slot is no longer reserved for you. Please choose a time again." };
   }
 
   const card = String(formData.get("card") ?? "").replace(/\s/g, "");
   if (card === "4000000000000002") {
-    failPayment(p.id);
+    await failPayment(p.id);
     return { error: "Your card was declined (test card for a decline). Start again to try another card." };
   }
   if (card !== "4242424242424242") {
     return { error: "In test mode, use card 4242 4242 4242 4242 with any future date and any CVC." };
   }
   if (p.kind === "video") {
-    fulfillPayment(p.id, `test_${Date.now()}`);
+    await fulfillPayment(p.id, `test_${Date.now()}`);
     redirect(`/looks/${p.ref_id}?purchased=1`);
   }
   if (p.kind === "settle") {
-    fulfillPayment(p.id, `test_${Date.now()}`);
+    await fulfillPayment(p.id, `test_${Date.now()}`);
     redirect(p.settle_side === "learner" ? "/payments?settled=1" : "/account?settled=1#delete");
   }
   // A live session: the amount is held on the card until the artist confirms (payments.authorizePayment).
@@ -157,7 +157,7 @@ export async function rescheduleSlot(bookingId: string, _prev: BookState, formDa
   if (!startsAt) return { error: "Choose a time first." };
   try {
     await rescheduleBooking(bookingId, user.id, startsAt);
-    run("UPDATE bookings SET learner_timezone = ? WHERE id = ?", user.timezone, bookingId);
+    await run("UPDATE bookings SET learner_timezone = ? WHERE id = ?", user.timezone, bookingId);
   } catch (err) {
     if (err instanceof BookingError) return { error: err.message };
     throw err;
@@ -233,7 +233,7 @@ export async function sendFreeTimesAction(bookingId: string, _prev: CancelState,
   if (zoneError) return { error: zoneError };
   try {
     await sendFreeTimes(bookingId, user.id, formData.getAll("time").map(String));
-    run("UPDATE bookings SET learner_timezone = ? WHERE id = ?", user.timezone, bookingId);
+    await run("UPDATE bookings SET learner_timezone = ? WHERE id = ?", user.timezone, bookingId);
   } catch (err) {
     if (err instanceof BookingError) return { error: err.message };
     throw err;
@@ -262,7 +262,7 @@ export async function pickFreeTimeAction(bookingId: string, _prev: CancelState, 
   if (!startsAt) return { error: "Choose one of the times first." };
   try {
     await pickFreeTime(bookingId, user.id, startsAt);
-    run("UPDATE bookings SET artist_timezone = ? WHERE id = ?", user.timezone, bookingId);
+    await run("UPDATE bookings SET artist_timezone = ? WHERE id = ?", user.timezone, bookingId);
   } catch (err) {
     if (err instanceof BookingError) return { error: err.message };
     throw err;

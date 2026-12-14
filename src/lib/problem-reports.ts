@@ -42,11 +42,11 @@ export type ProblemReport = {
 type Result = { ok: true } | { error: string };
 
 /** Someone's first name, as the site shows it. */
-const firstName = (userId: string, fallback: string) => one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", userId)?.name ?? fallback;
-const lookTitle = (p: Payment) => (p.kind === "video" ? one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id)?.title : undefined);
+const firstName = async (userId: string, fallback: string) => (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", userId))?.name ?? fallback;
+const lookTitle = async (p: Payment) => (p.kind === "video" ? (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title : undefined);
 /** "a tutorial", lower-cased from describePayment for the middle of a sentence. */
-const saleWords = (p: Payment) => {
-  const what = describePayment(p);
+const saleWords = async (p: Payment) => {
+  const what = await describePayment(p);
   return { what, sale: `${what.charAt(0).toLowerCase()}${what.slice(1)}` };
 };
 
@@ -54,17 +54,17 @@ const saleWords = (p: Payment) => {
  * When a learner's time to report a problem with a payment ends: REPORT_HOURS after buying a tutorial, or after their
  * session ended. Null while a session hasn't happened yet, or when there's nothing to report (refunded, not theirs).
  */
-export function reportDeadline(p: Payment): string | null {
+export async function reportDeadline(p: Payment): Promise<string | null> {
   if (p.status !== "paid" || !p.paid_at) return null;
   if (p.kind === "video") return reportWindowEnd(p.paid_at);
   if (p.kind !== "live") return null;
-  const b = one<{ status: string; ends_at: string }>("SELECT status, ends_at FROM bookings WHERE id = ?", p.ref_id);
+  const b = await one<{ status: string; ends_at: string }>("SELECT status, ends_at FROM bookings WHERE id = ?", p.ref_id);
   if (!b || (b.status !== "completed" && b.status !== "no_show_user")) return null;
   return reportWindowEnd(b.ends_at);
 }
 
-export function reportFor(paymentId: string) {
-  return one<ProblemReport>("SELECT * FROM problem_reports WHERE payment_id = ?", paymentId);
+export async function reportFor(paymentId: string) {
+  return await one<ProblemReport>("SELECT * FROM problem_reports WHERE payment_id = ?", paymentId);
 }
 
 /**
@@ -72,29 +72,29 @@ export function reportFor(paymentId: string) {
  * whose fix time ran out is with our team again, to decide (expireReportFixes).
  */
 export type ReportStage = "looking" | "fixing" | "checking" | "decided";
-export function reportStage(r: Pick<ProblemReport, "id" | "status">): ReportStage {
+export async function reportStage(r: Pick<ProblemReport, "id" | "status">): Promise<ReportStage> {
   if (r.status !== "open") return "decided";
-  const fix = fixForReport(r.id);
+  const fix = await fixForReport(r.id);
   if (!fix || fix.closed_at) return "looking";
   return fix.ready_at ? "checking" : "fixing";
 }
 
 /** Whether the learner can report a problem with this payment now. */
-export function canReport(p: Payment, userId: string) {
-  if (p.user_id !== userId || p.kind === "settle" || reportFor(p.id)) return false;
+export async function canReport(p: Payment, userId: string) {
+  if (p.user_id !== userId || p.kind === "settle" || await reportFor(p.id)) return false;
   // Once the artist has been paid, it's too late: what's sent can't be taken back.
   if (p.transfer_ref && p.transfer_ref !== "none") return false;
-  const until = reportDeadline(p);
+  const until = await reportDeadline(p);
   return !!until && until > nowIso();
 }
 
 /** A learner reports a problem: the artist's payment waits, and our team, the artist and the learner all hear. */
 export async function reportProblem(paymentId: string, userId: string, reason: string, details: string, missed: readonly string[] = []): Promise<Result> {
-  const p = getPayment(paymentId);
+  const p = await getPayment(paymentId);
   if (!p || p.user_id !== userId) return { error: "We couldn’t find that payment." };
   if (p.kind === "settle") return { error: "There’s nothing to report on this payment." };
-  if (reportFor(p.id)) return { error: "You’ve already reported a problem with this. Our team will be in touch." };
-  if (!canReport(p, userId)) {
+  if (await reportFor(p.id)) return { error: "You’ve already reported a problem with this. Our team will be in touch." };
+  if (!await canReport(p, userId)) {
     return { error: `Problems can be reported for ${REPORT_HOURS} hours after you buy a tutorial, or after your session. For anything else, use Contact us.` };
   }
   const kind = p.kind === "video" ? "video" : "live";
@@ -105,11 +105,11 @@ export async function reportProblem(paymentId: string, userId: string, reason: s
   const notTicked = missed.length ? `Not ticked on their checklist: ${missed.map((m) => `“${m.replace(/\.$/, "")}”`).join(", ")}.` : "";
   const stored = notTicked ? `${notTicked}${text ? ` They wrote: ${text}` : ""}` : text;
   const added = Number(
-    run("INSERT OR IGNORE INTO problem_reports (id, payment_id, user_id, reason, details) VALUES (?, ?, ?, ?, ?)", newId(), p.id, userId, reason, stored).changes,
+    (await run("INSERT OR IGNORE INTO problem_reports (id, payment_id, user_id, reason, details) VALUES (?, ?, ?, ?, ?)", newId(), p.id, userId, reason, stored)).changes,
   );
   if (!added) return { error: "You’ve already reported a problem with this. Our team will be in touch." };
-  const { what, sale } = saleWords(p);
-  const learner = firstName(userId, "A learner");
+  const { what, sale } = await saleWords(p);
+  const learner = await firstName(userId, "A learner");
   await Promise.all([
     notifyPayout(userId, {
       title: "We’ve got your report",
@@ -138,8 +138,8 @@ export async function reportProblem(paymentId: string, userId: string, reason: s
 }
 
 /** Open reports with what our team needs to decide, for the admin page: fixes to check first, then oldest first. */
-export function openProblemReports() {
-  return all<
+export async function openProblemReports() {
+  return await all<
     ProblemReport & {
       kind: "video" | "live";
       ref_id: string;
@@ -175,13 +175,13 @@ export function openProblemReports() {
  * Their payment stays on hold meanwhile.
  */
 export async function askArtistToFix(reportId: string, adminId: string, note: string): Promise<Result> {
-  const r = one<ProblemReport>("SELECT * FROM problem_reports WHERE id = ?", reportId);
+  const r = await one<ProblemReport>("SELECT * FROM problem_reports WHERE id = ?", reportId);
   if (!r || r.status !== "open") return { error: "This report has already been decided." };
-  const p = getPayment(r.payment_id);
+  const p = await getPayment(r.payment_id);
   if (!p || p.kind !== "video") return { error: "Only a tutorial can be fixed. Decide this one below." };
   const res = await requestFix({ paymentId: p.id, reportId: r.id, adminId, note });
   if ("error" in res) return res;
-  logAdmin(adminId, "report_fix_asked", `Problem report on ${describePayment(p)}: the artist was asked to fix it within ${FIX_HOURS} hours`, { type: "payment", id: p.id });
+  await logAdmin(adminId, "report_fix_asked", `Problem report on ${await describePayment(p)}: the artist was asked to fix it within ${FIX_HOURS} hours`, { type: "payment", id: p.id });
   return { ok: true };
 }
 
@@ -196,23 +196,23 @@ export type ReportDecision =
  * with `note`, our team's words to them. `adminId` is null when it's decided automatically (expireFixes).
  */
 export async function decideReport(reportId: string, adminId: string | null, d: ReportDecision): Promise<Result> {
-  const r = one<ProblemReport>("SELECT * FROM problem_reports WHERE id = ?", reportId);
+  const r = await one<ProblemReport>("SELECT * FROM problem_reports WHERE id = ?", reportId);
   if (!r || r.status !== "open") return { error: "This report has already been decided." };
-  const p = getPayment(r.payment_id);
+  const p = await getPayment(r.payment_id);
   if (!p) return { error: "Its payment is missing." };
   // Claimed first, while it stays open (and the artist's payment on hold), so two decisions can't both go through.
   const claimed = Number(
-    run(
+    (await run(
       "UPDATE problem_reports SET claimed_at = ? WHERE id = ? AND status = 'open' AND (claimed_at IS NULL OR claimed_at < ?)",
       nowIso(), r.id, new Date(Date.now() - 5 * 60_000).toISOString(),
-    ).changes,
+    )).changes,
   );
   if (!claimed) return { error: "This report is being decided already. Reload the page in a minute." };
-  const release = () => run("UPDATE problem_reports SET claimed_at = NULL WHERE id = ? AND status = 'open'", r.id);
+  const release = async () => await run("UPDATE problem_reports SET claimed_at = NULL WHERE id = ? AND status = 'open'", r.id);
   const note = tidyNote(d.note);
-  const { what, sale } = saleWords(p);
-  const title = lookTitle(p);
-  const fix = fixForReport(r.id);
+  const { what, sale } = await saleWords(p);
+  const title = await lookTitle(p);
+  const fix = await fixForReport(r.id);
   const fixing = !!fix;
   try {
     if (d.outcome === "refunded") {
@@ -227,22 +227,22 @@ export async function decideReport(reportId: string, adminId: string | null, d: 
         fault: d.fault,
       });
       if ("error" in res) {
-        release();
+        await release();
         return res;
       }
     }
-    run(
+    await run(
       "UPDATE problem_reports SET status = 'resolved', outcome = ?, fault = ?, note = ?, resolved_at = ?, resolved_by = ?, claimed_at = NULL WHERE id = ? AND status = 'open'",
       d.outcome, d.outcome === "refunded" ? d.fault : null, note || null, nowIso(), adminId, r.id,
     );
     // Paid: it was right, or put right. Refunded: not fixed, or no answer in time (decided automatically).
-    if (fix) closeFix(fix.id, d.outcome === "paid" ? "fixed" : adminId ? "not_fixed" : "missed");
+    if (fix) await closeFix(fix.id, d.outcome === "paid" ? "fixed" : adminId ? "not_fixed" : "missed");
   } catch (err) {
-    release();
+    await release();
     throw err;
   }
   const how = adminId ? "" : "Automatically: ";
-  logAdmin(
+  await logAdmin(
     adminId,
     "report_decided",
     d.outcome === "paid"
@@ -255,7 +255,7 @@ export async function decideReport(reportId: string, adminId: string | null, d: 
     if (fixing) {
       await notifyPayout(r.user_id, {
         title: "The tutorial has been fixed",
-        body: `${firstName(p.expert_id, "The artist")} has fixed “${title ?? "the tutorial"}”, and we’ve checked it. Watch it again from your library.${words}`,
+        body: `${await firstName(p.expert_id, "The artist")} has fixed “${title ?? "the tutorial"}”, and we’ve checked it. Watch it again from your library.${words}`,
         path: `/looks/${p.ref_id}`,
         ref: p.id,
       });
@@ -263,7 +263,7 @@ export async function decideReport(reportId: string, adminId: string | null, d: 
       await notifyPayout(r.user_id, { title: "Your report has been looked into", body: `We’ve looked into the problem you reported with ${sale}, and it isn’t being refunded.${words}`, path: `/payments/${p.id}` });
     }
     // The artist's share goes on the next run of the payouts, if its 72 hours are up.
-    if (shareLeft(p.id) > 0) {
+    if (await shareLeft(p.id) > 0) {
       await notifyPayout(p.expert_id, {
         title: "Your payment is no longer on hold",
         body: fixing
@@ -276,7 +276,7 @@ export async function decideReport(reportId: string, adminId: string | null, d: 
   } else {
     // The learner's refund email is sent by staffRefund; this adds what our team said.
     if (note) await notifyPayout(r.user_id, { title: "Your report has been looked into", body: `We’ve refunded ${formatUsd(d.amountCents)} for ${sale}.${words}`, path: `/payments/${p.id}` });
-    if (d.fault !== "artist" && shareLeft(p.id) > 0) {
+    if (d.fault !== "artist" && await shareLeft(p.id) > 0) {
       await notifyPayout(p.expert_id, { title: "Your payment is no longer on hold", body: `Our team looked into the problem reported with ${sale}. You’re paid for it as usual.${words}`, path: "/studio/earnings", ref: p.id });
     }
   }
@@ -291,8 +291,8 @@ export async function decideReport(reportId: string, adminId: string | null, d: 
  * Reports tab says so beside the decision. Run by the scheduled jobs.
  */
 export async function expireReportFixes() {
-  for (const f of lapsedFixes()) {
+  for (const f of await lapsedFixes()) {
     if (!f.report_id) continue;
-    if (closeFix(f.id, "missed")) await logEvent("payment", f.payment_id, "report_fix_missed", null, { report: f.report_id, due: f.due_at });
+    if (await closeFix(f.id, "missed")) await logEvent("payment", f.payment_id, "report_fix_missed", null, { report: f.report_id, due: f.due_at });
   }
 }

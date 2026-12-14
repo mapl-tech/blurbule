@@ -21,11 +21,11 @@ export const metadata = { title: "Earnings" };
 async function Earnings() {
   const user = await requireArtist("/studio/earnings");
   await settleBookings();
-  const balance = expertBalance(user.id);
-  const account = payoutAccount(user.id);
-  const tax = taxReady(user.id);
-  const sales = saleStates(user.id, 40);
-  const ledger = all<{ id: string; type: string; amount_cents: number; memo: string; created_at: string }>(
+  const balance = await expertBalance(user.id);
+  const account = await payoutAccount(user.id);
+  const tax = await taxReady(user.id);
+  const sales = await saleStates(user.id, 40);
+  const ledger = await all<{ id: string; type: string; amount_cents: number; memo: string; created_at: string }>(
     "SELECT id, type, amount_cents, memo, created_at FROM ledger WHERE expert_id = ? ORDER BY created_at DESC LIMIT 100",
     user.id,
   );

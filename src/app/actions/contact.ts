@@ -38,14 +38,14 @@ export async function sendContactMessage(_prev: ContactState, formData: FormData
     return { fieldErrors };
   }
   const { name, email, topic, message, page } = parsed.data;
-  const recent = one<{ n: number }>(
+  const recent = (await one<{ n: number }>(
     "SELECT COUNT(*) AS n FROM contact_messages WHERE email = ? AND created_at > ?",
     email, new Date(Date.now() - 3_600_000).toISOString(),
-  )!.n;
+  ))!.n;
   if (recent >= 5) return { error: "You've sent several messages in the last hour. We'll reply to those first." };
   const user = await getCurrentUser();
   const browser = (await headers()).get("user-agent")?.slice(0, 400) || null;
-  run(
+  await run(
     "INSERT INTO contact_messages (id, name, email, topic, message, user_id, page, browser) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     newId(), name, email, topic, message, user?.id ?? null, page, browser,
   );
@@ -64,20 +64,20 @@ export type TroubleState = { error?: string; sent?: string } | undefined;
 export async function sendTroubleJoining(bookingId: string, _prev: TroubleState, formData: FormData): Promise<TroubleState> {
   const user = await getCurrentUser();
   if (!user) return { error: "You’ve been signed out. Sign in again, then send it." };
-  const b = one<{ user_id: string; expert_id: string }>("SELECT user_id, expert_id FROM bookings WHERE id = ?", bookingId);
+  const b = await one<{ user_id: string; expert_id: string }>("SELECT user_id, expert_id FROM bookings WHERE id = ?", bookingId);
   if (!b || (b.user_id !== user.id && b.expert_id !== user.id)) return { error: "This isn’t one of your sessions." };
   const message = String(formData.get("message") ?? "").trim();
   if (message.length < 10) return { error: "Tell us what’s happening: at least 10 characters." };
   if (message.length > 4000) return { error: "Keep it to 4,000 characters." };
-  const recent = one<{ n: number }>(
+  const recent = (await one<{ n: number }>(
     "SELECT COUNT(*) AS n FROM contact_messages WHERE email = ? AND created_at > ?",
     user.email, new Date(Date.now() - 3_600_000).toISOString(),
-  )!.n;
+  ))!.n;
   if (recent >= 5) return { error: "You’ve sent several messages in the last hour. We’ll reply to those first." };
   const name = user.name || user.display_name;
   const page = `/sessions/${bookingId}`;
   const browser = (await headers()).get("user-agent")?.slice(0, 400) || null;
-  run(
+  await run(
     "INSERT INTO contact_messages (id, name, email, topic, message, user_id, page, browser) VALUES (?, ?, ?, 'live', ?, ?, ?, ?)",
     newId(), name, user.email, message, user.id, page, browser,
   );

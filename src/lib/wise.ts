@@ -148,13 +148,13 @@ export async function sendPayout(input: {
   customerTxId: string;
   reference: string;
   /** Called once Wise has the transfer and before it's paid for: false stops it there (WiseError "payout.held"). */
-  beforeFunding?: (transferId: string) => boolean;
+  beforeFunding?: (transferId: string) => boolean | Promise<boolean>;
 }): Promise<SentPayout> {
   if (!WISE_LIVE) {
     if (input.cents <= TEST_WISE_FEE_CENTS) throw new WiseError("The amount is smaller than Wise's fee.", "amount.too-small", false);
     if (input.recipientId.startsWith("test-rcp-refused-")) throw new WiseError("The recipient's bank details aren't valid.", "recipient.invalid", false);
     // A stand-in transfer not paid for yet is "test-tr-unfunded-…", as Wise's would be waiting for its payment.
-    if (input.beforeFunding && !input.beforeFunding(`test-tr-unfunded-${input.customerTxId.slice(0, 8)}`)) throw held();
+    if (input.beforeFunding && !await input.beforeFunding(`test-tr-unfunded-${input.customerTxId.slice(0, 8)}`)) throw held();
     return {
       quoteId: `test-quote-${input.customerTxId.slice(0, 8)}`,
       transferId: `test-tr-${input.recipientId.startsWith("test-rcp-bounces-") ? "bounce-" : ""}${input.customerTxId.slice(0, 8)}`,
@@ -187,7 +187,7 @@ export async function sendPayout(input: {
     customerTransactionId: input.customerTxId,
     details: { reference: input.reference.replace(/[^a-zA-Z0-9 -]/g, "").slice(0, 10) },
   });
-  if (input.beforeFunding && !input.beforeFunding(String(transfer.id))) throw held();
+  if (input.beforeFunding && !await input.beforeFunding(String(transfer.id))) throw held();
   const funded = await call<{ status: "CREATED" | "COMPLETED" | "REJECTED"; errorCode?: string | null }>(
     "POST",
     `/profiles/${PROFILE}/transfers/${transfer.id}/payments`,
