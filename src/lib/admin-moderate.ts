@@ -6,6 +6,9 @@ import { logAdmin } from "./admin-log";
 import { notifyAccount } from "./notifications";
 import { MODERATION_NOTE_MAX } from "./report-reasons";
 import { verifiedBadgeState } from "./admin-checklists";
+import { artistLeftSale, lookLeftSale } from "./off-sale";
+import { lookTakenSql } from "./studio";
+import { forgetSnapshots } from "./snapshots";
 
 // What our team can do from someone's file on the admin People page (the user, 2026-12-12: "we should also be able to
 // hide, delete, pull, etc things here depending on the situation"): suspend an account, hide or delete a tutorial
@@ -38,6 +41,8 @@ export async function suspendAccount(userId: string, note: string, adminId: stri
     await run("UPDATE users SET suspended_at = ?, suspended_note = ?, suspend_hid = ? WHERE id = ?", now, note, hide ? 1 : 0, userId);
     if (hide) await run("UPDATE expert_profiles SET hidden_at = ?, hidden_booking_id = NULL, hidden_note = ? WHERE user_id = ?", now, `Account suspended: ${note}`, userId);
   });
+  // An artist can't sell while suspended: requests waiting for their answer are declined, and checkouts closed.
+  if (u.artist_since) await artistLeftSale(userId, { tellArtist: true, actorId: adminId });
   await logAdmin(adminId, "account_suspended", `Account suspended: ${note}`, { type: "user", id: userId });
   await notifyAccount(userId, {
     title: "Your Blurbule account is suspended",
@@ -77,7 +82,7 @@ export async function suspendedNote(userId: string) {
 type ListingLook = { id: string; expert_id: string; title: string; status: string; removed_at: string | null; held_at: string | null; hidden_at: string | null; left_at: string | null; sold: number };
 const listing = async (lookId: string) =>
   await one<ListingLook>(
-    "SELECT l.id, l.expert_id, l.title, l.status, l.removed_at, l.held_at, l.hidden_at, l.left_at, EXISTS (SELECT 1 FROM purchases p WHERE p.look_id = l.id) AS sold FROM looks l WHERE l.id = ?",
+    `SELECT l.id, l.expert_id, l.title, l.status, l.removed_at, l.held_at, l.hidden_at, l.left_at, ${lookTakenSql("l.id")} AS sold FROM looks l WHERE l.id = ?`,
     lookId,
   );
 
@@ -86,6 +91,8 @@ export async function hideListing(lookId: string, note: string, adminId: string)
   const l = await listing(lookId);
   if (!l || l.status !== "published" || l.hidden_at || l.removed_at || l.held_at || !note) return false;
   await run("UPDATE looks SET status = 'draft', hidden_at = ?, hidden_note = ? WHERE id = ? AND status = 'published'", nowIso(), note, lookId);
+  // Nobody can book or buy it now: requests waiting for an answer are declined, and checkouts closed (lib/off-sale.ts).
+  await lookLeftSale(lookId, { tellArtist: true, actorId: adminId });
   await logAdmin(adminId, "look_hidden", `“${l.title}” hidden: ${note}`, { type: "look", id: lookId });
   await notifyAccount(l.expert_id, {
     title: `“${l.title}” is hidden for now`,
@@ -118,6 +125,8 @@ export async function showListing(lookId: string, adminId: string) {
 export async function deleteListing(lookId: string, note: string, adminId: string) {
   const l = await listing(lookId);
   if (!l || l.sold || l.left_at || !note) return false;
+  // Requests waiting for an answer are declined first, and checkouts closed (lib/off-sale.ts).
+  await lookLeftSale(lookId, { tellArtist: true, actorId: adminId });
   const row = (await one<{ photo_before: string | null; photo_front: string | null; photo_left: string | null; photo_right: string | null; video_file: string | null }>(
     "SELECT photo_before, photo_front, photo_left, photo_right, video_file FROM looks WHERE id = ?",
     lookId,
@@ -126,9 +135,10 @@ export async function deleteListing(lookId: string, note: string, adminId: strin
     row.photo_before, row.photo_front, row.photo_left, row.photo_right, row.video_file,
     ...(await all<{ id: string | null }>("SELECT source_file AS id FROM video_jobs WHERE look_id = ?", lookId)).map((j) => j.id),
   ].flatMap((id) => (id ? [id] : []));
-  // Checkouts started for it and never paid can't be finished now.
+  // Checkouts started for it and never paid can't be finished now; the versions kept for them go with it.
   await tx(async () => {
     await run("UPDATE payments SET status = 'expired' WHERE kind = 'video' AND ref_id = ? AND status = 'pending'", lookId);
+    await forgetSnapshots(lookId, [row.photo_before, row.photo_front, row.photo_left, row.photo_right]);
     await run("DELETE FROM looks WHERE id = ?", lookId);
   });
   for (const id of new Set(files)) await deleteFile(id);

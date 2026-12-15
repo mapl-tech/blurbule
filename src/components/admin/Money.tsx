@@ -7,7 +7,7 @@ import { rulingCost, type Dispute } from "@/lib/disputes";
 import { fixForDispute, fixStage } from "@/lib/fixes";
 import { HELD_WORDS, ON_HOLD_SQL, STOPPED_WORDS, WISE_FEE_FLOOR_CENTS, type Payout } from "@/lib/payouts";
 import { accountProblem, payoutAccount } from "@/lib/payout-account";
-import { taxProfile } from "@/lib/tax";
+import { isCurrentTaxForm, taxProfile } from "@/lib/tax";
 import { FIX_HOURS } from "@/lib/booking-rules";
 import { askDisputeFix, checkFix, refundByHand, ruleOnDispute } from "@/app/actions/admin";
 import { chargeCardAgain, clearArtistDebt, remindArtistToPay, remindLearnerToPay, writeOffLearnerCharge } from "@/app/actions/admin-money";
@@ -361,8 +361,7 @@ export type DueRow = { expert_id: string; name: string; email: string; sales: nu
 
 /**
  * Artists' shares whose 72 hours are up with nothing open on them, not sent yet, by artist: they wait for the artist
- * (account details, a tax form), for us (backup withholding), to add up to the smallest payout, or for the next payout
- * run. In the same order the payout run checks them (lib/payouts.ts, payArtist).
+ * (account details, their tax information), to add up to the smallest payout, or for the next payout run. In the same order the payout run checks them (lib/payouts.ts, payArtist).
  */
 export async function duePayouts(): Promise<DueRow[]> {
   return Promise.all((await all<{ expert_id: string; name: string; email: string; sales: number; cents: number }>(
@@ -387,14 +386,12 @@ export async function duePayouts(): Promise<DueRow[]> {
         ? ["Their bank sent a payout back: they need to save their details again.", true]
         : problem === "refused"
           ? ["Wise turned down their details: they need to save them again.", true]
-          : !tax
-            ? ["They haven’t signed their tax form yet (a W-9 or W-8BEN).", true]
-            : tax.backup_withholding
-              ? ["The IRS told them they’re subject to backup withholding: payouts wait until we’ve sorted it out with them and our accountant.", false]
-              : w.cents - owes <= WISE_FEE_FLOOR_CENTS
+          : !isCurrentTaxForm(tax)
+            ? [tax ? "They signed the old W-9 or W-8BEN and haven’t filled in the new tax form yet." : "They haven’t given their tax information yet.", true]
+            : w.cents - owes <= WISE_FEE_FLOOR_CENTS
                 ? [`Not more than Wise’s ${formatUsd(WISE_FEE_FLOOR_CENTS)} fee after what they owe, so it waits for their next sale.`, false]
                 : ["Goes with the next payout run.", false];
-    const stage: DueStage = theirMove ? "them" : tax?.backup_withholding ? "us" : w.cents - owes <= WISE_FEE_FLOOR_CENTS ? "small" : "next";
+    const stage: DueStage = theirMove ? "them" : w.cents - owes <= WISE_FEE_FLOOR_CENTS ? "small" : "next";
     return { ...w, owes, why: why as string, theirMove: theirMove as boolean, stage };
   }));
 }
@@ -430,7 +427,8 @@ export function PayoutsView({ due, rows, show, href, tz }: { due: DueRow[]; rows
         Payouts to artists
       </h3>
       <p className="max-w-[48rem] text-small text-ink-2">
-        Wise sends each sale or session on its own, 72 hours after it, unless a problem or a dispute is open on it. It goes to the account the artist saved,
+        Wise sends each sale or session on its own, 72 hours after it (a session also waits for the artist’s after-session checklist), unless a problem or a
+        dispute is open on it. It goes to the account the artist saved,
         less anything they owe, and they pay Wise’s fee. One that fails on our side is tried again every hour; when Wise’s balance is short, top it up.
       </p>
 
@@ -824,8 +822,7 @@ export async function PaymentsView({ query = "", tz }: { query?: string; tz: str
                       {p.kind === "video" ? `“${p.title ?? "A tutorial"}”` : `Live session with ${p.artist}`}
                     </Link>
                     <p className="text-small text-ink-2">
-                      Bought by {p.learner}
-                      {p.kind === "video" ? `, by ${p.artist}` : ""}. {share}.
+                      {p.kind === "video" ? `Bought by ${p.learner} from ${p.artist}` : `Booked by ${p.learner}`}. {share}.
                     </p>
                   </div>
                   <div className="flex basis-full flex-row flex-wrap items-center gap-x-3 gap-y-1 pl-[76px] sm:basis-auto sm:flex-col sm:items-end sm:pl-0 sm:text-right">

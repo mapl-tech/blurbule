@@ -17,10 +17,12 @@ import { PhotoSource } from "./PhotoSource";
 import { cap } from "@/lib/text";
 import { EXPERT_FEE_RATE } from "@/lib/money";
 import { BIO_MAX, LOOK_TAGS_MAX, STYLES_MAX } from "@/lib/profile-limits";
-import { LIVE_LENGTHS } from "@/lib/look-kinds";
+import { DEFAULT_LIVE_LENGTH, LIVE_LENGTHS } from "@/lib/look-kinds";
+import { GAP_MINUTES, lengthWords } from "@/lib/booking-rules";
 import { LENGTH_GRACE_SECONDS, VIDEO_LIMITS } from "@/lib/video-limits";
 import { CHECKLIST_PROBLEM, TUTORIAL_CHECKLIST } from "@/lib/checklist-items";
 import { ChecklistBoxes, useTicks } from "./Checklists";
+import { useEditChecklist } from "./EditChecklist";
 
 function Status({ state }: { state: FormState }) {
   if (state?.error) return <p className="notice notice-error" role="alert">{state.error}</p>;
@@ -41,10 +43,30 @@ function Err({ msg, id }: { msg?: string; id: string }) {
  * 2026-12-12: "artists should know that we deduct 10% service fee and processing fees from how much they charge").
  * Still no take-home amount (2026-12-11: "dont specify ANYWHERE how much they receive").
  */
+/**
+ * A price, with what comes off it behind an ⓘ beside its label (the user, 2026-12-15: "B: behind an ⓘ icon"): shown on
+ * a tap, and read out with the field by screen readers either way.
+ */
 function PriceField({ id, name = "price", label, defaultValue, placeholder, error }: { id: string; name?: string; label: string; defaultValue: string; placeholder: string; error?: string }) {
+  const [why, setWhy] = useState(false);
   return (
     <div>
-      <label htmlFor={id} className="field-label">{label}</label>
+      {/* The ⓘ follows the label's last word, even when a narrow column wraps the label onto two lines. */}
+      <div className="mb-1.5">
+        <label htmlFor={id} className="field-label mb-0 inline">{label}</label>
+        <button
+          type="button"
+          onClick={() => setWhy((open) => !open)}
+          aria-label="What we deduct"
+          aria-expanded={why}
+          aria-controls={`${id}-hint`}
+          className="-my-1 ml-1 inline-flex size-6 items-center justify-center rounded-full align-middle text-ink-3 hover:text-ink"
+        >
+          <span aria-hidden="true" className="flex size-[18px] items-center justify-center rounded-full border-[1.5px] border-current text-[11px] font-bold leading-none">
+            i
+          </span>
+        </button>
+      </div>
       <input
         id={id}
         name={name}
@@ -55,8 +77,8 @@ function PriceField({ id, name = "price", label, defaultValue, placeholder, erro
         aria-describedby={`${id}-hint ${id}-err`}
         aria-invalid={error ? true : undefined}
       />
-      <p id={`${id}-hint`} className="field-hint">
-        We deduct a {Math.round(EXPERT_FEE_RATE * 100)}% service fee and your share of the card processing fee from this price, and any taxes that apply.
+      <p id={`${id}-hint`} className="field-hint" hidden={!why}>
+        We deduct a {Math.round(EXPERT_FEE_RATE * 100)}% service fee, your half of the card fee, and any taxes.
       </p>
       <Err id={`${id}-err`} msg={error} />
     </div>
@@ -198,6 +220,10 @@ function TeachOption({ name, checked, onChange, title, hint, children }: { name:
   );
 }
 
+/** What stopping live sessions does to the requests waiting for an answer, said before it's saved (lib/off-sale.ts). */
+const stopWords = (n: number) =>
+  `Saving this declines the ${n === 1 ? "request" : `${n} requests`} waiting for your answer, and ${n === 1 ? "the learner is" : "the learners are"} told. Nothing is charged. Sessions you’ve confirmed still go ahead: join them as booked.`;
+
 export function LookDetailsForm({
   lookId,
   look,
@@ -205,6 +231,7 @@ export function LookDetailsForm({
   kinds,
   liveOn,
   published,
+  waiting = 0,
 }: {
   lookId: string;
   look: { title: string; kind: string; difficulty: string; price: string; tags: string[]; sellTutorial: boolean; sellLive: boolean; liveMinutes: number | null; livePrice: string };
@@ -214,11 +241,15 @@ export function LookDetailsForm({
   liveOn: boolean;
   /** A published look saves only when complete; a draft saves whatever is filled in. */
   published: boolean;
+  /** Requests waiting for the artist's answer: declined if they stop teaching it live (lib/off-sale.ts). */
+  waiting?: number;
 }) {
   const action = useMemo(() => saveLookDetails.bind(null, lookId), [lookId]);
-  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined);
-  const fe = state?.fieldErrors ?? {};
   const [tutorial, setTutorial] = useState(look.sellTutorial);
+  // On sale as a tutorial once it's saved: the checklist comes first (EditChecklist.tsx).
+  const ask = useEditChecklist(tutorial);
+  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask("Save changes")));
+  const fe = state?.fieldErrors ?? {};
   const [live, setLive] = useState(look.sellLive);
   const [kind, setKind] = useState(look.kind);
   return (
@@ -268,14 +299,21 @@ export function LookDetailsForm({
           checked={live}
           onChange={setLive}
           title="Live session"
-          hint="You do this look on your own face while one learner watches and asks questions."
+          hint="This look is done on your own face, by you or someone else, while one learner watches and asks questions."
         >
           <div>
             <label htmlFor="liveMinutes" className="field-label">Session length</label>
-            <select id="liveMinutes" name="liveMinutes" defaultValue={look.liveMinutes ?? 45} className="input" aria-describedby="liveMinutes-hint liveMinutes-err">
-              {LIVE_LENGTHS.map((m) => <option key={m} value={m}>{m} minutes</option>)}
+            <select id="liveMinutes" name="liveMinutes" defaultValue={look.liveMinutes ?? DEFAULT_LIVE_LENGTH} className="input" aria-describedby="liveMinutes-hint liveMinutes-err">
+              {/* A length set before the lengths changed (the user, 2026-12-15) shows, but can't be saved again. */}
+              {look.liveMinutes && !(LIVE_LENGTHS as readonly number[]).includes(look.liveMinutes) && (
+                <option value={look.liveMinutes} disabled>{lengthWords(look.liveMinutes)} (no longer offered)</option>
+              )}
+              {LIVE_LENGTHS.map((m) => <option key={m} value={m}>{lengthWords(m)}</option>)}
             </select>
-            <p id="liveMinutes-hint" className="field-hint">Long enough to finish the look. Sessions end at the booked time.</p>
+            <p id="liveMinutes-hint" className="field-hint">
+              {/* The friendlier tone of the after-session line (the user, 2026-12-15); the terms and FAQ keep "you finish the look". */}
+              Allow enough time to finish the look and answer questions. You’re paid for the booked time only, so any extra time isn’t paid. We keep {GAP_MINUTES} minutes free after every session.
+            </p>
             <Err id="liveMinutes-err" msg={fe.liveMinutes} />
           </div>
           <PriceField id="livePrice" name="livePrice" label="Price per session (USD)" defaultValue={look.livePrice} placeholder="45.00" error={fe.livePrice} />
@@ -286,6 +324,11 @@ export function LookDetailsForm({
             </p>
           )}
         </TeachOption>
+        {published && look.sellLive && !live && waiting > 0 && (
+          <p className="notice notice-warn text-small" role="status">
+            {stopWords(waiting)}
+          </p>
+        )}
         <Err id="teach-err" msg={fe.teach} />
       </fieldset>
       <Status state={state} />
@@ -299,7 +342,7 @@ export function LookDetailsForm({
 
 // ---------- Media ----------
 
-function upload(url: string, body: Blob, onProgress: (p: number) => void): Promise<{ ok: boolean; error?: string }> {
+function upload(url: string, body: Blob, onProgress: (p: number) => void): Promise<{ ok: boolean; status: number; error?: string }> {
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
@@ -310,9 +353,9 @@ function upload(url: string, body: Blob, onProgress: (p: number) => void): Promi
       try {
         body = JSON.parse(xhr.responseText);
       } catch {}
-      resolve({ ok: xhr.status < 300, error: body.error });
+      resolve({ ok: xhr.status < 300, status: xhr.status, error: body.error });
     };
-    xhr.onerror = () => resolve({ ok: false, error: "Upload failed. Check your connection and try again." });
+    xhr.onerror = () => resolve({ ok: false, status: 0, error: "Upload failed. Check your connection and try again." });
     xhr.send(body);
   });
 }
@@ -341,23 +384,34 @@ type SlotState = { preview: string | null; msg: string; busy: boolean };
  * A look's before and after photos, straight on: the artist bare-faced, then wearing the look. Learners see the two
  * side by side, so they show here the way learners will see them, with a row under the pair to take or upload each.
  * They're taken for this look: the photo from making a face profile is never shown. Each saves as soon as it's ready.
+ * They can change at any time: learners who bought or booked the look keep the photos they saw (lib/snapshots.ts).
  */
 export function LookPhotos({ lookId, before, after }: { lookId: string; before: string | null; after: string | null }) {
   const router = useRouter();
   const start = (url: string | null): SlotState => ({ preview: url, msg: url ? "Added" : "Not added yet", busy: false });
   const [slots, setSlots] = useState<Record<LookPhotoSlot, SlotState>>({ before: start(before), front: start(after) });
   const update = (slot: LookPhotoSlot, next: Partial<SlotState>) => setSlots((s) => ({ ...s, [slot]: { ...s[slot], ...next } }));
+  // On a tutorial on sale, a new photo is saved only once the checklist is ticked (EditChecklist.tsx).
+  const ask = useEditChecklist();
 
   async function onFile(slot: LookPhotoSlot, f: File) {
+    const saved = slots[slot].preview;
     update(slot, { busy: true, msg: "Preparing…" });
     try {
       const img = await prepareImage(f);
-      update(slot, { preview: img.url, msg: "Uploading…" });
-      const res = await upload(`/api/looks/${lookId}/media?slot=${slot}`, img.blob, (p) => update(slot, { msg: `Uploading… ${Math.round(p * 100)}%` }));
-      update(slot, { msg: res.ok ? "Added" : res.error ?? "Upload failed. Try again." });
+      update(slot, { preview: img.url, msg: ask ? "Waiting for your checklist…" : "Uploading…" });
+      const ticked = ask ? await ask("Save photo") : [];
+      if (!ticked) {
+        update(slot, { preview: saved, msg: "Not saved. Your photo stays as it was.", busy: false });
+        return;
+      }
+      const checklist = ticked.length ? `&checklist=${encodeURIComponent(ticked.join(","))}` : "";
+      const res = await upload(`/api/looks/${lookId}/media?slot=${slot}${checklist}`, img.blob, (p) => update(slot, { msg: `Uploading… ${Math.round(p * 100)}%` }));
+      // A photo that wasn't saved doesn't stay on show: the one learners see comes back.
+      update(slot, res.ok ? { msg: "Added" } : { preview: saved, msg: res.error ?? "Upload failed. Try again." });
       if (res.ok) router.refresh();
     } catch {
-      update(slot, { msg: "We couldn't open that image. Try a JPG or PNG." });
+      update(slot, { msg: "We couldn’t open that image. Try a JPG or PNG." });
     }
     update(slot, { busy: false });
   }
@@ -530,9 +584,15 @@ export function VideoUploader({
   processing,
   failed,
   tickFirst = null,
+  locked = null,
 }: {
   lookId: string;
   hasVideo: boolean;
+  /**
+   * Learners have bought the tutorial, so its video can't be replaced (the user, 2026-12-15: "No new video once bought"),
+   * unless our team asks for a fix: where to contact us instead. Null when a new video can be uploaded.
+   */
+  locked?: string | null;
   /** The checklist comes before the upload: the look is on sale ("published"), or off sale until it's fixed ("held"). */
   tickFirst?: "published" | "held" | null;
   /** Our server is compressing a new video for this look: how far it has got (0–1), or null while it waits its turn. */
@@ -638,7 +698,7 @@ export function VideoUploader({
         signal,
       });
       const start = (await res.json().catch(() => ({}))) as { id?: string; partBytes?: number; parts?: { part: number; size: number }[]; error?: string };
-      if (!res.ok || !start.id || !start.partBytes) return setError(start.error ?? "The upload couldn't start. Try again.");
+      if (!res.ok || !start.id || !start.partBytes) return setError(start.error ?? "The upload couldn’t start. Try again.");
       const id = start.id;
       const partBytes = start.partBytes;
       stopRef.current.id = id;
@@ -745,7 +805,7 @@ export function VideoUploader({
           await pause(2000 * (tries + 1), signal);
           continue;
         }
-        const body = (await fin.json().catch(() => ({}))) as { missing?: number[]; busy?: boolean; error?: string };
+        const body = (await fin.json().catch(() => ({}))) as { missing?: number[]; busy?: boolean; error?: string; locked?: boolean };
         if (fin.ok || body.busy) break;
         // Asked before and the answer was lost: it finished then.
         if (fin.status === 404 && asked) break;
@@ -755,7 +815,9 @@ export function VideoUploader({
           await sendAll(body.missing.filter((n) => n >= 1 && n <= count));
           continue;
         }
-        if (fin.status === 404) localStorage.removeItem(unfinishedKey(lookId));
+        if (fin.status === 404 || body.locked) localStorage.removeItem(unfinishedKey(lookId));
+        // Bought while it was uploading: the page shows why a new video can't go up now.
+        if (body.locked) router.refresh();
         throw new UploadStopped(body.error ?? "The upload stopped. Choose the same video to carry on where it left off.");
       }
       localStorage.removeItem(unfinishedKey(lookId));
@@ -819,13 +881,22 @@ export function VideoUploader({
           </p>
         </div>
       )}
-      {unfinished && !busy && (
+      {locked && !busy ? (
+        <p className="notice notice-info max-w-[560px]">
+          Learners have bought this tutorial, so its video can’t be replaced. If something in it needs fixing,{" "}
+          <Link href={locked} className="link font-semibold">
+            contact us
+          </Link>{" "}
+          and our team will help.
+        </p>
+      ) : null}
+      {unfinished && !busy && !locked && (
         <p className="notice notice-info max-w-[560px]" role="status">
           “{unfinished.name}” stopped at {Math.floor((unfinished.received / unfinished.size) * 100)}%. Choose the same video to carry on where it left off.{" "}
           <button type="button" className="link" onClick={cancel}>Start over instead</button>
         </p>
       )}
-      {tickFirst && !busy ? (
+      {locked && !busy ? null : tickFirst && !busy ? (
         asking ? (
           <div id={`tick-${lookId}`} className="card flex max-w-[560px] flex-col gap-5 p-5 md:p-6">
             <div>
@@ -888,10 +959,12 @@ export function VideoUploader({
         </div>
       )}
       {error && <p className="notice notice-error" role="alert">{error}</p>}
-      <p className="field-hint">
-        MP4, MOV or WebM, up to 45 minutes and 4 GB. We compress it so it plays smoothly, and take out hidden details such as where it was filmed. Only learners who unlock this look can watch it.
-        {hasVideo ? " A new video keeps your timestamps, so check they still line up. Captions need drafting again from the new one." : ""}
-      </p>
+      {locked ? null : (
+        <p className="field-hint">
+          MP4, MOV or WebM, up to 45 minutes and 4 GB. We compress it so it plays smoothly, and take out hidden details such as where it was filmed. Only learners who unlock this look can watch it, and once one has, its video can’t be replaced.
+          {hasVideo ? " A new video keeps your timestamps, so check they still line up. Captions need drafting again from the new one." : ""}
+        </p>
+      )}
     </div>
   );
 }
@@ -903,7 +976,9 @@ const FILE_FOCUS = "has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-
 
 export function ProductForm({ lookId, chapters, categories }: { lookId: string; chapters: { id: string; label: string }[]; categories: string[] }) {
   const action = useMemo(() => addProduct.bind(null, lookId), [lookId]);
-  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined);
+  // On a tutorial on sale, the checklist comes first (EditChecklist.tsx).
+  const ask = useEditChecklist();
+  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask("Add product")));
   const formRef = useRef<HTMLFormElement>(null);
   const fe = state?.fieldErrors ?? {};
   useEffect(() => {
@@ -933,7 +1008,7 @@ export function ProductForm({ lookId, chapters, categories }: { lookId: string; 
       <div className={`grid gap-4 ${chapters.length ? "sm:grid-cols-[1fr_260px]" : ""}`}>
         <div>
           <label htmlFor="p-name" className="field-label">Product name</label>
-          <input id="p-name" name="name" className="input" placeholder="As the store lists it, e.g. Pro Filt'r Fluid Flex Foundation" />
+          <input id="p-name" name="name" className="input" placeholder="As the store lists it, e.g. Pro Filt’r Soft Matte Longwear Foundation" />
           <Err id="p-name-err" msg={fe.name} />
         </div>
         {chapters.length > 0 && (
@@ -996,11 +1071,14 @@ export function LiveSettingsForm({
   enabled,
   consented,
   card,
+  waiting = 0,
 }: {
   enabled: boolean;
   consented: boolean;
   /** The card fees are charged to ("Visa ending 4242"), saved on the Payouts page; null when there's none yet. */
   card: string | null;
+  /** Requests waiting for the artist's answer: declined if they turn live sessions off (lib/off-sale.ts). */
+  waiting?: number;
 }) {
   const [state, action, pending] = useActionForm<FormState, FormData>(saveLiveSettings, undefined);
   const fe = state?.fieldErrors ?? {};
@@ -1015,6 +1093,11 @@ export function LiveSettingsForm({
           Offer live sessions
         </label>
         {!on && <p className="field-hint ml-9">Tick it to agree to recordings and let learners book the looks you teach live.</p>}
+        {enabled && !on && (
+          <p className="notice notice-warn mt-3 text-small" role="status">
+            {waiting > 0 ? stopWords(waiting) : "Sessions you’ve confirmed still go ahead: join them as booked."}
+          </p>
+        )}
       </div>
       <fieldset disabled={!on} className="group m-0 flex min-w-0 flex-col gap-5 border-0 p-0 transition-opacity duration-150 disabled:opacity-50">
         <label className="card flex cursor-pointer gap-3 p-4 group-disabled:cursor-not-allowed">
@@ -1032,15 +1115,15 @@ export function LiveSettingsForm({
           {card ? (
             <>
               A fee for cancelling a session, or not joining one, is charged to your {card}.{" "}
-              <Link href="/studio/payouts#card" className="link font-semibold">
+              <Link href="/studio/payouts?tab=card" className="link font-semibold">
                 Change card
               </Link>
             </>
           ) : (
             <>
-              Save a card first: a fee for cancelling a session, or not joining one, is charged to it.{" "}
-              <Link href="/studio/payouts#card" className="link font-semibold">
-                Save a card
+              Add a card on file first: a fee for cancelling a session, or not joining one, is charged to it.{" "}
+              <Link href="/studio/payouts?tab=card" className="link font-semibold">
+                Add a card
               </Link>
             </>
           )}

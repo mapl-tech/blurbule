@@ -4,7 +4,7 @@ import { useActionForm } from "./useActionForm";
 import { useMemo, useState } from "react";
 import { useIsClient } from "./AuthForms";
 import { bookSlot, rescheduleSlot, type BookState } from "@/app/actions/commerce";
-import { BOOKING_WINDOW_DAYS, PAYMENT_HOLD_MINUTES } from "@/lib/booking-rules";
+import { BOOKING_WINDOW_DAYS, PAYMENT_HOLD_MINUTES, lengthWords } from "@/lib/booking-rules";
 import { zoneLabel } from "@/lib/zones";
 
 type Slot = { startsAt: string; endsAt: string };
@@ -142,8 +142,9 @@ function Picker({ lookId, slots, expertName, minutes, timezone, rescheduleBookin
             {policy.cutoffHours} hours before the start, I can cancel for a fee of {policy.percent}% of the session price, plus
             processing fees and any applicable taxes, and the rest is refunded. Within {policy.cutoffHours} hours it can’t be
             cancelled or moved: if I can’t make it, or don’t join within {policy.graceMinutes} minutes of the start,{" "}
-            {expertName} records the session for me and there’s no refund. If {expertName} cancels or doesn’t join, I get
-            everything back.
+            {expertName} records the session for me and there’s no refund. If {expertName} cancels, or doesn’t join when I do,
+            I get everything back. If neither of us joins, or I said I couldn’t make it and {expertName} doesn’t join, I get back
+            what I paid less the card processing fee and the service fee.
           </span>
         </label>
       )}
@@ -156,7 +157,7 @@ function Picker({ lookId, slots, expertName, minutes, timezone, rescheduleBookin
               <strong className="font-semibold text-ink">
                 {current?.long}, {time.format(new Date(picked.startsAt))} to {time.format(new Date(picked.endsAt))}
               </strong>{" "}
-              ({minutes} minutes)
+              ({lengthWords(minutes)})
             </>
           ) : (
             "Choose a day and a time to continue."

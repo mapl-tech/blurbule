@@ -4,38 +4,48 @@
 // the user to change. No imports, so forms can show them. Changing the wording? Raise CHECKLIST_VERSION: what each
 // artist ticked is kept as it was shown to them.
 
-export const CHECKLIST_VERSION = 1;
+// 2: the 'elsewhere' line reworded, the live 'time' lines now say the artist finishes the look, and the tutorial's
+// 'brands' line (paid or gifted products) taken out (the user, 2026-12-15).
+// 3: the before-session 'time' line reworded to sound friendlier (the user, 2026-12-15: "try to stay within time, make
+// sure the look is done and questions answered before the end of the session, stay within time as an extra time taken
+// is unpaid. only paid for the time allocated for the session").
+// 4: the 'complete' lines say the look is done on the artist's own face, by them or someone else, and the 'products'
+// lines no longer say the artist uses each one (the user, 2026-12-15: "the makeup look has to be done on the person
+// whose face was uploaded. however someone else can do the makeup on that same face").
+export const CHECKLIST_VERSION = 4;
 
 export type ChecklistItem = { id: string; text: string };
 
-/** A tutorial's video: ticked to publish the look, and again before each new video of a look on sale. */
+/**
+ * A tutorial's video: ticked to publish the look, and again before each change to a look on sale, a new video or anything
+ * else (the user, 2026-12-15; EditChecklist.tsx).
+ */
 export const TUTORIAL_CHECKLIST: readonly ChecklistItem[] = [
   { id: "english", text: "It’s spoken in English, and my voice is clear and easy to hear." },
   { id: "camera", text: "It’s filmed with a good camera, so the picture is sharp and well lit." },
-  { id: "complete", text: "It shows the complete look on my own face, from bare skin to finished." },
-  { id: "products", text: "Every product I use in it is in my product list, with its shade." },
+  { id: "complete", text: "It shows the complete look done on my own face (the one in my face photo), from bare skin to finished." },
+  { id: "products", text: "Every product used in it is in my product list, with its shade." },
   { id: "own", text: "I made it, and I have the right to use everything in it, music included." },
-  { id: "elsewhere", text: "Nothing in it sends learners elsewhere: no handles, links, watermarks or contact details." },
-  { id: "brands", text: "If a brand paid me or gave me products, I say so in the video." },
+  { id: "elsewhere", text: "It doesn’t contain any handles, links, watermarks or contact details." },
 ];
 
 /** Before a live session: the artist reads it and says they're ready, and only then can they join. */
 export const SESSION_BEFORE_CHECKLIST: readonly ChecklistItem[] = [
   { id: "english", text: "Teach in English, from a quiet spot, so you’re clear and easy to hear." },
   { id: "camera", text: "Use a good camera, with your face well lit and in focus." },
-  { id: "products", text: "Have every product for the look ready, and name each one, with its shade, as you use it." },
-  { id: "complete", text: "Do the complete look on your own face, start to finish, and answer the learner’s questions as you go." },
-  { id: "time", text: "Stay for the whole session." },
+  { id: "products", text: "Have every product for the look ready, and name each one, with its shade, as it’s used." },
+  { id: "complete", text: "Have the complete look done on your own face, start to finish (by you or someone else), and answer the learner’s questions as you go." },
+  { id: "time", text: "Try to stay within the booked time: make sure the look is done and the learner’s questions are answered before the session ends. You’re paid for the booked time only, so any extra time isn’t paid." },
   { id: "here", text: "Keep it on Blurbule: no contact details, social media or payments outside it." },
 ];
 
 /** After a live session: the artist ticks what they did and sends it. Their pay for the session waits for it. */
 export const SESSION_AFTER_CHECKLIST: readonly ChecklistItem[] = [
   { id: "english", text: "I taught in English, with clear sound and a good camera." },
-  { id: "complete", text: "I did the complete look, start to finish." },
-  { id: "products", text: "I named every product and shade I used." },
+  { id: "complete", text: "The complete look was done on my own face, start to finish." },
+  { id: "products", text: "I named every product used, with its shade." },
   { id: "questions", text: "I answered the learner’s questions." },
-  { id: "time", text: "I stayed for the whole session." },
+  { id: "time", text: "I stayed for the whole booked time, and until the look was finished." },
   { id: "here", text: "I kept everything on Blurbule: no contact details or payments outside it." },
 ];
 
@@ -51,7 +61,7 @@ export const LEARNER_TUTORIAL_CHECKLIST: readonly ChecklistItem[] = [
   { id: "complete", text: "It shows the complete look on the artist’s own face, from bare skin to finished." },
   { id: "matches", text: "It’s the look its page showed." },
   { id: "products", text: "Every product used is in its shopping list, with its shade." },
-  { id: "elsewhere", text: "Nothing in it sends me elsewhere: no handles, links, watermarks or contact details." },
+  { id: "elsewhere", text: "It doesn’t contain any handles, links, watermarks or contact details." },
   { id: "else", text: "Nothing else was wrong." },
 ];
 
@@ -61,10 +71,10 @@ export const LEARNER_TUTORIAL_CHECKLIST: readonly ChecklistItem[] = [
  * complete"): what the artist ticks after it, as the learner saw it.
  */
 export const LEARNER_SESSION_CHECKLIST: readonly ChecklistItem[] = [
-  { id: "time", text: "The artist was on time, and stayed for the whole session." },
+  { id: "time", text: "The artist was on time, and stayed for the whole booked time, and until the look was finished." },
   { id: "english", text: "They taught in English, and I could see and hear them clearly." },
-  { id: "complete", text: "They did the complete look on their own face, start to finish." },
-  { id: "products", text: "They named every product and shade they used." },
+  { id: "complete", text: "The complete look was done on the artist’s own face, start to finish." },
+  { id: "products", text: "They named every product used, with its shade." },
   { id: "questions", text: "They answered my questions." },
   { id: "here", text: "They kept everything on Blurbule: they didn’t ask for my contact details, or for payment outside it." },
   { id: "else", text: "Nothing else was wrong." },
@@ -77,8 +87,8 @@ export const LEARNER_SESSION_CHECKLIST: readonly ChecklistItem[] = [
 export const LEARNER_RECORDING_CHECKLIST: readonly ChecklistItem[] = [
   { id: "time", text: "The recording runs to the end of the session." },
   { id: "english", text: "It’s in English, and I can see and hear the artist clearly." },
-  { id: "complete", text: "They did the complete look on their own face, start to finish." },
-  { id: "products", text: "They named every product and shade they used." },
+  { id: "complete", text: "The complete look was done on the artist’s own face, start to finish." },
+  { id: "products", text: "They named every product used, with its shade." },
   { id: "here", text: "They kept everything on Blurbule: no contact details, and no asking for payment outside it." },
   { id: "else", text: "Nothing else was wrong." },
 ];

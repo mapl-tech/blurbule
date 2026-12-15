@@ -59,7 +59,7 @@ async function Posts() {
     return (
       <div className="mx-auto max-w-[44rem] border-y border-line py-10 text-center">
         <h2 className="display s-h3 text-cocoa">The first guides are on their way</h2>
-        <p className="s-body mx-auto mt-3 max-w-[32rem]">Subscribe below and we&apos;ll send them to you when they&apos;re out.</p>
+        <p className="s-body mx-auto mt-3 max-w-[32rem]">Subscribe below and we’ll send them to you when they’re out.</p>
       </div>
     );
   }

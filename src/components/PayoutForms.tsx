@@ -5,19 +5,12 @@ import { useActionForm } from "./useActionForm";
 import { saveCardTestMode, savePayoutDetails, saveTaxDetails, startCardSetup, type FormState } from "@/app/actions/studio";
 import { ADDRESS_COUNTRIES, US_STATES } from "@/lib/payout-countries";
 import { DEBIT_CONSENT_TEXT } from "@/lib/legal";
-import {
-  IRS_CONSENT_LINE,
-  W8BEN_CERTIFICATION,
-  W9_CERTIFICATION,
-  W9_CLASSIFICATIONS,
-  W9_LLC_CODES,
-  W9_LLC_NOTE,
-  W9_US_PERSON,
-} from "@/lib/tax-text";
+import { ALWAYS_ISSUES_TIN, CA_PROVINCES, SELLER_TAX_CERTIFICATION, tinLabel } from "@/lib/tax-text";
 import { CardSafety, StripeEmbedded } from "./CheckoutMethods";
 
-// The forms on the Payouts page (the user, 2026-12-12): the account Wise pays the artist into, the tax form they sign
-// before their first payout, and the card for anything they owe.
+// The forms on the Payouts page (the user, 2026-12-12): the account Wise pays the artist into, their tax information
+// (2026-12-15: the Seller Tax Information form, given before their first payout and before offering live sessions), and
+// their card on file for anything they owe.
 
 function Status({ state }: { state: FormState }) {
   if (state?.error) return <p className="notice notice-error" role="alert">{state.error}</p>;
@@ -86,7 +79,7 @@ export function PayoutAccountForm({ current }: { current: AccountDefaults | null
   const us = country === "US";
   const wise = method === "wise";
   return (
-    <form onSubmit={action} className="flex flex-col gap-6" noValidate>
+    <form onSubmit={action} className="flex flex-col gap-10" noValidate>
       <fieldset className="m-0 min-w-0 border-0 p-0" aria-describedby={`method-note${fe.method ? " method-err" : ""}`}>
         <legend className="mb-3 text-body font-semibold text-ink">Where should we send your earnings?</legend>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -129,9 +122,10 @@ export function PayoutAccountForm({ current }: { current: AccountDefaults | null
           hint={wise ? "As it appears in your Wise account." : undefined}
           error={fe.holderName}
         />
-        <div hidden={wise}>
-          <span id="acct-type-label" className="field-label">Account type</span>
-          <div role="radiogroup" aria-labelledby="acct-type-label" aria-describedby={fe.accountType ? "acct-type-err" : undefined} className="flex flex-wrap gap-3">
+        {/* A native group, as for the method above (Sentinel, 2026-12-15). */}
+        <fieldset hidden={wise} className="m-0 min-w-0 border-0 p-0" aria-describedby={fe.accountType ? "acct-type-err" : undefined}>
+          <legend className="field-label">Account type</legend>
+          <div className="flex flex-wrap gap-3">
             {(["checking", "savings"] as const).map((t) => (
               <label key={t} className="option-pill cursor-pointer has-[:checked]:border-rose-700 has-[:checked]:bg-blush-100">
                 <input type="radio" name="accountType" value={t} defaultChecked={(current?.type ?? "checking") === t} className="mr-2 size-4 accent-[var(--berry)]" />
@@ -140,7 +134,7 @@ export function PayoutAccountForm({ current }: { current: AccountDefaults | null
             ))}
           </div>
           <Err id="acct-type-err" msg={fe.accountType} />
-        </div>
+        </fieldset>
         <Field
           id="routing"
           name="routingNumber"
@@ -148,13 +142,29 @@ export function PayoutAccountForm({ current }: { current: AccountDefaults | null
           inputMode="numeric"
           autoComplete="off"
           maxLength={11}
+          required
           hint={wise ? "9 digits, in your Wise account’s US dollar details." : "9 digits, at the bottom left of a check or in your bank’s app."}
           error={fe.routingNumber}
           className="max-w-[320px]"
         />
         <div className="grid gap-5 sm:grid-cols-2">
-          <Field id="account-number" name="accountNumber" label="Account number" inputMode="numeric" autoComplete="off" maxLength={21} error={fe.accountNumber} />
-          <Field id="account-number-again" name="accountNumberAgain" label="Account number again" inputMode="numeric" autoComplete="off" maxLength={21} error={fe.accountNumberAgain} />
+          <Field
+            id="account-number"
+            name="accountNumber"
+            label="Account number"
+            inputMode="numeric"
+            autoComplete="off"
+            maxLength={21}
+            required
+            // Where to find it, and the reassurance where the worry is (Sentinel, 2026-12-15): we keep only its last four digits.
+            hint={
+              wise
+                ? "In your Wise account’s US dollar details. It goes to Wise; we keep only its last four digits."
+                : "At the bottom of a check, after the routing number, or in your bank’s app. It goes to Wise; we keep only its last four digits."
+            }
+            error={fe.accountNumber}
+          />
+          <Field id="account-number-again" name="accountNumberAgain" label="Account number again" inputMode="numeric" autoComplete="off" maxLength={21} required error={fe.accountNumberAgain} />
         </div>
       </fieldset>
 
@@ -176,13 +186,13 @@ export function PayoutAccountForm({ current }: { current: AccountDefaults | null
           </select>
           <Err id="acct-country-err" msg={fe.country} />
         </div>
-        <Field id="acct-street" name="street" label="Street address" autoComplete="address-line1" defaultValue={current?.street} error={fe.street} />
+        <Field id="acct-street" name="street" label="Street address" autoComplete="address-line1" defaultValue={current?.street} required error={fe.street} />
         <div className="grid gap-5 sm:grid-cols-3">
-          <Field id="acct-city" name="city" label="City or town" autoComplete="address-level2" defaultValue={current?.city} error={fe.city} />
+          <Field id="acct-city" name="city" label="City or town" autoComplete="address-level2" defaultValue={current?.city} required error={fe.city} />
           {us ? (
             <div>
               <label htmlFor="acct-state" className="field-label">State</label>
-              <select id="acct-state" name="state" defaultValue={current?.state ?? ""} autoComplete="address-level1" className="input" aria-describedby={fe.state ? "acct-state-err" : undefined}>
+              <select id="acct-state" name="state" defaultValue={current?.state ?? ""} autoComplete="address-level1" required className="input" aria-describedby={fe.state ? "acct-state-err" : undefined}>
                 <option value="" disabled>Choose…</option>
                 {STATE_OPTIONS}
               </select>
@@ -191,285 +201,206 @@ export function PayoutAccountForm({ current }: { current: AccountDefaults | null
           ) : (
             <Field id="acct-region" name="state" label="State or region (optional)" autoComplete="address-level1" defaultValue={current?.state} />
           )}
-          <Field id="acct-post" name="postCode" label={us ? "ZIP code" : "Postcode"} autoComplete="postal-code" defaultValue={current?.postCode} error={fe.postCode} />
+          <Field id="acct-post" name="postCode" label={us ? "ZIP code" : "Postcode"} autoComplete="postal-code" defaultValue={current?.postCode} required error={fe.postCode} />
         </div>
       </fieldset>
-      <Status state={state} />
-      <button className="btn btn-primary self-start" disabled={pending}>
-        {pending ? "Checking with Wise…" : current ? "Save new account" : "Save account"}
-      </button>
+      {/* Groups sit gap-10 apart and their fields gap-5, so each group reads as one (Sentinel, 2026-12-15); the message
+          stays with the button it answers. */}
+      <div className="flex flex-col gap-5">
+        <Status state={state} />
+        <button className="btn btn-primary self-start" disabled={pending}>
+          {pending ? "Checking with Wise…" : current ? "Save new account" : "Save account"}
+        </button>
+      </div>
     </form>
   );
 }
 
-// ---------- Tax details ----------
+// ---------- Tax information ----------
 
 export type TaxDefaults = {
-  usPerson: "yes" | "no";
-  legalName: string;
-  businessName: string;
-  classification: string;
-  llcCode: string;
-  otherText: string;
-  citizenship: string;
+  firstName: string;
+  lastName: string;
   country: string;
   street: string;
   city: string;
   region: string;
   postCode: string;
-  mailing: string;
-  tinType: string;
+  gst: "none" | "registered";
+  gstNumber: string;
 };
 
-/** The certification, set apart in a box as the IRS asks of a substitute form, with what the signer ticks. */
-function Certification({ children }: { children: ReactNode }) {
-  return <div className="rounded-[16px] border-2 border-line-strong bg-white p-4 text-small text-ink md:p-5">{children}</div>;
-}
+const PROVINCE_OPTIONS = Object.entries(CA_PROVINCES).map(([code, name]) => <option key={code} value={code}>{name}</option>);
 
 /**
- * The tax form an artist signs before their first payout: a substitute W-9 if they're a US person, a W-8BEN if they're
- * an individual who isn't. The certifications are the IRS's own words (lib/tax-text.ts). Tax numbers are never shown
- * again once saved, so they're typed afresh to change the form.
+ * The Seller Tax Information an artist gives before their first payout and before offering live sessions (the user,
+ * 2026-12-15; lib/tax.ts). The tax number and date of birth are never shown again once saved, so they're typed afresh
+ * to change it.
  */
-export function TaxForm({ current, today }: { current: TaxDefaults | null; today: string }) {
+export function TaxForm({ current, firstName, lastName }: { current: TaxDefaults | null; firstName: string; lastName: string }) {
   const [state, action, pending] = useActionForm<FormState, FormData>(saveTaxDetails, undefined);
   const fe = state?.fieldErrors ?? {};
-  const [usPerson, setUsPerson] = useState<"yes" | "no" | "">(current?.usPerson ?? "");
-  const [classification, setClassification] = useState(current?.classification ?? "individual");
-  const [tinType, setTinType] = useState(current?.tinType === "ein" ? "ein" : "ssn");
-  const [noFtin, setNoFtin] = useState(false);
-  const w9 = usPerson === "yes";
+  const [country, setCountry] = useState(current?.country ?? "");
+  const [noTin, setNoTin] = useState(false);
+  const [gst, setGst] = useState<"none" | "registered">(current?.gst ?? "none");
+  const canSayNoTin = !!country && !ALWAYS_ISSUES_TIN.has(country);
   return (
-    <form onSubmit={action} className="flex flex-col gap-6" noValidate>
-      <fieldset className="m-0 min-w-0 border-0 p-0" aria-describedby={fe.usPerson ? "us-person-err" : "us-person-hint"}>
-        <legend className="field-label">Are you a US person for tax?</legend>
+    <form onSubmit={action} className="flex flex-col gap-10" noValidate>
+      <fieldset className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
+        <legend className="mb-3 text-body font-semibold text-ink">Your legal name and date of birth</legend>
+        <div className="grid gap-5 sm:grid-cols-2">
+          <Field id="tax-first" name="firstName" label="Legal first name" autoComplete="given-name" defaultValue={current?.firstName ?? firstName} required error={fe.firstName} />
+          <Field id="tax-last" name="lastName" label="Legal last name" autoComplete="family-name" defaultValue={current?.lastName ?? lastName} required error={fe.lastName} />
+        </div>
+        <p className="-mt-2 text-small text-ink-2">As your tax records have it.</p>
+        <Field id="tax-birth" name="birthDate" label="Date of birth" type="date" autoComplete="bday" required error={fe.birthDate} className="max-w-[240px]" />
+      </fieldset>
+
+      <fieldset className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
+        <legend className="mb-3 text-body font-semibold text-ink">Where you live</legend>
+        <div className="max-w-[360px]">
+          <label htmlFor="tax-country" className="field-label">Country you live in for tax</label>
+          <select
+            id="tax-country"
+            name="country"
+            value={country}
+            onChange={(e) => {
+              setCountry(e.target.value);
+              setNoTin(false);
+            }}
+            autoComplete="country"
+            required
+            className="input"
+            aria-describedby={fe.country ? "tax-country-err" : undefined}
+          >
+            <option value="" disabled>Choose…</option>
+            {COUNTRY_OPTIONS}
+          </select>
+          <Err id="tax-country-err" msg={fe.country} />
+        </div>
+        <Field
+          id="tax-street"
+          name="street"
+          label="Home street address"
+          hint="Your home, not a P.O. box. Include the apartment or unit number."
+          autoComplete="address-line1"
+          required
+          defaultValue={current?.street}
+          error={fe.street}
+        />
+        <div className="grid gap-5 sm:grid-cols-3">
+          <Field id="tax-city" name="city" label="City or town" autoComplete="address-level2" defaultValue={current?.city} required error={fe.city} />
+          {country === "CA" || country === "US" ? (
+            <div>
+              <label htmlFor="tax-region" className="field-label">{country === "CA" ? "Province or territory" : "State"}</label>
+              <select
+                id="tax-region"
+                key={country}
+                name="region"
+                defaultValue={current?.country === country ? current.region : ""}
+                autoComplete="address-level1"
+                required
+                className="input"
+                aria-describedby={fe.region ? "tax-region-err" : undefined}
+              >
+                <option value="" disabled>Choose…</option>
+                {country === "CA" ? PROVINCE_OPTIONS : STATE_OPTIONS}
+              </select>
+              <Err id="tax-region-err" msg={fe.region} />
+            </div>
+          ) : (
+            <Field id="tax-region" name="region" label="State, province or region (optional)" autoComplete="address-level1" defaultValue={current?.country === country ? current.region : undefined} error={fe.region} />
+          )}
+          <Field
+            id="tax-post"
+            key={`post-${country}`}
+            name="postCode"
+            label={country === "US" ? "ZIP code" : "Postal code"}
+            autoComplete="postal-code"
+            inputMode={country === "US" ? "numeric" : undefined}
+            defaultValue={current?.country === country ? current.postCode : undefined}
+            required={country === "CA" || country === "US"}
+            error={fe.postCode}
+          />
+        </div>
+      </fieldset>
+
+      <fieldset className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
+        <legend className="mb-2 text-body font-semibold text-ink">Your tax number</legend>
+        <div>
+          <Field
+            id="tax-tin"
+            key={`tin-${country}`}
+            name="tin"
+            label={country ? tinLabel(country) : "Personal tax number"}
+            hint={
+              country
+                ? "The number from the country you live in for tax. We seal it, and only ever show its last four characters."
+                : "Choose your country first."
+            }
+            inputMode={country === "CA" || country === "US" ? "numeric" : undefined}
+            autoComplete="off"
+            maxLength={30}
+            disabled={noTin}
+            required={!noTin}
+            error={fe.tin}
+            className="max-w-[420px]"
+          />
+          {canSayNoTin && (
+            <label className="mt-3 flex cursor-pointer items-center gap-3 text-small">
+              <input type="checkbox" name="noTin" checked={noTin} onChange={(e) => setNoTin(e.target.checked)} className="size-5 shrink-0 accent-[var(--berry)]" />
+              My country doesn’t issue personal tax numbers
+            </label>
+          )}
+        </div>
+      </fieldset>
+
+      <fieldset className="m-0 min-w-0 border-0 p-0" aria-describedby={fe.gst ? "tax-gst-err" : "tax-gst-hint"}>
+        <legend className="field-label">Are you registered for Canadian GST/HST?</legend>
+        <p id="tax-gst-hint" className="field-hint !mt-0 mb-3">Most people selling on their own aren’t.</p>
         <div className="flex flex-wrap gap-3">
-          {[
-            ["yes", "Yes: I fill in a W-9"],
-            ["no", "No: I fill in a W-8BEN"],
-          ].map(([value, label]) => (
+          {(
+            [
+              ["none", "No, not registered"],
+              ["registered", "Yes, I’m registered"],
+            ] as const
+          ).map(([value, label]) => (
             <label key={value} className="option-pill cursor-pointer has-[:checked]:border-rose-700 has-[:checked]:bg-blush-100">
-              <input
-                type="radio"
-                name="usPerson"
-                value={value}
-                checked={usPerson === value}
-                onChange={() => setUsPerson(value as "yes" | "no")}
-                className="mr-2 size-4 accent-[var(--berry)]"
-              />
+              <input type="radio" name="gst" value={value} checked={gst === value} onChange={() => setGst(value)} className="mr-2 size-4 accent-[var(--berry)]" />
               {label}
             </label>
           ))}
         </div>
-        <details id="us-person-hint" className="mt-3 text-small text-ink-2">
-          <summary className="inline-flex min-h-11 cursor-pointer items-center font-semibold text-ink">Who counts as a US person?</summary>
-          <p className="mt-1">{W9_US_PERSON.intro}</p>
-          <ul className="mt-2 list-disc pl-5">
-            {W9_US_PERSON.items.map((i) => <li key={i}>{i}</li>)}
-          </ul>
-          <p className="mt-2">If you’re not sure, a tax adviser can tell you. Companies outside the United States: contact us instead.</p>
-        </details>
-        <Err id="us-person-err" msg={fe.usPerson} />
+        <Err id="tax-gst-err" msg={fe.gst} />
+        {gst === "registered" && (
+          <Field
+            id="tax-gst-number"
+            name="gstNumber"
+            label="GST/HST registration number"
+            hint="9 digits, RT and 4 more, like 123456789 RT 0001."
+            autoComplete="off"
+            required
+            defaultValue={current?.gstNumber}
+            error={fe.gstNumber}
+            className="mt-4 max-w-[320px]"
+          />
+        )}
       </fieldset>
 
-      {w9 && (
-        <>
-          <fieldset className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
-            <legend className="mb-3 text-body font-semibold text-ink">Form W-9</legend>
-            <Field id="tax-name" name="legalName" label="1. Name (for a sole proprietor, the owner’s name)" autoComplete="name" defaultValue={current?.legalName} error={fe.legalName} />
-            <Field id="tax-business" name="businessName" label="2. Business name, if different (optional)" autoComplete="organization" defaultValue={current?.businessName} error={fe.businessName} />
-            <div>
-              <label htmlFor="tax-class" className="field-label">3a. Federal tax classification</label>
-              <select id="tax-class" name="classification" value={classification} onChange={(e) => setClassification(e.target.value)} className="input max-w-[360px]" aria-describedby={fe.classification ? "tax-class-err" : undefined}>
-                {W9_CLASSIFICATIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-              </select>
-              <Err id="tax-class-err" msg={fe.classification} />
-            </div>
-            {classification === "llc" && (
-              <div>
-                <label htmlFor="tax-llc" className="field-label">The LLC’s tax classification</label>
-                <select id="tax-llc" name="llcCode" defaultValue={current?.llcCode ?? ""} className="input max-w-[360px]" aria-describedby={`tax-llc-hint${fe.llcCode ? " tax-llc-err" : ""}`}>
-                  <option value="" disabled>Choose…</option>
-                  {W9_LLC_CODES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-                </select>
-                <p id="tax-llc-hint" className="field-hint">{W9_LLC_NOTE}</p>
-                <Err id="tax-llc-err" msg={fe.llcCode} />
-              </div>
-            )}
-            {classification === "other" && <Field id="tax-other" name="otherText" label="Your tax classification" defaultValue={current?.otherText} error={fe.otherText} />}
-            <Field id="tax-street" name="street" label="5. Address (number, street, and apt. or suite no.)" autoComplete="address-line1" defaultValue={current?.street} error={fe.street} />
-            <div className="grid gap-5 sm:grid-cols-3">
-              <Field id="tax-city" name="city" label="6. City" autoComplete="address-level2" defaultValue={current?.city} error={fe.city} />
-              <div>
-                <label htmlFor="tax-state" className="field-label">State</label>
-                <select id="tax-state" name="state" defaultValue={current?.region ?? ""} autoComplete="address-level1" className="input" aria-describedby={fe.state ? "tax-state-err" : undefined}>
-                  <option value="" disabled>Choose…</option>
-                  {STATE_OPTIONS}
-                </select>
-                <Err id="tax-state-err" msg={fe.state} />
-              </div>
-              <Field id="tax-zip" name="zip" label="ZIP code" autoComplete="postal-code" inputMode="numeric" defaultValue={current?.postCode} error={fe.zip} />
-            </div>
-          </fieldset>
-          <fieldset className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
-            <legend className="mb-2 text-body font-semibold text-ink">Part I. Taxpayer Identification Number (TIN)</legend>
-            <div className="flex flex-wrap gap-3" role="radiogroup" aria-label="Kind of number">
-              {[
-                ["ssn", "Social Security number (or ITIN)"],
-                ["ein", "Employer Identification Number"],
-              ].map(([value, label]) => (
-                <label key={value} className="option-pill cursor-pointer has-[:checked]:border-rose-700 has-[:checked]:bg-blush-100">
-                  <input type="radio" name="tinType" value={value} checked={tinType === value} onChange={() => setTinType(value)} className="mr-2 size-4 accent-[var(--berry)]" />
-                  {label}
-                </label>
-              ))}
-            </div>
-            <Err id="tax-tintype-err" msg={fe.tinType} />
-            <Field
-              id="tax-tin"
-              name="tin"
-              label={tinType === "ein" ? "EIN" : "SSN or ITIN"}
-              inputMode="numeric"
-              autoComplete="off"
-              maxLength={11}
-              hint="The number must match the name on line 1. We seal it and only ever show its last four digits."
-              error={fe.tin}
-              className="max-w-[320px]"
-            />
-          </fieldset>
-          <Certification>
-            <p className="font-bold">Part II. Certification</p>
-            <p className="mt-2 font-bold">{W9_CERTIFICATION.intro}</p>
-            <ol className="mt-2 flex flex-col gap-1.5 font-bold">
-              {W9_CERTIFICATION.items.map((i) => <li key={i}>{i}</li>)}
-            </ol>
-            <p className="mt-3">{W9_CERTIFICATION.instructions}</p>
-            <p className="mt-3">This form has no FATCA exemption code, so item 4 doesn’t apply.</p>
-            <label className="mt-4 flex cursor-pointer gap-3">
-              <input type="checkbox" name="backup" className="mt-0.5 size-5 shrink-0 accent-[var(--berry)]" />
-              <span>Cross out item 2: the IRS has told me I’m currently subject to backup withholding.</span>
-            </label>
-          </Certification>
-        </>
-      )}
-
-      {usPerson === "no" && (
-        <>
-          <fieldset className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
-            <legend className="mb-3 text-body font-semibold text-ink">Form W-8BEN, Part I</legend>
-            <Field id="tax-name" name="legalName" label="1. Name of individual who is the beneficial owner" autoComplete="name" defaultValue={current?.legalName} error={fe.legalName} />
-            <div className="max-w-[360px]">
-              <label htmlFor="tax-citizen" className="field-label">2. Country of citizenship</label>
-              <select id="tax-citizen" name="citizenship" defaultValue={current?.citizenship ?? ""} className="input" aria-describedby={fe.citizenship ? "tax-citizen-err" : undefined}>
-                <option value="" disabled>Choose…</option>
-                {COUNTRY_OPTIONS}
-              </select>
-              <Err id="tax-citizen-err" msg={fe.citizenship} />
-            </div>
-            <Field
-              id="tax-street"
-              name="street"
-              label="3. Permanent residence address (street, apt. or suite no., or rural route)"
-              hint="Do not use a P.O. box or in-care-of address."
-              autoComplete="address-line1"
-              defaultValue={current?.street}
-              error={fe.street}
-            />
-            <div className="grid gap-5 sm:grid-cols-3">
-              <Field id="tax-city" name="city" label="City or town" autoComplete="address-level2" defaultValue={current?.city} error={fe.city} />
-              <Field id="tax-region" name="region" label="State or province" autoComplete="address-level1" defaultValue={current?.region} error={fe.region} />
-              <Field id="tax-post" name="postCode" label="Postal code" autoComplete="postal-code" defaultValue={current?.postCode} error={fe.postCode} />
-            </div>
-            <div className="max-w-[360px]">
-              <label htmlFor="tax-country" className="field-label">Country</label>
-              <select id="tax-country" name="country" defaultValue={current?.country ?? ""} autoComplete="country" className="input" aria-describedby={fe.country ? "tax-country-err" : undefined}>
-                <option value="" disabled>Choose…</option>
-                {COUNTRY_OPTIONS}
-              </select>
-              <Err id="tax-country-err" msg={fe.country} />
-            </div>
-            <Field id="tax-mailing" name="mailing" label="4. Mailing address, if different from above (optional)" autoComplete="off" defaultValue={current?.mailing} error={fe.mailing} />
-            <Field
-              id="tax-ustin"
-              name="usTin"
-              label="5. U.S. taxpayer identification number (SSN or ITIN), if you have one (optional)"
-              inputMode="numeric"
-              autoComplete="off"
-              maxLength={11}
-              error={fe.usTin}
-              className="max-w-[420px]"
-            />
-            <div>
-              <Field
-                id="tax-ftin"
-                name="ftin"
-                label="6a. Foreign tax identifying number"
-                hint="Your tax number from the country you live in. We seal it and only ever show its last four characters."
-                autoComplete="off"
-                disabled={noFtin}
-                error={fe.ftin}
-                className="max-w-[420px]"
-              />
-              <label className="mt-3 flex cursor-pointer items-center gap-3 text-small">
-                <input type="checkbox" name="ftinNotRequired" checked={noFtin} onChange={(e) => setNoFtin(e.target.checked)} className="size-5 shrink-0 accent-[var(--berry)]" />
-                6b. Check if FTIN not legally required
-              </label>
-            </div>
-            <Field id="tax-birth" name="birthDate" label="8. Date of birth" type="date" autoComplete="bday" error={fe.birthDate} className="max-w-[240px]" />
-            <p className="text-small text-ink-2">
-              Part II (claim of tax treaty benefits) isn’t included here. If you need to claim treaty benefits, contact us.
-            </p>
-          </fieldset>
-          <Certification>
-            <p className="font-bold">Part III. Certification</p>
-            <p className="mt-2 font-bold">{W8BEN_CERTIFICATION.intro}</p>
-            <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-5 font-bold">
-              {W8BEN_CERTIFICATION.items.map((i) => <li key={i}>{i}</li>)}
-            </ul>
-            {W8BEN_CERTIFICATION.after.map((p) => <p key={p} className="mt-3 font-bold">{p}</p>)}
-            <label className="mt-4 flex cursor-pointer gap-3 font-bold">
-              <input type="checkbox" name="capacity" aria-describedby={fe.capacity ? "tax-capacity-err" : undefined} className="mt-0.5 size-5 shrink-0 accent-[var(--berry)]" />
-              <span>{W8BEN_CERTIFICATION.capacity}</span>
-            </label>
-            <Err id="tax-capacity-err" msg={fe.capacity} />
-          </Certification>
-        </>
-      )}
-
-      {usPerson && (
-        <fieldset className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
-          <legend className="mb-2 text-body font-semibold text-ink">Sign</legend>
-          {w9 && <p className="text-small font-bold text-ink">{IRS_CONSENT_LINE}</p>}
+      {/* The declaration, its message and the button they lead to, kept together. */}
+      <div className="flex flex-col gap-5">
+        <div>
           <label className="flex cursor-pointer gap-3 text-small text-ink">
-            <input type="checkbox" name="certify" aria-describedby={fe.certify ? "tax-certify-err" : undefined} className="mt-0.5 size-5 shrink-0 accent-[var(--berry)]" />
-            <span>
-              I’ve read the certification above, and I sign this form electronically, under penalties of perjury, by typing my
-              full name below.
-            </span>
+            <input type="checkbox" name="certify" required aria-describedby={fe.certify ? "tax-certify-err" : undefined} className="mt-0.5 size-5 shrink-0 accent-[var(--berry)]" />
+            <span>{SELLER_TAX_CERTIFICATION}</span>
           </label>
           <Err id="tax-certify-err" msg={fe.certify} />
-          <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
-            <Field
-              id="tax-sign"
-              name="signature"
-              label={w9 ? "Signature of U.S. person: your full name" : "Signature of beneficial owner: your full name"}
-              autoComplete="name"
-              error={fe.signature}
-            />
-            <div>
-              <span className="field-label">Date</span>
-              <p className="flex min-h-12 items-center text-body text-ink tabular-nums">{today}</p>
-            </div>
-          </div>
-        </fieldset>
-      )}
-
-      <Status state={state} />
-      {usPerson && (
+        </div>
+        <Status state={state} />
         <button className="btn btn-primary self-start" disabled={pending}>
-          {pending ? "Saving…" : `Sign and save ${w9 ? "W-9" : "W-8BEN"}`}
+          {pending ? "Saving…" : "Save tax information"}
         </button>
-      )}
+      </div>
     </form>
   );
 }

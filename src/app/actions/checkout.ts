@@ -1,8 +1,12 @@
 "use server";
 
+import { refresh } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { siteOrigin } from "@/lib/site";
-import { getPayment, stillPayable, stripeClientSecret, type Payment } from "@/lib/payments";
+import { run } from "@/lib/db";
+import { getPayment, needsTaxPlace, setLearnerPlace, stillPayable, stripeClientSecret, type Payment } from "@/lib/payments";
+import { isLivingCountry } from "@/lib/countries";
+import { caPostalCode, CA_PROVINCES, provincesForPostalCode } from "@/lib/tax-text";
 
 // What the checkout page asks the server (components/CheckoutMethods.tsx): Stripe's card form, for the payer's own
 // payment, while it can still be paid.
@@ -29,6 +33,7 @@ function closedReason(p: Payment | null) {
 export async function openCardCheckout(paymentId: string): Promise<Answer<{ clientSecret?: string }>> {
   const p = await ownPayment(paymentId);
   if (!p || !await stillPayable(p)) return { error: closedReason(p) };
+  if (needsTaxPlace(p)) return { error: "Tell us where you live first, for sales tax." };
   try {
     const clientSecret = await stripeClientSecret(p.id, await siteOrigin());
     return clientSecret ? { clientSecret } : { error: "Card payments aren’t available right now. Try again in a few minutes." };
@@ -36,4 +41,45 @@ export async function openCardCheckout(paymentId: string): Promise<Answer<{ clie
     console.error(`[checkout] Stripe's form for payment ${p.id} couldn't be opened.`, err);
     return { error: "The card form didn’t load. Refresh the page to try again." };
   }
+}
+
+/**
+ * The newsletter box on the checkout page (the user, 2026-12-15), ticked or not: kept with the payment, and they're
+ * subscribed once it goes through (lib/payments.ts, buyerNewsletter). Their own tutorial or live session only, while
+ * it's still to pay. False when it couldn't be saved.
+ */
+export async function setCheckoutNewsletter(paymentId: string, on: boolean): Promise<boolean> {
+  const p = await ownPayment(paymentId);
+  if (!p || p.kind === "settle" || p.status !== "pending") return false;
+  return Number((await run("UPDATE payments SET newsletter = ? WHERE id = ? AND status = 'pending'", on ? 1 : 0, p.id)).changes) === 1;
+}
+
+export type TaxPlaceState = { error?: string; fieldErrors?: Record<string, string> } | undefined;
+
+/**
+ * Where the learner lives, for GST/HST (lib/sales-tax.ts): asked on the checkout page while Blurbule charges it, and kept
+ * on their account for next time. In Canada, their postal code says which province (and the territory, for one starting
+ * with X). The checkout's total is worked out again (payments.setLearnerPlace).
+ */
+export async function setTaxPlace(paymentId: string, _prev: TaxPlaceState, formData: FormData): Promise<TaxPlaceState> {
+  const p = await ownPayment(paymentId);
+  if (!p || p.kind === "settle" || p.status !== "pending") return { error: closedReason(p) };
+  const country = String(formData.get("country") ?? "").trim().toUpperCase();
+  if (!isLivingCountry(country)) return { fieldErrors: { country: "Choose the country you live in." } };
+  let province: string | null = null;
+  let postalCode: string | null = null;
+  if (country === "CA") {
+    postalCode = caPostalCode(String(formData.get("postal_code") ?? ""));
+    if (!postalCode) return { fieldErrors: { postal_code: "Enter your postal code, like K1A 0B1." } };
+    const could = provincesForPostalCode(postalCode);
+    const chosen = String(formData.get("province") ?? "").trim().toUpperCase();
+    province = could.length === 1 ? could[0] : could.includes(chosen) ? chosen : null;
+    if (!province) {
+      return { fieldErrors: { province: `Choose ${could.map((c) => CA_PROVINCES[c]).join(" or ")}.` } };
+    }
+  }
+  const done = await setLearnerPlace(p.id, { country, province, postalCode });
+  if (done.error) return { error: done.error };
+  refresh();
+  return undefined;
 }

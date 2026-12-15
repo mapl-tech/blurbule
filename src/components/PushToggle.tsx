@@ -56,7 +56,7 @@ export function PushToggle({ publicKey, variant = "settings" }: { publicKey: str
       if (!res.ok) throw new Error();
       setState("on");
     } catch {
-      setError("Notifications couldn't be turned on. Try again in a moment.");
+      setError("Notifications couldn’t be turned on. Try again in a moment.");
     } finally {
       setBusy(false);
     }
@@ -74,7 +74,7 @@ export function PushToggle({ publicKey, variant = "settings" }: { publicKey: str
       }
       setState("off");
     } catch {
-      setError("Notifications couldn't be turned off. Try again in a moment.");
+      setError("Notifications couldn’t be turned off. Try again in a moment.");
     } finally {
       setBusy(false);
     }

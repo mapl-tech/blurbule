@@ -1,6 +1,7 @@
 import "server-only";
 import { all, one, run, newId, nowIso, tx } from "./db";
 import { notifyModeration } from "./notifications";
+import { artistLeftSale, lookLeftSale } from "./off-sale";
 import { DETAILS_NEEDED, REPORT_DETAILS_MAX, REPORT_REASONS, type ReportReason, type ReportTargetKind } from "./report-reasons";
 
 // ---------------------------------------------------------------------------------------------
@@ -147,6 +148,8 @@ export async function takeDownLook(lookId: string, note: string, adminId: string
     await run("UPDATE looks SET status = 'draft', removed_at = ?, removed_note = ? WHERE id = ?", h.at, note, lookId);
     await run("UPDATE reports SET status = ?, handled_at = ?, handled_by = ? WHERE look_id = ? AND status = 'open'", h.status, h.at, h.by, lookId);
   });
+  // Nobody can book it now: requests waiting for an answer are declined, and checkouts closed (lib/off-sale.ts).
+  await lookLeftSale(lookId, { tellArtist: true, actorId: adminId });
   await notifyModeration(l.expert_id, {
     title: `Our team took down “${l.title}”`,
     body: `${note} It’s no longer on show or for sale, and learners who bought it can still watch it. If you think we got this wrong, reply to our email and we’ll look again.`,
@@ -163,7 +166,7 @@ export async function restoreLook(lookId: string) {
   await run("UPDATE looks SET status = 'published', removed_at = NULL, removed_note = NULL WHERE id = ?", lookId);
   await notifyModeration(l.expert_id, {
     title: `“${l.title}” is back on Blurbule`,
-    body: "Our team looked again and put it back. Learners can find and unlock it as before.",
+    body: "Our team looked again and put it back. Learners can find it as before.",
     path: `/studio/looks/${lookId}`,
     lookId,
   });
@@ -182,6 +185,8 @@ export async function hideReportedArtist(artistId: string, note: string, adminId
     await run("UPDATE expert_profiles SET hidden_at = ?, hidden_booking_id = NULL, hidden_note = ? WHERE user_id = ?", h.at, note, artistId);
     await run("UPDATE reports SET status = ?, handled_at = ?, handled_by = ? WHERE artist_id = ? AND look_id IS NULL AND status = 'open'", h.status, h.at, h.by, artistId);
   });
+  // Nobody can book or buy from them now: requests waiting for an answer are declined, and checkouts closed.
+  await artistLeftSale(artistId, { tellArtist: true, actorId: adminId });
   await notifyModeration(artistId, {
     title: "Your artist page is hidden for now",
     body: `${note} Learners can’t see your page or tutorials while our team looks into it. Your booked sessions still go ahead, and learners who bought your tutorials keep them. Reply to our email if you’d like to tell us your side.`,

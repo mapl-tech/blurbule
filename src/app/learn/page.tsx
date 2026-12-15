@@ -2,17 +2,23 @@ import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { getFaceProfile } from "@/lib/queries";
+import { sitePathOrNull } from "@/lib/paths";
 import { startLearning } from "@/app/actions/sides";
 import { AddSide } from "@/components/AddSide";
 import { PageSkeleton } from "@/components/ui";
 
 export const metadata = { title: "Learn on Blurbule" };
 
-/** An artist starts learning with the same account. Guests start with their photos; learners go to their portal. */
-async function Learn() {
+/**
+ * An artist starts learning with the same account. Guests start with their photos; learners go to their portal. Sent
+ * from a page that needs a face photo first (components/FaceGate.tsx, by way of /start), they go back to it after.
+ */
+async function Learn({ searchParams }: { searchParams: PageProps<"/learn">["searchParams"] }) {
   const user = await getCurrentUser();
-  if (!user) redirect("/start");
-  if (user.learns) redirect("/portal");
+  const back = sitePathOrNull((await searchParams).next);
+  const start = back ? `/start?next=${encodeURIComponent(back)}` : "/start";
+  if (!user) redirect(start);
+  if (user.learns) redirect(back ? start : "/portal");
   // One face photo for both profiles (the user, 2026-12-14): the one they took as an artist, if they have it.
   const face = await getFaceProfile(user.id, "artist");
   return (
@@ -32,17 +38,17 @@ async function Learn() {
         { title: "Your Blurbule matches", text: "Artists who share your skin tone, undertone and features, closest first." },
         { title: "Learn your way", text: "Unlock tutorials and book live sessions with other artists." },
       ]}
-      action={startLearning}
+      action={startLearning.bind(null, back)}
       button="Start learning"
       back="/studio"
     />
   );
 }
 
-export default function LearnPage() {
+export default function LearnPage({ searchParams }: PageProps<"/learn">) {
   return (
     <Suspense fallback={<PageSkeleton />}>
-      <Learn />
+      <Learn searchParams={searchParams} />
     </Suspense>
   );
 }

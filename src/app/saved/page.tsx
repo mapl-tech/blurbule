@@ -30,8 +30,8 @@ async function Saved({ searchParams }: { searchParams: PageProps<"/saved">["sear
         </h1>
         <p className="lede mt-4">
           {view === "saved"
-            ? "Your makeup crushes, closest match first. Open one to see their looks and book a live session."
-            : "Swiped too fast? Save them here, or put them back in your matches to decide again."}
+            ? `Your makeup crushes${profile ? ", closest match first" : ""}. Open one to see their looks.`
+            : "Swiped too fast? Save them here, or put them back in your deck to decide again."}
         </p>
       </header>
 
@@ -52,12 +52,12 @@ async function Saved({ searchParams }: { searchParams: PageProps<"/saved">["sear
             view === "saved" ? (
               <EmptyState
                 title="Nothing saved yet"
-                body="Swipe right on someone you like and they'll wait here."
+                body="Swipe right on someone you like and they’ll wait here."
                 action={{ href: "/matches", label: "Start swiping" }}
               />
             ) : (
               <EmptyState
-                title="You haven't passed on anyone"
+                title="You haven’t passed on anyone"
                 body="Artists you pass on are kept here, so you can change your mind later."
                 action={{ href: "/matches", label: "Go to my matches" }}
               />

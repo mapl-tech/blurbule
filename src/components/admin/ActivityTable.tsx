@@ -33,24 +33,29 @@ type IconType = ComponentType<{ className?: string }>;
 
 /**
  * The kinds of change, by the name each is logged under (lib/admin-log.ts), in the order the Activity page's pills show
- * them. Anything logged under a name not listed here shows under "Everything" only.
+ * them; each name under one kind only, as kindOf() has it. Anything logged under a name not listed here shows under
+ * "Everything" only.
  */
 export const KINDS = {
-  money: { label: "Refunds and money", sql: "(a.action IN ('refund','artist_card_charged') OR starts_with(a.action, 'debt_'))", icon: Coins },
+  money: { label: "Refunds and money", sql: "(a.action IN ('refund','artist_card_charged','backup_withholding_cleared') OR starts_with(a.action, 'debt_'))", icon: Coins },
   cases: { label: "Bank disputes and notes", sql: "(starts_with(a.action, 'dispute_') OR a.action = 'case_note')", icon: Shield },
   reports: { label: "Reports", sql: "starts_with(a.action, 'report_')", icon: Bell },
   looks: { label: "Looks", sql: "starts_with(a.action, 'look_')", icon: PlaySquare },
-  people: { label: "People", sql: "(starts_with(a.action, 'account_') OR starts_with(a.action, 'artist_') OR a.action = 'face_photo_deleted')", icon: UserCircle },
+  people: {
+    label: "People",
+    sql: "(starts_with(a.action, 'account_') OR (starts_with(a.action, 'artist_') AND a.action <> 'artist_card_charged') OR a.action = 'face_photo_deleted')",
+    icon: UserCircle,
+  },
   writing: { label: "Blog and newsletter", sql: "(starts_with(a.action, 'blog_') OR starts_with(a.action, 'newsletter_'))", icon: CardStack },
   messages: { label: "Messages", sql: "starts_with(a.action, 'message_')", icon: Envelope },
-  affiliates: { label: "Affiliate notes", sql: "starts_with(a.action, 'affiliate_')", icon: Bookmark },
+  affiliates: { label: "Affiliates and store links", sql: "starts_with(a.action, 'affiliate_')", icon: Bookmark },
   settings: { label: "Settings", sql: "starts_with(a.action, 'setting_')", icon: Receipt },
 } as const satisfies Record<string, { label: string; sql: string; icon: IconType }>;
 export type ActivityKind = keyof typeof KINDS;
 
 /** Which kind an entry is, for its label and icon. */
 export function kindOf(action: string): ActivityKind | null {
-  if (action === "refund" || action === "artist_card_charged" || action.startsWith("debt_")) return "money";
+  if (action === "refund" || action === "artist_card_charged" || action === "backup_withholding_cleared" || action.startsWith("debt_")) return "money";
   if (action.startsWith("dispute_") || action === "case_note") return "cases";
   if (action.startsWith("report_")) return "reports";
   if (action.startsWith("look_")) return "looks";

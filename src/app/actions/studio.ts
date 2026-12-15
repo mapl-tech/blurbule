@@ -17,20 +17,27 @@ import { checkAccount, makeRecipient, payoutAccount, accountWords } from "@/lib/
 import { askToConfirm, changeWords, CONFIRM_LINK_MINUTES } from "@/lib/confirmations";
 import { CONTACT_EMAIL } from "@/lib/contact";
 import { recentAttempts, noteAttempt } from "@/lib/limits";
-import { checkW8ben, checkW9, saveTaxProfile } from "@/lib/tax";
+import { checkSellerTax, saveSellerTax, taxReady } from "@/lib/tax";
 import { clientIp } from "@/lib/site";
-import { mailTeamAlert } from "@/lib/mails";
+import { applyArtistFeeTaxes } from "@/lib/payments";
 import { releaseDuePayouts } from "@/lib/payouts";
-import { cardSetupSecret, hasCard, saveTestCard } from "@/lib/artist-card";
+import { artistCard, cardSetupSecret, hasCard, saveTestCard } from "@/lib/artist-card";
 import { deleteFile } from "@/lib/files";
-import { publishProblems, reviewAgain, BIO_MIN } from "@/lib/studio";
+import { publishProblems, reviewAgain, lookTaken, BIO_MIN } from "@/lib/studio";
+import { allTicked, editAsksTicks, keepEditTicks, EDIT_TICKS_MISSING } from "@/lib/checklists";
 import { BIO_MAX, LOOK_TAGS_MAX, STYLES_MAX } from "@/lib/profile-limits";
 import { HOUR_STEP, clockLabel, hoursWindow, isRealDate, mergeBlocks, shortDate, toMinutes, type Block } from "@/lib/hours";
 import { MIN_NOTICE_HOURS } from "@/lib/booking-rules";
 import { after } from "next/server";
 import { notifyNewMatch } from "@/lib/notifications";
+import { closeTutorialCheckouts, declineWaitingRequests, lookLeftSale } from "@/lib/off-sale";
+import { hasBookableHours, rewriteHoursInZone } from "@/lib/artist-hours";
+import { forgetSnapshots } from "@/lib/snapshots";
 
 export type FormState = { error?: string; fieldErrors?: Record<string, string>; ok?: string } | undefined;
+
+/** The checklist items ticked for a change to a tutorial on sale (EditChecklist.tsx), sent as "checklist". */
+const ticksSent = (formData?: FormData) => (formData?.getAll("checklist") ?? []).map(String);
 
 function fieldErrors(err: z.ZodError) {
   const out: Record<string, string> = {};
@@ -56,7 +63,7 @@ const profileSchema = z.object({
   years: z
     .string()
     .trim()
-    .min(1, "Enter how many years you've been doing makeup.")
+    .min(1, "Enter how many years you’ve been doing makeup.")
     .regex(/^\d+$/, "Enter a whole number of years.")
     .transform(Number)
     .pipe(z.number().max(70, "Enter 70 or fewer.")),
@@ -70,7 +77,7 @@ export async function saveExpertProfile(_prev: FormState, formData: FormData): P
   });
   if (!parsed.success) return fieldErrors(parsed.error);
   const specialties = formData.getAll("specialties").map(String).filter((s) => STYLE_TAGS.includes(s));
-  if (!specialties.length) return { fieldErrors: { specialties: "Pick at least one style you're known for." } };
+  if (!specialties.length) return { fieldErrors: { specialties: "Pick at least one style you’re known for." } };
   if (specialties.length > STYLES_MAX) return { fieldErrors: { specialties: `Pick up to ${STYLES_MAX} styles.` } };
   await run(
     "UPDATE expert_profiles SET bio = ?, years_experience = ?, specialties = ? WHERE user_id = ?",
@@ -106,7 +113,7 @@ function priceField(raw: FormDataEntryValue | null): number | null | "bad" {
  * publishing. A published look must stay complete.
  */
 export async function saveLookDetails(lookId: string, _prev: FormState, formData: FormData): Promise<FormState> {
-  const { look } = await ownLook(lookId);
+  const { user, look } = await ownLook(lookId);
   const published = look.status === "published";
   const errors: Record<string, string> = {};
   const rawTitle = String(formData.get("title") ?? "").trim();
@@ -143,6 +150,21 @@ export async function saveLookDetails(lookId: string, _prev: FormState, formData
   if (livePrice === "bad") errors.livePrice = "Enter a price between $1 and $1,000.";
   else if (sellLive && livePrice === null && published) errors.livePrice = "Enter the live session’s price.";
   if (Object.keys(errors).length) return { fieldErrors: errors };
+  // On sale as a tutorial once it's saved: every item of the checklist ticked first (lib/checklists.ts).
+  const asks = editAsksTicks(look, user.id, sellTutorial);
+  if (asks && !allTicked(ticksSent(formData))) return { error: EDIT_TICKS_MISSING };
+  // What changed, kept with the ticks for our team.
+  const changed = [
+    title !== look.title && "name",
+    kind !== look.kind && "what it covers",
+    difficulty !== look.difficulty && "difficulty",
+    JSON.stringify(tags) !== (look.style_tags ?? "[]") && "style tags",
+    sellTutorial !== !!look.sell_tutorial && (sellTutorial ? "sold as a tutorial" : "no longer sold as a tutorial"),
+    sellLive !== !!look.sell_live && (sellLive ? "taught live" : "no longer taught live"),
+    sellTutorial && price !== look.price_cents && "tutorial price",
+    sellLive && liveMinutes !== look.live_minutes && "session length",
+    sellLive && livePrice !== look.live_price_cents && "session price",
+  ].filter((c): c is string => !!c);
 
   // Unticked, a way of teaching keeps its price for next time (and a buyer's tutorial stays theirs).
   await run(
@@ -157,9 +179,24 @@ export async function saveLookDetails(lookId: string, _prev: FormState, formData
     sellLive ? 1 : 0, livePrice as number | null,
     lookId,
   );
+  if (asks && changed.length) await keepEditTicks(look, user.id, `Details: ${changed.join(", ")}`);
+  // A published look no longer taught one way (lib/off-sale.ts): live, its requests waiting for an answer are declined and
+  // the learners told (sessions already confirmed go ahead); as a tutorial, checkouts not paid yet can't be finished.
+  const declined = published && look.sell_live && !sellLive ? await declineWaitingRequests({ lookId }, "look", { actorId: look.expert_id }) : 0;
+  if (published && look.sell_tutorial && !sellTutorial) await closeTutorialCheckouts({ lookId });
+  // Made a full look while published: it's matched from now on (only full looks are), so when it's the artist's first,
+  // the learners they match are told, as when it's published (publishLook).
+  if (published && look.kind !== "full" && kind === "full") {
+    const full = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM looks WHERE expert_id = ? AND status = 'published' AND kind = 'full'", look.expert_id))!.n;
+    if (Number(full) === 1) after(() => notifyNewMatch(look.expert_id));
+  }
   refresh();
-  return { ok: published ? "Saved. Learners see the changes now." : "Draft saved. Only you can see it until you publish." };
+  if (!published) return { ok: "Draft saved. Only you can see it until you publish." };
+  return { ok: declined ? `Saved. Learners see the changes now, and ${declinedWords(declined)}` : "Saved. Learners see the changes now." };
 }
+
+/** "the 2 requests waiting for your answer were declined." */
+const declinedWords = (n: number) => `the ${n === 1 ? "request" : `${n} requests`} waiting for your answer ${n === 1 ? "was" : "were"} declined.`;
 
 // ---------- Chapters and transcript ----------
 
@@ -190,13 +227,13 @@ export async function noteVideoLength(lookId: string, seconds: number) {
  * tied to a chapter stay tied to it when it's renamed or moved.
  */
 export async function saveChapters(lookId: string, _prev: FormState, formData: FormData): Promise<FormState> {
-  const { look } = await ownLook(lookId);
+  const { user, look } = await ownLook(lookId);
   if (!look.video_file) return { error: "Upload the video first, then add its timestamps." };
   let raw: unknown;
   try {
     raw = JSON.parse(String(formData.get("chapters") ?? "[]"));
   } catch {
-    return { error: "The timestamps couldn't be read. Reload the page and try again." };
+    return { error: "The timestamps couldn’t be read. Reload the page and try again." };
   }
   const parsed = chaptersSchema.safeParse(raw);
   if (!parsed.success) return { error: parsed.error.issues[0].message };
@@ -207,7 +244,6 @@ export async function saveChapters(lookId: string, _prev: FormState, formData: F
     const promo = selfPromotionAt(`the step “${c.title}”`, c.title, "content");
     if (promo) return { error: promo };
     if (notInEnglish(c.title)) return { error: `Write the step “${c.title}” in English.` };
-    if (notInEnglish(c.title)) return { error: `Write the step “${c.title}” in English.` };
   }
   if (chapters.length && chapters[0].start !== 0) return { error: "The first step starts at 0:00." };
   for (let i = 1; i < chapters.length; i++) {
@@ -217,6 +253,8 @@ export async function saveChapters(lookId: string, _prev: FormState, formData: F
   }
   const late = duration ? chapters.find((c) => c.start >= duration) : undefined;
   if (late) return { error: `“${late.title}” starts at ${videoTime(late.start)}, after the video ends (${videoTime(duration!)}).` };
+  const asks = editAsksTicks(look, user.id);
+  if (asks && !allTicked(ticksSent(formData))) return { error: EDIT_TICKS_MISSING };
 
   await tx(async () => {
     const existing = new Set((await all<{ id: string }>("SELECT id FROM look_chapters WHERE look_id = ?", lookId)).map((c) => c.id));
@@ -232,6 +270,7 @@ export async function saveChapters(lookId: string, _prev: FormState, formData: F
     for (const id of existing) if (!kept.has(id)) await run("DELETE FROM look_chapters WHERE id = ?", id);
     if (length.success) await run("UPDATE looks SET video_seconds = ? WHERE id = ?", length.data, lookId);
   });
+  if (asks) await keepEditTicks(look, user.id, chapters.length ? "Timestamps" : "Timestamps removed");
   refresh();
   return { ok: chapters.length ? "Timestamps saved." : "Timestamps removed." };
 }
@@ -248,13 +287,13 @@ const transcriptSchema = z
 
 /** Saves the transcript the artist checked. Empty lines are dropped; it's tied to the video it was made from. */
 export async function saveTranscript(lookId: string, _prev: FormState, formData: FormData): Promise<FormState> {
-  const { look } = await ownLook(lookId);
+  const { user, look } = await ownLook(lookId);
   if (!look.video_file) return { error: "Upload the video first." };
   let raw: unknown;
   try {
     raw = JSON.parse(String(formData.get("lines") ?? "[]"));
   } catch {
-    return { error: "The captions couldn't be read. Reload the page and try again." };
+    return { error: "The captions couldn’t be read. Reload the page and try again." };
   }
   const parsed = transcriptSchema.safeParse(raw);
   if (!parsed.success) return { error: parsed.error.issues[0].message };
@@ -268,16 +307,22 @@ export async function saveTranscript(lookId: string, _prev: FormState, formData:
     const promo = selfPromotionAt(`the line at ${videoTime(l.start)}`, l.text, "content");
     if (promo) return { error: promo };
     if (notInEnglish(l.text)) return { error: `Write the caption at ${videoTime(l.start)} in English.` };
-    if (notInEnglish(l.text)) return { error: `Write the caption at ${videoTime(l.start)} in English.` };
   }
+  const asks = editAsksTicks(look, user.id);
+  if (asks && !allTicked(ticksSent(formData))) return { error: EDIT_TICKS_MISSING };
   await run("UPDATE looks SET transcript = ? WHERE id = ?", JSON.stringify({ video: look.video_file, lines }), lookId);
+  if (asks) await keepEditTicks(look, user.id, "Captions");
   refresh();
   return { ok: "Captions saved. Learners can turn them on once they unlock this look." };
 }
 
-export async function deleteTranscript(lookId: string) {
-  await ownLook(lookId);
-  await run("UPDATE looks SET transcript = NULL WHERE id = ?", lookId);
+/** Deletes the captions; on a tutorial on sale, once the checklist is ticked (sent with the form). */
+export async function deleteTranscript(lookId: string, formData?: FormData) {
+  const { user, look } = await ownLook(lookId);
+  const asks = editAsksTicks(look, user.id);
+  if (asks && !allTicked(ticksSent(formData))) return;
+  const { changes } = await run("UPDATE looks SET transcript = NULL WHERE id = ? AND transcript IS NOT NULL", lookId);
+  if (asks && changes) await keepEditTicks(look, user.id, "Captions deleted");
   refresh();
 }
 
@@ -286,23 +331,29 @@ const productSchema = z.object({
   brand: z.string().trim().min(1, "Enter the brand.").max(80).refine(...withoutPromotion("content")).refine(...inEnglish()),
   name: z.string().trim().min(2, "Enter the product name exactly as the store lists it.").max(160).refine(...withoutPromotion("content")).refine(...inEnglish()),
   shade: z.string().trim().max(80).refine(...withoutPromotion("content")).refine(...inEnglish()),
-  url: z.string().trim().min(1, "Paste the store's product page link."),
+  url: z.string().trim().min(1, "Paste the store’s product page link."),
   chapterId: z.string().optional(),
 });
 
+/** A product as our team reads it in the checklist kept for a change: brand, name and shade. */
+const productWords = (p: { brand: string; name: string; shade?: string | null }) => `${p.brand} ${p.name}${p.shade ? `, ${p.shade}` : ""}`;
+
 export async function addProduct(lookId: string, _prev: FormState, formData: FormData): Promise<FormState> {
-  await ownLook(lookId);
+  const { user, look } = await ownLook(lookId);
   const parsed = productSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return fieldErrors(parsed.error);
   const d = parsed.data;
   const cleaned = cleanProductUrl(d.url);
   if (!cleaned.ok) return { fieldErrors: { url: cleaned.error } };
+  const asks = editAsksTicks(look, user.id);
+  if (asks && !allTicked(ticksSent(formData))) return { error: EDIT_TICKS_MISSING };
   const chapterOk = d.chapterId && await one("SELECT 1 FROM look_chapters WHERE id = ? AND look_id = ?", d.chapterId, lookId);
   const id = newId();
   await run(
     `INSERT INTO look_products (id, look_id, chapter_id, category, brand, name, shade, submitted_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     id, lookId, chapterOk ? d.chapterId : null, d.category, d.brand, d.name, d.shade, d.url,
   );
+  if (asks) await keepEditTicks(look, user.id, `Product added: ${productWords(d)}`);
   await reviewAgain(lookId);
   await verifyStoredProduct(id);
   refresh();
@@ -316,10 +367,17 @@ export async function recheckProduct(lookId: string, productId: string) {
   refresh();
 }
 
-export async function deleteProduct(lookId: string, productId: string) {
-  await ownLook(lookId);
+/** Takes a product off the look; on a tutorial on sale, once the checklist is ticked (sent with the form). */
+export async function deleteProduct(lookId: string, productId: string, formData?: FormData) {
+  const { user, look } = await ownLook(lookId);
+  const asks = editAsksTicks(look, user.id);
+  if (asks && !allTicked(ticksSent(formData))) return;
+  const product = await one<{ brand: string; name: string; shade: string | null }>("SELECT brand, name, shade FROM look_products WHERE id = ? AND look_id = ?", productId, lookId);
   const gone = await run("DELETE FROM look_products WHERE id = ? AND look_id = ?", productId, lookId);
-  if (gone.changes) await reviewAgain(lookId);
+  if (gone.changes) {
+    if (asks && product) await keepEditTicks(look, user.id, `Product removed: ${productWords(product)}`);
+    await reviewAgain(lookId);
+  }
   refresh();
 }
 
@@ -337,20 +395,31 @@ export async function publishLook(lookId: string, _prev: FormState): Promise<For
   return { ok: kind === "full" ? "Published. Matched learners can now find this look." : "Published. Learners can find it on your page." };
 }
 
+/**
+ * Off sale (the user, 2026-12-15): requests waiting for the artist's answer are declined and the learners told, and
+ * checkouts under way closed (lib/off-sale.ts). The look's page warned them first; confirmed sessions go ahead.
+ */
 export async function unpublishLook(lookId: string) {
-  await ownLook(lookId);
+  const { look } = await ownLook(lookId);
   await run("UPDATE looks SET status = 'draft' WHERE id = ?", lookId);
+  await lookLeftSale(lookId, { actorId: look.expert_id });
   refresh();
 }
 
 export async function deleteLook(lookId: string) {
   const { look } = await ownLook(lookId);
-  if (await one("SELECT 1 FROM purchases WHERE look_id = ?", lookId)) {
-    // People who paid keep access forever, so a purchased look can only be unpublished.
+  if (await lookTaken(lookId)) {
+    // Bought or booked (lib/studio): buyers keep access forever, and the look stays as learners paid for it, so it can
+    // only be unpublished.
     await run("UPDATE looks SET status = 'draft' WHERE id = ?", lookId);
+    await lookLeftSale(lookId, { actorId: look.expert_id });
   } else {
+    // Checkouts under way for it can't be finished once it's gone, and the versions kept for them go with it.
+    await lookLeftSale(lookId, { actorId: look.expert_id });
+    const photos = [look.photo_before, look.photo_front, look.photo_left, look.photo_right];
+    await forgetSnapshots(lookId, photos);
     await run("DELETE FROM looks WHERE id = ?", lookId);
-    for (const f of [look.photo_before, look.photo_front, look.photo_left, look.photo_right, look.video_file]) await deleteFile(f);
+    for (const f of [...photos, look.video_file]) await deleteFile(f);
   }
   redirect("/studio/looks");
 }
@@ -367,16 +436,35 @@ export async function saveLiveSettings(_prev: FormState, formData: FormData): Pr
   // Off: the agreement is greyed out and not sent, so the saved one stays for next time.
   if (!enabled) {
     await run("UPDATE expert_profiles SET live_enabled = 0 WHERE user_id = ?", user.id);
+    // Requests waiting for their answer are declined and the learners told (lib/off-sale.ts); the form warned them first.
+    // Sessions they've confirmed still go ahead.
+    const declined = await declineWaitingRequests({ artistId: user.id }, "artist", { actorId: user.id });
     refresh();
-    return { ok: "Settings saved. Live sessions are off." };
+    return { ok: declined ? `Settings saved. Live sessions are off, and ${declinedWords(declined)}` : "Settings saved. Live sessions are off." };
+  }
+  // Suspended accounts can't sell (the user, 2026-12-12).
+  if (await one("SELECT 1 FROM users WHERE id = ? AND suspended_at IS NOT NULL", user.id)) {
+    return { error: "Your account is suspended, so you can’t turn on live sessions for now. Reply to our email if you’d like to tell us your side." };
   }
   if (formData.get("recordingConsent") !== "on") {
     return { fieldErrors: { recordingConsent: "Live sessions are always recorded so learners can rewatch them. Please agree to turn them on." } };
   }
-  // A card for any cancellation fee they may owe (the user, 2026-12-12: "artists must save a card").
-  if (!await hasCard(user.id)) return { error: "Save a card on the Payouts page first. It’s charged only if you cancel a session or don’t join one." };
-  const free = await one("SELECT 1 FROM available_hours WHERE expert_id = ? AND date >= ?", user.id, hoursWindow(user.timezone).first);
-  if (!free) return { error: "Add the hours you're free on at least one date in the calendar below, then turn on live sessions." };
+  // A card for anything they may owe (the user, 2026-12-12: "artists must save a card"), and one that still works
+  // (2026-12-15: expired or removed, new bookings wait for a new one).
+  if (!await hasCard(user.id)) {
+    return {
+      error: await artistCard(user.id)
+        ? "Your saved card has expired. Save a new one on the Payouts page first."
+        : "Save a card on the Payouts page first. It’s only charged if you owe Blurbule something, like a fee for cancelling a session or not joining one: the Payouts page lists each case.",
+    };
+  }
+  // Their tax information, which Canada's reporting rules ask for from anyone selling live sessions (the user,
+  // 2026-12-15: "Before first payout and live sessions").
+  if (!await taxReady(user.id)) {
+    return { error: "Fill in your tax information on the Payouts page first. Canada’s rules for platforms like ours ask for it from everyone offering live sessions." };
+  }
+  const free = await hasBookableHours(user.id, user.timezone);
+  if (!free) return { error: "Add the hours you’re free on at least one date in the calendar below, then turn on live sessions." };
   await run("UPDATE expert_profiles SET live_enabled = 1, recording_consent_at = COALESCE(recording_consent_at, ?) WHERE user_id = ?", nowIso(), user.id);
   refresh();
   const looks = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM looks l WHERE l.expert_id = ? AND l.status = 'published' AND l.sell_live = 1", user.id))!.n;
@@ -432,11 +520,17 @@ export async function saveHours(_prev: FormState, formData: FormData): Promise<F
   if ([...plan.values()].some((list) => list.length > 24)) return { error: "That’s more times on one date than we can save. Join some together." };
   const saved = new Map<string, Block[]>();
   await tx(async () => {
+    // Hours are kept with the zone they're set in (2026-12-15): any still to come that were set in another zone are
+    // rewritten in this one first, as the calendar showed them, so a date's hours are all in one zone.
+    await rewriteHoursInZone(user.id, zone.timezone);
     for (const [date, list] of plan) {
       await run("DELETE FROM available_hours WHERE expert_id = ? AND date = ?", user.id, date);
       const merged = mergeBlocks(list);
       for (const b of merged) {
-        await run("INSERT INTO available_hours (id, expert_id, date, start_min, end_min) VALUES (?, ?, ?, ?, ?)", newId(), user.id, date, b.start_min, b.end_min);
+        await run(
+          "INSERT INTO available_hours (id, expert_id, date, start_min, end_min, timezone) VALUES (?, ?, ?, ?, ?, ?)",
+          newId(), user.id, date, b.start_min, b.end_min, zone.timezone,
+        );
       }
       saved.set(date, merged);
     }
@@ -499,34 +593,21 @@ export async function savePayoutDetails(_prev: FormState, formData: FormData): P
 }
 
 /**
- * The artist signs their tax form on the Payouts page (the user, 2026-12-12: artists "provide accurate tax
- * identification information"): a W-9 if they're a US person, a W-8BEN if not. Payouts waiting for it go out then.
+ * The artist gives their tax information on the Payouts page (the user, 2026-12-15: the Seller Tax Information form, in
+ * place of the W-9 and W-8BEN): before their first payout and before offering live sessions. Payouts waiting for it go
+ * out then.
  */
 export async function saveTaxDetails(_prev: FormState, formData: FormData): Promise<FormState> {
   const user = await requireUser(["expert"]);
   const input = Object.fromEntries([...formData.entries()].map(([k, v]) => [k, String(v)]));
-  const form = input.usPerson === "yes" ? "w9" : input.usPerson === "no" ? "w8ben" : null;
-  if (!form) return { fieldErrors: { usPerson: "Choose whether you’re a US person for tax." } };
-  const checked = form === "w9" ? checkW9(input) : checkW8ben(input);
+  const checked = checkSellerTax(input);
   if ("errors" in checked) return { fieldErrors: checked.errors };
-  await saveTaxProfile(user.id, checked.ok, await clientIp());
+  await saveSellerTax(user.id, checked.ok, await clientIp());
+  // Sales made before it get their GST/HST on our fees now (none for an artist living outside Canada).
+  await applyArtistFeeTaxes(user.id).catch((err) => console.error(`[payments] Couldn't work out the GST/HST on the fees of ${user.id}'s sales.`, err));
   refresh();
-  if (checked.ok.values.backup_withholding) {
-    after(() =>
-      mailTeamAlert(
-        "An artist says they're subject to backup withholding",
-        [
-          `${user.name} signed a W-9 and crossed out item 2: the IRS has told them they're subject to backup withholding.`,
-          "Their payouts wait until our team has sorted it out with them (and with Blurbule's accountant).",
-        ],
-        "/admin/payments",
-        "orders",
-      ).catch(() => {}),
-    );
-    return { ok: "Signed and saved. As the IRS has told you you’re subject to backup withholding, our team will contact you before we send your payouts." };
-  }
   after(() => releaseDuePayouts(user.id).catch((err) => console.error("[payouts] Sending waiting shares failed.", err)));
-  return { ok: `Signed and saved: your ${form === "w9" ? "W-9" : "W-8BEN"}. Thank you.` };
+  return { ok: "Saved. Thank you: your tax information is in." };
 }
 
 /** Stripe's card form for an artist's card: the secret it opens with, or null in test mode (the test form is used). */

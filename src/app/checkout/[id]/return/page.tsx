@@ -2,7 +2,9 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { getPayment, confirmStripeSession } from "@/lib/payments";
+import { getPayment, confirmStripeSession, givenBack } from "@/lib/payments";
+import { one } from "@/lib/db";
+import { formatUsd } from "@/lib/money";
 import { PAYMENT_HOLD_MINUTES } from "@/lib/booking-rules";
 import { PageSkeleton } from "@/components/ui";
 import { bookAgainHref } from "@/lib/bookings";
@@ -20,6 +22,26 @@ async function Return({ params, searchParams }: { params: PageProps<"/checkout/[
   if (typeof sp.session_id === "string") await confirmStripeSession(id, sp.session_id);
   const fresh = (await getPayment(id))!;
   const settleHome = fresh.settle_side === "learner" ? "/payments" : "/account";
+  // A tutorial they had already, or one that went off sale while they paid: the payment goes back (payments.markPaid).
+  const back = fresh.kind === "video" && (fresh.status === "paid" || fresh.status === "refunded") ? await givenBack(fresh.id) : null;
+  if (back) {
+    const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", fresh.ref_id))?.title;
+    const name = title ? `“${title}”` : "This tutorial";
+    return (
+      <div className="container-page max-w-[600px] pt-10 md:pt-16">
+        <h1 className="display display-2 text-ink">{back === "twice" ? "You already have this tutorial" : "That tutorial is no longer for sale"}</h1>
+        <p className="lede mt-4">
+          {back === "twice"
+            ? `${name} was already in your library, so this payment (${formatUsd(fresh.total_cents)}) is going back to your card.`
+            : `${name} went off sale while you were paying, so the ${formatUsd(fresh.total_cents)} you paid is going back to your card.`}{" "}
+          It can take 5 to 10 working days to show.
+        </p>
+        <Link href={back === "twice" ? `/looks/${fresh.ref_id}` : `/payments/${fresh.id}`} className="btn btn-primary mt-8">
+          {back === "twice" ? "Watch it" : "See the payment"}
+        </Link>
+      </div>
+    );
+  }
   if (fresh.status === "paid") {
     redirect(
       fresh.kind === "settle"
@@ -33,6 +55,8 @@ async function Return({ params, searchParams }: { params: PageProps<"/checkout/[
   }
   // A live session: held on the card, waiting for the artist to confirm.
   if (fresh.status === "authorized") redirect(`/sessions/${fresh.ref_id}?requested=1`);
+  // Paid and since refunded: the receipt says what came back.
+  if (fresh.status === "refunded" && fresh.kind !== "settle") redirect(`/payments/${fresh.id}`);
   // Checked out after the 15 minutes the time was kept: the hold was let go at once (payments.authorizePayment).
   if (fresh.status === "released") {
     return (

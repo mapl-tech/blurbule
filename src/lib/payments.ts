@@ -1,10 +1,14 @@
 import "server-only";
 import Stripe from "stripe";
-import { all, one, run, tx, newId, nowIso } from "./db";
-import { PROCESSORS, formatUsd, processingFee, splitFees } from "./money";
+import { afterCommit, all, one, run, tx, newId, nowIso } from "./db";
+import { formatUsd, processingFee, splitFees, withCardFee } from "./money";
 import { notifyBooking, notifyPayout, notifyQuiet } from "./notifications";
-import { mailReceipt, mailRefund, mailRequestSent } from "./mails";
+import { mailLearnerCancelled, mailMissedByBoth, mailNoShowRefund, mailReceipt, mailRefund, mailRequestSent, mailTeamAlert } from "./mails";
 import { REPORT_HOURS } from "./booking-rules";
+import { subscribeAccount } from "./newsletter";
+import { timeUp } from "./job-runs";
+import { sellerTax } from "./tax";
+import { artistFeeTax, chargesGstHst, learnerTax, taxInRefund, taxLabel, type TaxPlace } from "./sales-tax";
 
 // ---------------------------------------------------------------------------------------------
 // Payments (the user, 2026-12-12: Stripe only, no Stripe Connect or PayPal). Learners pay Blurbule on its own checkout
@@ -56,9 +60,28 @@ export type Payment = {
   hold_share: number;
   authorized_at: string | null;
   released_at: string | null;
+  /** A hold Stripe didn't confirm letting go: tried again by the timer (retryReleases). */
+  release_retry_at: string | null;
   /** A 'settle' payment: an artist ('artist') or a learner ('learner') paying what they owe. */
   settle_side: "artist" | "learner" | null;
   payout_id: string | null;
+  /** 1 when the buyer ticked the newsletter box at checkout: they're subscribed once it goes through (buyerNewsletter). */
+  newsletter: number;
+  /** The look as it was at checkout (lib/snapshots.ts): what the learner bought or booked, kept if it changes later. */
+  snapshot_id: string | null;
+  /** GST/HST the learner pays on top (lib/sales-tax.ts), in total_cents; what it's on; where and at what rate. */
+  tax_cents: number;
+  tax_base_cents: number;
+  tax_province: string | null;
+  /** Basis points: 1300 is 13%. */
+  tax_rate_bp: number | null;
+  /** Where the learner said they live (a country code), when they were asked. */
+  buyer_country: string | null;
+  /** A registered artist's own GST/HST, already in their price: shown on the receipt, theirs to remit. */
+  tax_artist_cents: number;
+  /** GST/HST on Blurbule's fees to the artist (they live in Canada), taken off their share; null until worked out. */
+  expert_tax_cents: number | null;
+  expert_tax_province: string | null;
 };
 
 /** How cards are paid: Stripe when it's set up, else the test form. */
@@ -154,8 +177,7 @@ export async function artistDebtItems(expertId: string): Promise<{ memo: string;
 }
 
 /** What paying `owedCents` by card costs, with Stripe's fee added on top so Blurbule receives all of it (the user, 2026-12-12). */
-export const settleTotal = (owedCents: number) =>
-  Math.ceil((owedCents + PROCESSORS.stripe.fixedCents) / (1 - PROCESSORS.stripe.percent));
+export const settleTotal = withCardFee;
 
 /** A 'payout' line in the ledger: minus when money was sent to the artist, plus when they paid. Inside the transaction that says why. */
 async function recordPayout(expertId: string, paymentId: string | null, cents: number, memo: string, at = nowIso()) {
@@ -184,7 +206,11 @@ export async function chargeArtist(
       newId(), expertId, c.paymentId ?? null, -c.cents, c.memo, nowIso(), c.key,
     )).changes,
   ) > 0;
-  if (added && opts.collect !== false) void collectArtistDebt(expertId).catch((err) => console.error(`[payments] Charging artist ${expertId}'s card failed.`, err));
+  // Charged once whatever called this has committed (afterCommit), and waited for: a serverless function can stop as soon
+  // as it has answered, so nothing here is left running in the background.
+  if (added && opts.collect !== false) {
+    await afterCommit(() => collectArtistDebt(expertId).catch((err) => console.error(`[payments] Charging artist ${expertId}'s card failed.`, err)));
+  }
   return added;
 }
 
@@ -195,6 +221,33 @@ export async function artistCard(expertId: string) {
     expertId,
   );
   return c?.card_pm_id && c.card_last4 ? c : null;
+}
+
+/** Whether a card's "MM/YY" has passed: a card works until the end of the month it expires. */
+export function cardExpired(exp: string | null, now = new Date()) {
+  const m = /^(\d{2})\/(\d{2})$/.exec(exp ?? "");
+  if (!m) return false;
+  const year = 2000 + Number(m[2]);
+  const month = Number(m[1]);
+  return year < now.getUTCFullYear() || (year === now.getUTCFullYear() && month < now.getUTCMonth() + 1);
+}
+
+/** The artist's card, if it can still be charged: an expired card doesn't count as a card (it's still shown, to replace). */
+export async function usableCard(expertId: string) {
+  const c = await artistCard(expertId);
+  return c && !cardExpired(c.card_exp) ? c : null;
+}
+
+/** How long a charge to an artist's saved card counts as going through (chargeArtistCard): nothing else takes the debt meanwhile. */
+const CARD_CHARGE_MINUTES = 10;
+
+/** A charge to the artist's saved card for what they owe is going through now (chargeArtistCard). */
+export async function cardChargeGoing(expertId: string) {
+  const since = new Date(Date.now() - CARD_CHARGE_MINUTES * 60_000).toISOString();
+  return !!await one(
+    "SELECT 1 FROM payments WHERE kind = 'settle' AND user_id = ? AND status = 'pending' AND settle_side = 'artist' AND provider_ref = 'card-on-file' AND created_at > ?",
+    expertId, since,
+  );
 }
 
 /** Test cards that save but can't be charged (like Stripe's 4000 0000 0000 0341). */
@@ -225,18 +278,18 @@ export async function collectArtistDebt(expertId: string): Promise<number> {
 export async function chargeArtistCard(expertId: string, opts: { quiet?: boolean } = {}): Promise<CardCharge> {
   // After whatever called it has finished its own transaction (a charge is added inside one, say).
   await null;
-  const card = await artistCard(expertId);
+  // An expired card isn't tried: what they owe comes off their next payouts, and they're asked for a new card.
+  const card = await usableCard(expertId);
   if (!card) {
     const owed = await artistDebt(expertId);
     return owed > 0 ? { kind: "no-card", owed } : { kind: "none" };
   }
-  const busySince = new Date(Date.now() - 10 * 60_000).toISOString();
   let busy = 0;
   const claimed = await tx(async () => {
     const owed = await artistDebt(expertId);
     if (owed <= 0) return null;
     // One at a time: another charge still going through covers it.
-    if (await one("SELECT 1 FROM payments WHERE kind = 'settle' AND user_id = ? AND status = 'pending' AND settle_side = 'artist' AND provider_ref = 'card-on-file' AND created_at > ?", expertId, busySince)) {
+    if (await cardChargeGoing(expertId)) {
       busy = owed;
       return null;
     }
@@ -341,34 +394,176 @@ export async function createPayment(input: {
   priceCents: number;
   /** A tutorial bought to watch straight away: the learner agreed they can't cancel it once it's unlocked. */
   instantAccess?: boolean;
+  /** The look as it was at checkout (lib/snapshots.ts): what the learner is paying for. */
+  snapshotId?: string | null;
 }): Promise<Payment> {
   const fees = splitFees(input.priceCents);
+  // GST/HST where the learner has said they live (asked at checkout otherwise: setLearnerPlace).
+  const place = await learnerPlace(input.userId);
+  const tax = learnerTax(place, await sellerTax(input.expertId), fees);
   const id = newId();
   await run(
     `INSERT INTO payments (id, user_id, expert_id, kind, ref_id, price_cents, user_fee_cents, expert_fee_cents,
-       total_cents, expert_net_cents, platform_cents, status, provider, instant_access_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+       total_cents, expert_net_cents, platform_cents, status, provider, instant_access_at, snapshot_id,
+       tax_cents, tax_base_cents, tax_province, tax_rate_bp, buyer_country, tax_artist_cents)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id, input.userId, input.expertId, input.kind, input.refId, fees.priceCents, fees.userFeeCents,
-    fees.expertFeeCents, fees.totalCents, fees.expertNetCents, fees.platformCents, PAYMENT_PROVIDER,
-    input.instantAccess ? nowIso() : null,
+    fees.expertFeeCents, fees.totalCents + (tax?.cents ?? 0), fees.expertNetCents, fees.platformCents, PAYMENT_PROVIDER,
+    input.instantAccess ? nowIso() : null, input.snapshotId ?? null,
+    tax?.cents ?? 0, tax?.baseCents ?? 0, tax?.province ?? null, tax ? Math.round(tax.rate * 10_000) : null, place?.country ?? null,
+    tax?.artistCents ?? 0,
   );
   return (await getPayment(id))!;
+}
+
+// --- GST/HST (lib/sales-tax.ts) -----------------------------------------------------------------
+
+/**
+ * Whether a payment waits for the learner to say where they live before it can be paid: while Blurbule charges GST/HST,
+ * for a tutorial or a live session (not what someone owes Blurbule, which carries none).
+ */
+export const needsTaxPlace = (p: Pick<Payment, "kind" | "buyer_country">) => chargesGstHst() && p.kind !== "settle" && !p.buyer_country;
+
+/** Where a learner lives, for GST/HST: what they said at checkout (setLearnerPlace). Null when they haven't said. */
+export async function learnerPlace(userId: string): Promise<TaxPlace | null> {
+  const u = await one<{ tax_country: string | null; tax_province: string | null }>("SELECT tax_country, tax_province FROM users WHERE id = ?", userId);
+  return u?.tax_country ? { country: u.tax_country, province: u.tax_country === "CA" ? u.tax_province : null } : null;
+}
+
+/**
+ * Saves where a learner lives (asked at checkout, kept for next time) and works out a waiting payment's GST/HST again.
+ * A card checkout already opened at the old total is closed first, so Stripe's form opens again at the new one.
+ */
+export async function setLearnerPlace(
+  paymentId: string,
+  place: { country: string; province: string | null; postalCode: string | null },
+): Promise<{ error?: string }> {
+  const p = await getPayment(paymentId);
+  if (!p || p.status !== "pending" || p.kind === "settle") return { error: "This checkout has closed. Refresh the page to see where it stands." };
+  if (p.provider_ref?.startsWith("cs:") && stripe) {
+    try {
+      const open = await stripe.checkout.sessions.retrieve(p.provider_ref.slice(3));
+      if (open.status === "complete") return { error: "This payment is already going through, so it can’t be changed now." };
+      if (open.status === "open") await stripe.checkout.sessions.expire(open.id);
+    } catch (err) {
+      console.error(`[payments] Couldn't close the card checkout of payment ${p.id} to change its tax.`, err);
+      return { error: "We couldn’t update the card form just now. Try again in a moment." };
+    }
+  }
+  await run("UPDATE users SET tax_country = ?, tax_province = ?, tax_postal_code = ? WHERE id = ?", place.country, place.province, place.postalCode, p.user_id);
+  // The fees as they were set when the checkout was made, not as they'd be today.
+  const fees = { priceCents: p.price_cents, userFeeCents: p.user_fee_cents, userCardCents: p.total_cents - p.tax_cents - p.price_cents - p.user_fee_cents };
+  const where = { country: place.country, province: place.country === "CA" ? place.province : null };
+  const tax = learnerTax(where, await sellerTax(p.expert_id), fees);
+  await run(
+    `UPDATE payments SET total_cents = ?, tax_cents = ?, tax_base_cents = ?, tax_province = ?, tax_rate_bp = ?, buyer_country = ?, tax_artist_cents = ?,
+       provider_ref = CASE WHEN provider_ref LIKE 'cs:%' THEN NULL ELSE provider_ref END
+     WHERE id = ? AND status = 'pending'`,
+    p.total_cents - p.tax_cents + (tax?.cents ?? 0), tax?.cents ?? 0, tax?.baseCents ?? 0, tax?.province ?? null,
+    tax ? Math.round(tax.rate * 10_000) : null, place.country, tax?.artistCents ?? 0, p.id,
+  );
+  return {};
+}
+
+/**
+ * GST/HST on what Blurbule charges an artist on a sale (its fee and their share of the card processing), when they live
+ * in Canada (sales-tax.artistFeeTax). Worked out once: as the sale is paid if their tax information is in, otherwise
+ * before their share is sent (payouts.payArtist), as their tax information is needed by then. It comes off their share
+ * in the ledger, a line of its own, never more than what's left of it: a sale whose share was all given back to the
+ * learner carries no fee, so no tax on one.
+ */
+export async function applyArtistFeeTax(paymentId: string) {
+  const p = await getPayment(paymentId);
+  if (!p || (p.kind !== "video" && p.kind !== "live") || p.expert_tax_cents !== null || p.transfer_ref) return;
+  const earned = await one<{ at: string | null }>("SELECT MAX(available_at) AS at FROM ledger WHERE payment_id = ? AND type = 'earning'", p.id);
+  if (!earned?.at) return;
+  const seller = await sellerTax(p.expert_id);
+  if (!seller) return;
+  const t = artistFeeTax(seller, { expertFeeCents: p.expert_fee_cents, expertCardCents: p.price_cents - p.expert_fee_cents - p.expert_net_cents });
+  await tx(async () => {
+    const left = await shareLeft(p.id);
+    const cents = t && left > 0 ? Math.min(t.cents, left) : 0;
+    const set = Number(
+      (await run(
+        "UPDATE payments SET expert_tax_cents = ?, expert_tax_province = ? WHERE id = ? AND expert_tax_cents IS NULL AND transfer_ref IS NULL",
+        cents, cents ? t!.province : null, p.id,
+      )).changes,
+    );
+    if (!set || !cents) return;
+    await run(
+      "INSERT INTO ledger (id, expert_id, payment_id, type, amount_cents, memo, available_at, charge_key) VALUES (?, ?, ?, 'reversal', ?, ?, ?, ?)",
+      newId(), p.expert_id, p.id, -cents, `GST/HST on our fees: ${taxLabel(t!.province)}`, earned.at, `gst-fee:${p.id}`,
+    );
+  });
+}
+
+/** The same for each of an artist's sales still waiting for it: once they've given their tax information. */
+export async function applyArtistFeeTaxes(expertId: string) {
+  for (const s of await all<{ id: string }>(
+    `SELECT p.id FROM payments p WHERE p.expert_id = ? AND p.kind IN ('video','live') AND p.expert_tax_cents IS NULL AND p.transfer_ref IS NULL
+        AND EXISTS (SELECT 1 FROM ledger l WHERE l.payment_id = p.id AND l.type = 'earning')`,
+    expertId,
+  )) await applyArtistFeeTax(s.id);
 }
 
 /** What a payment is for, as the payer sees it on Stripe's page and their statement. */
 export async function describePayment(p: Payment) {
   if (p.kind === "settle") return "What you owe Blurbule";
-  if (p.kind === "video") return `Tutorial: ${(await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title ?? "video"}`;
+  // The look's name as it was at checkout (lib/snapshots.ts), else as it is now.
+  const kept = p.snapshot_id ? (await one<{ title: string }>("SELECT title FROM look_snapshots WHERE id = ?", p.snapshot_id))?.title : undefined;
+  if (p.kind === "video") return `Tutorial: ${kept ?? (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title ?? "video"}`;
   const name = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", p.expert_id))?.name ?? "your artist";
   // Booked for a look since 2026-12-12: "Live session: Soft glam with Mercy".
-  const look = (await one<{ title: string }>("SELECT l.title FROM bookings b JOIN looks l ON l.id = b.look_id WHERE b.id = ?", p.ref_id))?.title;
+  const look = kept ?? (await one<{ title: string }>("SELECT l.title FROM bookings b JOIN looks l ON l.id = b.look_id WHERE b.id = ?", p.ref_id))?.title;
   return look ? `Live session: ${look} with ${name}` : `Live session with ${name}`;
+}
+
+/**
+ * The same, for the middle of a sentence to the learner or the artist: "the tutorial “Soft glam”", "the live session
+ * “Soft glam”" (with no artist's name, so it reads right to the artist too).
+ */
+export async function paymentWords(p: Pick<Payment, "kind" | "ref_id" | "snapshot_id">) {
+  if (p.kind === "settle") return "what you owed Blurbule";
+  const kept = p.snapshot_id ? (await one<{ title: string }>("SELECT title FROM look_snapshots WHERE id = ?", p.snapshot_id))?.title : undefined;
+  const title =
+    kept ??
+    (p.kind === "video"
+      ? (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title
+      : (await one<{ title: string }>("SELECT l.title FROM bookings b JOIN looks l ON l.id = b.look_id WHERE b.id = ?", p.ref_id))?.title);
+  return `the ${p.kind === "video" ? "tutorial" : "live session"}${title ? ` “${title}”` : ""}`;
 }
 
 /** Whether a payment can still be paid: waiting, and for a live session, its time still kept for the learner. */
 export async function stillPayable(p: Payment) {
   if (p.status !== "pending" || p.provider_ref === "card-on-file") return false;
-  return p.kind === "video" || p.kind === "settle" || !!await one("SELECT 1 FROM bookings WHERE id = ? AND status = 'pending_payment'", p.ref_id);
+  // A tutorial they have already (paid for in another tab meanwhile) isn't paid for twice.
+  if (p.kind === "video") return !await ownsTutorial(p);
+  return p.kind === "settle" || !!await one("SELECT 1 FROM bookings WHERE id = ? AND status = 'pending_payment'", p.ref_id);
+}
+
+/** Whether a tutorial payment's buyer has the tutorial already, from another payment. */
+export async function ownsTutorial(p: Pick<Payment, "id" | "kind" | "user_id" | "ref_id">) {
+  return p.kind === "video" && !!await one("SELECT 1 FROM purchases WHERE user_id = ? AND look_id = ? AND payment_id <> ?", p.user_id, p.ref_id, p.id);
+}
+
+/**
+ * SQL, true for a look (aliased l) whose tutorial is on sale: published, sold as a tutorial with its video, not taken
+ * down, held or hidden by our team, and its artist neither hidden, suspended nor gone. A tutorial paid for once it no
+ * longer is goes back to the card (markPaid).
+ */
+export const TUTORIAL_ON_SALE_SQL = `(l.status = 'published' AND l.sell_tutorial = 1 AND l.video_file IS NOT NULL AND l.removed_at IS NULL
+  AND l.held_at IS NULL AND l.hidden_at IS NULL AND l.left_at IS NULL
+  AND EXISTS (SELECT 1 FROM expert_profiles se JOIN users su ON su.id = se.user_id
+    WHERE se.user_id = l.expert_id AND se.hidden_at IS NULL AND se.left_at IS NULL AND su.suspended_at IS NULL AND su.deleted_at IS NULL))`;
+
+/** The reasons a tutorial payment goes back to the card as soon as it's paid (markPaid), as its refund records them. */
+const PAID_TWICE = "Paid twice for the same tutorial";
+const OFF_SALE = "The tutorial was no longer for sale when it was paid for";
+
+/** Why a tutorial payment went back to the card as soon as it was paid (markPaid), for the checkout's return page. */
+export async function givenBack(paymentId: string): Promise<"twice" | "off-sale" | null> {
+  const r = await one<{ reason: string }>("SELECT reason FROM refund_retries WHERE payment_id = ?", paymentId);
+  return r?.reason === PAID_TWICE ? "twice" : r?.reason === OFF_SALE ? "off-sale" : null;
 }
 
 /**
@@ -379,7 +574,7 @@ export async function stillPayable(p: Payment) {
  */
 export async function stripeClientSecret(paymentId: string, origin: string): Promise<string | null> {
   const payment = await getPayment(paymentId);
-  if (!stripe || !payment || !await stillPayable(payment) || payment.provider === "test") return null;
+  if (!stripe || !payment || !await stillPayable(payment) || payment.provider === "test" || needsTaxPlace(payment)) return null;
   if (payment.provider_ref?.startsWith("cs:")) {
     try {
       const open = await stripe.checkout.sessions.retrieve(payment.provider_ref.slice(3));
@@ -401,17 +596,21 @@ export async function stripeClientSecret(paymentId: string, origin: string): Pro
     // The same lines as the checkout page: the price, then the fees, adding up to the total.
     line_items: [
       { quantity: 1, price_data: { currency: "usd", unit_amount: payment.price_cents, product_data: { name: await describePayment(payment) } } },
-      ...(payment.total_cents > payment.price_cents
+      ...(payment.total_cents - payment.tax_cents > payment.price_cents
         ? [
             {
               quantity: 1,
               price_data: {
                 currency: "usd",
-                unit_amount: payment.total_cents - payment.price_cents,
+                unit_amount: payment.total_cents - payment.tax_cents - payment.price_cents,
                 product_data: { name: payment.kind === "settle" ? "Card processing fee" : "Service and processing fees" },
               },
             },
           ]
+        : []),
+      // GST/HST for a learner in Canada (lib/sales-tax.ts), as its own line.
+      ...(payment.tax_cents > 0
+        ? [{ quantity: 1, price_data: { currency: "usd", unit_amount: payment.tax_cents, product_data: { name: payment.tax_province ? taxLabel(payment.tax_province) : "GST/HST" } } }]
         : []),
     ],
     // Everything stays with Blurbule. A live session is only held on the card (a manual capture) until the artist
@@ -478,7 +677,7 @@ async function giveBackCard(intent: Stripe.PaymentIntent, paymentId: string) {
 export async function fulfillPayment(paymentId: string, providerRef: string | null) {
   const paid = await markPaid(paymentId, providerRef, "pending");
   // A live session paid outright (a checkout started before holds, 2026-12-11): booked now, so the artist hears now.
-  if (paid && paid.kind === "live") void notifyBooking("booking_new", paid.ref_id, paid.expert_id);
+  if (paid && paid.kind === "live") await notifyBooking("booking_new", paid.ref_id, paid.expert_id).catch((err) => console.error("[payments] Couldn't tell the artist about a booking.", err));
   return !!paid;
 }
 
@@ -489,6 +688,9 @@ export async function fulfillPayment(paymentId: string, providerRef: string | nu
  * wasn't `from`.
  */
 async function markPaid(paymentId: string, providerRef: string | null, from: "pending" | "authorized") {
+  // A tutorial they had already (paid for twice: two checkouts open at once), or one that went off sale while they paid
+  // (the user, 2026-12-15: "Close the checkout, refund if paid"): nothing is granted or earned, and it all goes back.
+  let back: string | null = null;
   const confirmed = await tx(async () => {
     const p = await getPayment(paymentId);
     if (!p || p.status !== from) return null;
@@ -518,9 +720,13 @@ async function markPaid(paymentId: string, providerRef: string | null, from: "pe
     // from the end of a live session (SESSION_HOLD until then).
     let availableAt = reportWindowEnd(paidAt);
     if (p.kind === "video") {
-      await run("INSERT OR IGNORE INTO purchases (user_id, look_id, payment_id) VALUES (?, ?, ?)", p.user_id, p.ref_id, p.id);
+      if (await ownsTutorial(p)) back = PAID_TWICE;
+      else if (!await one(`SELECT 1 FROM looks l WHERE l.id = ? AND ${TUTORIAL_ON_SALE_SQL}`, p.ref_id)) back = OFF_SALE;
+      else if (!Number((await run("INSERT OR IGNORE INTO purchases (user_id, look_id, payment_id) VALUES (?, ?, ?)", p.user_id, p.ref_id, p.id)).changes)) back = PAID_TWICE;
+      if (back) return p;
     } else {
-      await run("UPDATE bookings SET status='confirmed' WHERE id=? AND status IN ('pending_payment','requested')", p.ref_id);
+      // Booked: the artist's confirming (bookings.answerRequest) is over.
+      await run("UPDATE bookings SET status='confirmed', confirming_at = NULL WHERE id=? AND status IN ('pending_payment','requested')", p.ref_id);
       availableAt = SESSION_HOLD;
     }
     await run(
@@ -531,17 +737,73 @@ async function markPaid(paymentId: string, providerRef: string | null, from: "pe
     return p;
   });
   if (!confirmed) return null;
-  void mailReceipt(confirmed.id);
+  if (back) {
+    await giveBackTutorial(confirmed, back);
+    return confirmed;
+  }
+  if (from === "pending") await buyerNewsletter(confirmed);
+  await applyArtistFeeTax(confirmed.id).catch((err) => console.error(`[payments] Couldn't work out the GST/HST on the fees of payment ${confirmed.id}.`, err));
+  await mailReceipt(confirmed.id).catch((err) => console.error(`[payments] Couldn't send the receipt for payment ${confirmed.id}.`, err));
   // A tutorial's checklist (lib/learner-checks.ts): on the Notifications page too (the receipt email carries it).
   if (confirmed.kind === "video") {
     const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", confirmed.ref_id))?.title;
-    void notifyQuiet(confirmed.user_id, {
+    await notifyQuiet(confirmed.user_id, {
       title: "Check your tutorial",
       body: `Once you’ve watched ${title ? `“${title}”` : "it"}, tick its checklist within ${REPORT_HOURS} hours, so we know it had everything.`,
       path: `/payments/${confirmed.id}#check`,
     }).catch((err) => console.error("[payments] Couldn't send the tutorial's checklist notice.", err));
   }
   return confirmed;
+}
+
+/**
+ * A tutorial payment that bought nothing (markPaid): the learner had it already, or it went off sale while they paid. All
+ * of it goes back to their card, and they're told why, with no receipt; the artist earns nothing from it.
+ */
+async function giveBackTutorial(p: Payment, reason: string) {
+  const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title;
+  try {
+    await refundPayment(p.id, reason, {
+      memo: reason === PAID_TWICE ? "A learner paid twice for this tutorial by mistake, so the second payment went back" : "Paid for after it went off sale, so it went back",
+      fault: "nobody",
+    });
+  } catch (err) {
+    console.error(`[payments] Couldn't refund payment ${p.id}, a tutorial that bought nothing.`, err);
+  }
+  await notifyPayout(
+    p.user_id,
+    reason === PAID_TWICE
+      ? {
+          title: "You paid for a tutorial twice",
+          body: `You already had ${title ? `“${title}”` : "this tutorial"}, so the second payment (${formatUsd(p.total_cents)}) is going back to your card. It can take 5 to 10 working days to show.`,
+          path: `/looks/${p.ref_id}`,
+          ref: p.id,
+        }
+      : {
+          title: "That tutorial is no longer for sale",
+          body: `${title ? `“${title}”` : "The tutorial"} went off sale while you were paying, so the ${formatUsd(p.total_cents)} you paid is going back to your card. It can take 5 to 10 working days to show.`,
+          path: `/payments/${p.id}`,
+          ref: p.id,
+        },
+  ).catch((err) => console.error(`[payments] Couldn't tell a learner why payment ${p.id} went back.`, err));
+}
+
+/**
+ * The buyer ticked the newsletter box at checkout (the user, 2026-12-15): now the payment has gone through (paid, or a
+ * live session's amount held), they're subscribed. Paying needs a confirmed email, so it starts at once. Apart from the
+ * payment: if it can't be saved, the purchase still stands.
+ */
+async function buyerNewsletter(p: Pick<Payment, "id" | "kind" | "user_id" | "newsletter">) {
+  if (!p.newsletter || p.kind === "settle") return;
+  try {
+    const u = await one<{ email: string; confirmed: number }>(
+      "SELECT email, email_verified_at IS NOT NULL AS confirmed FROM users WHERE id = ? AND password_hash != 'deleted'",
+      p.user_id,
+    );
+    if (u) await subscribeAccount(u.email, "checkout", !!u.confirmed);
+  } catch (err) {
+    console.error(`[payments] Couldn't save the newsletter box for payment ${p.id}.`, err);
+  }
 }
 
 /**
@@ -571,49 +833,121 @@ export async function authorizePayment(paymentId: string, providerRef: string | 
   }
   if (result === "held") {
     const p = (await getPayment(paymentId))!;
-    void mailRequestSent(p.ref_id);
+    await buyerNewsletter(p);
+    await mailRequestSent(p.ref_id).catch((err) => console.error(`[payments] Couldn't send the request email for booking ${p.ref_id}.`, err));
     await notifyBooking("booking_requested", p.ref_id, p.expert_id);
   }
   return result;
 }
 
-/**
- * The artist confirmed: the held amount is charged (Stripe captures it) and the session is booked (markPaid). False when
- * it couldn't be charged, and nothing changed. Once: Stripe's idempotency key makes a second capture the same one.
- */
-export async function capturePayment(paymentId: string) {
-  const p = await getPayment(paymentId);
-  if (!p || p.status !== "authorized") return false;
-  if (p.provider === "stripe") {
-    if (!stripe || !p.provider_ref?.startsWith("pi:")) return false;
-    try {
-      const pi = await stripe.paymentIntents.capture(p.provider_ref.slice(3), {}, { idempotencyKey: `capture-${p.id}` });
-      if (pi.status !== "succeeded") return false;
-    } catch (err) {
-      console.error(`[payments] The hold for payment ${p.id} couldn't be charged.`, err);
-      return false;
-    }
-  } else if (p.provider !== "test") {
-    return false;
+/** What Stripe has a PaymentIntent as now, or null when it can't be reached either. */
+async function intentState(intentId: string): Promise<Stripe.PaymentIntent.Status | null> {
+  try {
+    return (await stripe!.paymentIntents.retrieve(intentId)).status;
+  } catch (err) {
+    console.error(`[payments] Couldn't read PaymentIntent ${intentId} from Stripe.`, err);
+    return null;
   }
-  return !!await markPaid(p.id, null, "authorized");
+}
+
+/**
+ * The artist confirmed: the held amount is charged (Stripe captures it) and the session is booked (markPaid). "paid"
+ * when it was; "failed" when the card couldn't be charged (nothing changed); "unknown" when Stripe's answer was lost and
+ * Stripe can't say what happened either, so it can be tried again. After any error, what Stripe has now decides, never
+ * the error alone: a capture whose answer was lost on the way back has still happened. Once: Stripe's idempotency key
+ * makes a second capture the same one.
+ */
+export async function capturePayment(paymentId: string): Promise<"paid" | "failed" | "unknown"> {
+  const p = await getPayment(paymentId);
+  if (p?.status === "paid") return "paid";
+  if (!p || p.status !== "authorized") return "failed";
+  if (p.provider === "stripe") {
+    if (!stripe || !p.provider_ref?.startsWith("pi:")) return "failed";
+    const intentId = p.provider_ref.slice(3);
+    let state: Stripe.PaymentIntent.Status | null;
+    try {
+      state = (await stripe.paymentIntents.capture(intentId, {}, { idempotencyKey: `capture-${p.id}` })).status;
+    } catch (err) {
+      console.error(`[payments] The hold for payment ${p.id} couldn't be charged; asking Stripe what happened.`, err);
+      state = await intentState(intentId);
+    }
+    if (state !== "succeeded") return state === "canceled" || state === "requires_payment_method" ? "failed" : "unknown";
+    if (await markPaid(p.id, null, "authorized")) return "paid";
+    // Charged, but the payment had moved on meanwhile (let go, say): the money goes straight back, and our team hears.
+    if ((await getPayment(p.id))?.status === "paid") return "paid";
+    await giveBackCard(await stripe.paymentIntents.retrieve(intentId), p.id);
+    await mailTeamAlert(
+      "A session hold was charged after it was let go",
+      [`Payment ${p.id} was charged when its artist confirmed, but it had been let go meanwhile, so the charge was refunded in full. Check it in Stripe’s dashboard.`],
+      `/admin/cases/${p.id}`,
+      "orders",
+    ).catch(() => {});
+    return "failed";
+  } else if (p.provider !== "test") {
+    return "failed";
+  }
+  return (await markPaid(p.id, null, "authorized")) || (await getPayment(p.id))?.status === "paid" ? "paid" : "failed";
 }
 
 /**
  * Lets a hold go, nothing charged: the artist declined, didn't answer in time, or the learner withdrew the request (or
- * checked out too late). If Stripe can't be reached, the card's issuer lets an uncaptured hold go by itself within days.
+ * checked out too late). When Stripe doesn't confirm it, what Stripe has decides: let go already, fine; charged after
+ * all (a confirm whose answer was lost), refunded in full; otherwise tried again by the timer (retryReleases). Left
+ * alone, a card's issuer lets an uncharged hold go by itself within days.
  */
 export async function releasePayment(paymentId: string) {
   const p = await getPayment(paymentId);
   if (!p || !["authorized", "pending", "expired"].includes(p.status)) return;
-  if (p.provider === "stripe" && stripe && p.provider_ref?.startsWith("pi:")) {
-    try {
-      await stripe.paymentIntents.cancel(p.provider_ref.slice(3));
-    } catch (err) {
-      console.error(`[payments] The hold for payment ${p.id} couldn't be released at Stripe.`, err);
+  const again = await cancelHold(p);
+  await run(
+    "UPDATE payments SET status = 'released', released_at = ?, release_retry_at = ? WHERE id = ? AND status IN ('authorized','pending','expired')",
+    nowIso(), again ? nowIso() : null, p.id,
+  );
+}
+
+/** Asks Stripe to let a hold go. True when it has to be tried again. */
+async function cancelHold(p: Payment): Promise<boolean> {
+  if (p.provider !== "stripe" || !stripe || !p.provider_ref?.startsWith("pi:")) return false;
+  const intentId = p.provider_ref.slice(3);
+  try {
+    await stripe.paymentIntents.cancel(intentId, {}, { idempotencyKey: `release-${p.id}` });
+    return false;
+  } catch (err) {
+    const state = await intentState(intentId);
+    if (state === "canceled") return false;
+    if (state === "succeeded") {
+      await giveBackCard(await stripe.paymentIntents.retrieve(intentId), p.id);
+      await mailTeamAlert(
+        "A hold was charged after all, and refunded",
+        [`Payment ${p.id} was to be let go, but Stripe had charged it (a confirm whose answer was lost, most likely). It was refunded in full. Check it in Stripe’s dashboard.`],
+        `/admin/cases/${p.id}`,
+        "orders",
+      ).catch(() => {});
+      return false;
     }
+    console.error(`[payments] The hold for payment ${p.id} couldn't be let go at Stripe; trying again later.`, err);
+    return true;
   }
-  await run("UPDATE payments SET status = 'released', released_at = ? WHERE id = ? AND status IN ('authorized','pending','expired')", nowIso(), p.id);
+}
+
+/** Holds Stripe didn't confirm letting go, tried again: by the timer, for a week (a card's issuer lets one go by then). */
+export async function retryReleases(paymentId?: string) {
+  const week = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const due = await all<Payment>(
+    `SELECT * FROM payments WHERE status = 'released' AND release_retry_at IS NOT NULL AND release_retry_at <= ? AND released_at > ?${paymentId ? " AND id = ?" : ""}
+      ORDER BY release_retry_at LIMIT 20`,
+    new Date(Date.now() - 4 * 60_000).toISOString(), week, ...(paymentId ? [paymentId] : []),
+  );
+  for (const p of due) {
+    if (timeUp()) break;
+    const again = await cancelHold(p);
+    await run("UPDATE payments SET release_retry_at = ? WHERE id = ?", again ? nowIso() : null, p.id);
+  }
+  // Past a week: the issuer has let it go by itself.
+  await run(
+    `UPDATE payments SET release_retry_at = NULL WHERE status = 'released' AND release_retry_at IS NOT NULL AND released_at <= ?${paymentId ? " AND id = ?" : ""}`,
+    week, ...(paymentId ? [paymentId] : []),
+  );
 }
 
 export async function failPayment(paymentId: string) {
@@ -623,39 +957,97 @@ export async function failPayment(paymentId: string) {
 /** Whose fault a refund was, kept with it for the Cases tab: 'blurbule' our mistake, 'nobody' a goodwill refund. */
 export type RefundFault = "artist" | "learner" | "blurbule" | "nobody";
 
-/** Gives money back on a card payment through Stripe (from Blurbule's balance), or as if it did in test mode. */
-async function refundAtStripe(p: Payment, cents: number, key: string) {
+/**
+ * Gives money back on a card payment through Stripe (from Blurbule's balance), or as if it did in test mode. Throws
+ * when Stripe doesn't take it. `again`: an earlier try may have gone through with its answer lost (past Stripe's 24
+ * hours of idempotency, too), so Stripe's refunds for the payment are looked through for it first.
+ */
+async function refundAtStripe(p: Payment, cents: number, key: string, again = false) {
   if (p.provider === "stripe" && p.provider_ref?.startsWith("pi:")) {
     if (!stripe) throw new Error("Stripe isn't set up here.");
-    await stripe.refunds.create({ payment_intent: p.provider_ref.slice(3), amount: cents }, { idempotencyKey: key });
+    const intentId = p.provider_ref.slice(3);
+    if (again) {
+      const made = (await stripe.refunds.list({ payment_intent: intentId, limit: 100 })).data.find((r) => r.metadata?.key === key);
+      if (made && made.status !== "failed" && made.status !== "canceled") return;
+    }
+    const r = await stripe.refunds.create({ payment_intent: intentId, amount: cents, metadata: { key, payment_id: p.id } }, { idempotencyKey: key });
+    if (r.status === "failed" || r.status === "canceled") throw new Error(`Stripe’s refund ${r.status}${r.failure_reason ? `: ${r.failure_reason}` : ""}.`);
     return;
   }
   if (p.provider === "paypal") throw new Error("A PayPal payment from before 2026-12-12: refund it in PayPal.");
+  // Test mode: a payment whose reference says so fails, so the retries can be tried (scripts and e2e tests only).
+  if (p.provider === "test" && p.provider_ref === "test-refund-fails") throw new Error("The refund was declined (test payment).");
 }
+
+/** The email a learner gets once their refund has gone through (refundPayment): what it was for, and what came back. */
+export type RefundMail = "learner_cancelled" | "no_show" | "missed_both";
+
+/** Minutes between tries of a refund Stripe didn't take: each run of the timer (every 5 minutes). */
+const REFUND_RETRY_MINUTES = 4;
+/** After this many failed tries our team is emailed (and reminded daily after that: lib/team-reminders.ts). */
+export const REFUND_ALERT_TRIES = 3;
 
 /**
  * Refunds a learner for a live session that won't go ahead, and the artist is paid nothing for it: a cancellation by
  * either side, the artist not joining, or a move no new time was chosen for. `amountCents`: how much goes back, all of
  * what's left when it's left out. What the artist owes for it (a cancellation fee) is charged by the caller. `memo`: the
- * line the artist reads in their earnings, which never says what a learner got back. Once per payment.
+ * line the artist reads in their earnings, which never says what a learner got back. `mail`: the email the learner gets
+ * once it has gone through. Once per payment.
+ *
+ * Written down as owed before Stripe is asked (refund_retries; the user, 2026-12-15: "Retry by itself, email the team").
+ * If Stripe doesn't take it, it's tried again by the timer every 5 minutes until it does (retryRefunds), our team is
+ * emailed after the 3rd failed try, and nothing says it's refunded until then: the payment, the learner's email and the
+ * artist's earnings change only once it has gone through. "done" when it has, "owed" when it's waiting to be tried
+ * again, "none" when there was nothing to refund.
  */
-export async function refundPayment(paymentId: string, reason: string, opts: { amountCents?: number; memo?: string; fault?: RefundFault } = {}) {
+export async function refundPayment(
+  paymentId: string,
+  reason: string,
+  opts: { amountCents?: number; memo?: string; fault?: RefundFault; mail?: RefundMail } = {},
+): Promise<"done" | "owed" | "none"> {
   const p = await getPayment(paymentId);
-  if (!p || p.status !== "paid") return;
+  if (!p || p.status !== "paid") {
+    await finishRetry(paymentId);
+    return "none";
+  }
   // Once per payment; a refund our team made before (a goodwill one) doesn't stop it, but only what's left goes back.
-  if (await one("SELECT 1 FROM refunds WHERE payment_id = ? AND admin_id IS NULL", p.id)) return;
+  if (await one("SELECT 1 FROM refunds WHERE payment_id = ? AND admin_id IS NULL", p.id)) {
+    await finishRetry(p.id);
+    return "none";
+  }
+  // What's owed, kept before anything else. One already waiting stays as it is, with its tries.
+  await run(
+    `INSERT INTO refund_retries (payment_id, amount_cents, reason, memo, fault, mail, attempts, last_error, next_at, created_at, done_at)
+     VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL)
+     ON CONFLICT (payment_id) DO UPDATE SET amount_cents = excluded.amount_cents, reason = excluded.reason, memo = excluded.memo,
+       fault = excluded.fault, mail = excluded.mail, attempts = 0, last_error = NULL, next_at = excluded.next_at,
+       created_at = excluded.created_at, done_at = NULL
+     WHERE refund_retries.done_at IS NOT NULL`,
+    p.id, opts.amountCents ?? null, reason, opts.memo ?? null, opts.fault ?? null, opts.mail ?? null, nowIso(), nowIso(),
+  );
+  const owed = (await one<{ attempts: number }>("SELECT attempts FROM refund_retries WHERE payment_id = ? AND done_at IS NULL", p.id))!;
   const left = p.total_cents - p.refunded_cents;
   const cents = Math.min(left, Math.max(0, opts.amountCents ?? left));
   const artistCents = await artistShareLeft(p);
-  if (cents > 0) await refundAtStripe(p, cents, `refund-${p.id}-${p.refunded_cents}-${cents}`);
+  if (cents > 0) {
+    try {
+      await refundAtStripe(p, cents, `refund-${p.id}-${p.refunded_cents}-${cents}`, owed.attempts > 0);
+    } catch (err) {
+      await refundFailed(p, cents, reason, err);
+      return "owed";
+    }
+  }
   // The reversal waits as long as the earning does, so a held earning and its reversal never land in different totals.
   const earning = (await one<{ at: string | null }>("SELECT MAX(available_at) AS at FROM ledger WHERE payment_id = ? AND type = 'earning'", p.id))?.at;
   const now = nowIso();
-  await tx(async () => {
-    const refunded = p.refunded_cents + cents;
+  const done = await tx(async () => {
+    // Finished once: a second try running at the same time (the timer, say) finds it done and changes nothing.
+    if (!Number((await run("UPDATE refund_retries SET done_at = ? WHERE payment_id = ? AND done_at IS NULL", now, p.id)).changes)) return false;
+    // Added to what was refunded by then: Stripe has given this much back, whatever else happened meanwhile.
     await run(
-      "UPDATE payments SET status = ?, refunded_cents = ?, refunded_at = ?, refund_reason = ? WHERE id = ? AND status = 'paid'",
-      refunded >= p.total_cents ? "refunded" : "paid", refunded, now, reason, p.id,
+      `UPDATE payments SET status = CASE WHEN refunded_cents + ? >= total_cents THEN 'refunded' ELSE status END, refunded_cents = refunded_cents + ?,
+              refunded_at = ?, refund_reason = ? WHERE id = ?`,
+      cents, cents, now, reason, p.id,
     );
     if (artistCents > 0) {
       await run(
@@ -668,11 +1060,87 @@ export async function refundPayment(paymentId: string, reason: string, opts: { a
     // Kept as a record even when nothing went back (a late cancel of a free session, say).
     if (cents > 0) {
       await run(
-        "INSERT INTO refunds (id, payment_id, amount_cents, artist_cents, reason, fault, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        newId(), p.id, cents, artistCents, reason, opts.fault ?? null, now,
+        "INSERT INTO refunds (id, payment_id, amount_cents, artist_cents, reason, fault, created_at, tax_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        newId(), p.id, cents, artistCents, reason, opts.fault ?? null, now, await refundTax(p, cents),
       );
     }
+    return true;
   });
+  if (!done) return "none";
+  // Now that it's gone through, the learner hears what came back.
+  if (opts.mail && p.kind === "live") {
+    const send = opts.mail === "learner_cancelled" ? mailLearnerCancelled : opts.mail === "no_show" ? mailNoShowRefund : mailMissedByBoth;
+    await send(p.ref_id).catch((err) => console.error(`[payments] Couldn't send the refund email for payment ${p.id}.`, err));
+  }
+  return cents > 0 ? "done" : "none";
+}
+
+/**
+ * The GST/HST part of a refund of `cents` of a payment: the same share of its tax as of what it cost
+ * (sales-tax.taxInRefund), and all that's left of the tax when the last of the payment goes back. Read inside the
+ * refund's transaction, before it's recorded.
+ */
+async function refundTax(p: Payment, cents: number) {
+  if (!(p.tax_cents > 0)) return 0;
+  const back = Number((await one<{ c: number }>("SELECT COALESCE(SUM(tax_cents), 0) AS c FROM refunds WHERE payment_id = ?", p.id))!.c);
+  const left = Math.max(0, p.tax_cents - back);
+  const refunded = Number((await one<{ c: number }>("SELECT COALESCE(SUM(amount_cents), 0) AS c FROM refunds WHERE payment_id = ?", p.id))!.c);
+  return refunded + cents >= p.total_cents ? left : Math.min(left, taxInRefund(p.tax_cents, cents, p.total_cents));
+}
+
+/** A refund that's no longer needed (refunded another way meanwhile) stops being tried. */
+async function finishRetry(paymentId: string) {
+  await run("UPDATE refund_retries SET done_at = ? WHERE payment_id = ? AND done_at IS NULL", nowIso(), paymentId);
+}
+
+/** Stripe didn't take a refund: tried again with the next run of the timer, and our team hears after the 3rd try. */
+async function refundFailed(p: Payment, cents: number, reason: string, err: unknown) {
+  const why = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+  console.error(`[payments] Refund of payment ${p.id} failed; trying again with the next run.`, err);
+  const r = await one<{ attempts: number }>(
+    "UPDATE refund_retries SET attempts = attempts + 1, last_error = ?, next_at = ? WHERE payment_id = ? AND done_at IS NULL RETURNING attempts",
+    why, new Date(Date.now() + REFUND_RETRY_MINUTES * 60_000).toISOString(), p.id,
+  );
+  if (r?.attempts !== REFUND_ALERT_TRIES) return;
+  const learner = (await one<{ name: string }>("SELECT name FROM users WHERE id = ?", p.user_id))?.name ?? "a learner";
+  await mailTeamAlert(
+    `A refund hasn’t gone through: ${formatUsd(cents)} to ${learner}`,
+    [
+      `Stripe didn’t take a refund of ${formatUsd(cents)} on ${await describePayment(p)} (${reason.charAt(0).toLowerCase()}${reason.slice(1)}), ${REFUND_ALERT_TRIES} times now. The last answer: ${why}`,
+      "It’s tried again every 5 minutes until Stripe takes it, and nothing tells the learner it’s refunded until then. If it keeps failing, refund it from its case file.",
+    ],
+    `/admin/cases/${p.id}`,
+    "orders",
+    { ref: p.id },
+  ).catch(() => {});
+}
+
+/**
+ * Refunds Stripe didn't take, tried again: every run of the timer (or only `paymentId`'s). Each goes ahead if one before
+ * it fails.
+ */
+export async function retryRefunds(paymentId?: string) {
+  const due = await all<{ payment_id: string; amount_cents: number | null; reason: string; memo: string | null; fault: RefundFault | null; mail: RefundMail | null }>(
+    `SELECT payment_id, amount_cents, reason, memo, fault, mail FROM refund_retries WHERE done_at IS NULL AND next_at <= ?${paymentId ? " AND payment_id = ?" : ""}
+      ORDER BY created_at LIMIT 20`,
+    nowIso(), ...(paymentId ? [paymentId] : []),
+  );
+  for (const r of due) {
+    if (timeUp()) break;
+    try {
+      await refundPayment(r.payment_id, r.reason, { amountCents: r.amount_cents ?? undefined, memo: r.memo ?? undefined, fault: r.fault ?? undefined, mail: r.mail ?? undefined });
+    } catch (err) {
+      console.error(`[payments] Trying the refund of payment ${r.payment_id} again failed.`, err);
+    }
+  }
+}
+
+/** Refunds owed that Stripe hasn't taken yet, for our team (team-reminders) and the case file: how many tries, and why. */
+export async function refundOwed(paymentId: string) {
+  return await one<{ attempts: number; last_error: string | null; created_at: string; amount_cents: number | null }>(
+    "SELECT attempts, last_error, created_at, amount_cents FROM refund_retries WHERE payment_id = ? AND done_at IS NULL",
+    paymentId,
+  );
 }
 
 /**
@@ -687,12 +1155,25 @@ export async function staffRefund(
   paymentId: string,
   input: { amountCents: number; artistCents: number; reason: string; adminId: string | null; removeAccess: boolean; artistFault?: boolean; artistNote?: string; fault?: RefundFault },
 ): Promise<{ ok: true; cents: number } | { error: string }> {
-  const p = await getPayment(paymentId);
+  let p = await getPayment(paymentId);
   if (!p || p.status !== "paid" || p.kind === "settle") return { error: "This payment can’t be refunded: it isn’t a completed sale." };
   const left = p.total_cents - p.refunded_cents;
   const cents = Math.round(input.amountCents);
   if (!(cents > 0) || cents > left) return { error: `Enter an amount from $0.01 to ${formatUsd(left)}, what’s left to refund.` };
-  const sent = !!p.transfer_ref && p.transfer_ref !== "none";
+  // Sent: the artist's share went out in a payout Wise accepted, or to what they owed. One still to go through (it
+  // failed on our side, or waits on a dispute) isn't: when the artist pays part of this refund it's stopped first, so
+  // that part is kept back from it rather than charged to them after (payouts.stopPayoutFor).
+  let sent = p.transfer_ref === "debt" || (!!p.transfer_ref && p.transfer_ref !== "none" && !p.transfer_ref.startsWith("wise:"));
+  if (p.transfer_ref?.startsWith("wise:")) {
+    const po = await one<{ status: string }>("SELECT status FROM payouts WHERE id = ?", p.transfer_ref.slice(5));
+    sent = !po || po.status === "sent" || po.status === "paid";
+    if (!sent && input.artistCents > 0) {
+      const stopped = await (await import("./payouts")).stopPayoutFor(p.id);
+      if (stopped === "pending") return { error: "The artist’s payout for this sale is being sent right now. Try again in a few minutes." };
+      sent = stopped === "sent";
+      p = (await getPayment(p.id))!;
+    }
+  }
   // Before they're paid, only what's left of their share can be kept back; after, they can owe up to what they were sent.
   const most = sent ? Math.max(0, p.expert_net_cents - (await one<{ c: number }>("SELECT COALESCE(SUM(artist_cents), 0) AS c FROM refunds WHERE payment_id = ?", p.id))!.c) : await artistShareLeft(p);
   const artistCents = Math.min(Math.max(0, Math.round(input.artistCents)), cents, most);
@@ -705,45 +1186,56 @@ export async function staffRefund(
     return { error: p.provider === "paypal" ? "This was paid with PayPal, before Blurbule stopped taking it: refund it in PayPal’s dashboard." : "Stripe didn’t accept the refund, so nothing changed. Try again, or refund it in Stripe’s dashboard." };
   }
   const earning = (await one<{ at: string | null }>("SELECT MAX(available_at) AS at FROM ledger WHERE payment_id = ? AND type = 'earning'", p.id))?.at;
-  const what = await describePayment(p);
+  // In the artist's words on their Earnings page and in their notice: "the tutorial “Soft glam”".
+  const sale = await paymentWords(p);
   const now = nowIso();
   const full = p.refunded_cents + cents >= p.total_cents;
-  await tx(async () => {
-    const refunded = p.refunded_cents + cents;
-    await run(
-      "UPDATE payments SET status = ?, refunded_cents = ?, refunded_at = ?, refund_reason = ? WHERE id = ? AND status = 'paid'",
-      full ? "refunded" : "paid", refunded, now, reason, p.id,
+  const pay = p;
+  const recorded = await tx(async () => {
+    const refunded = pay.refunded_cents + cents;
+    // Only from what was refunded when this started: a second click finds it changed and adds nothing more (Stripe had
+    // the same idempotency key, so the money went back once), so the artist isn't charged twice.
+    const changed = Number(
+      (await run(
+        "UPDATE payments SET status = ?, refunded_cents = ?, refunded_at = ?, refund_reason = ? WHERE id = ? AND status = 'paid' AND refunded_cents = ?",
+        full ? "refunded" : "paid", refunded, now, reason, pay.id, pay.refunded_cents,
+      )).changes,
     );
+    if (!changed) return false;
+    // An automatic refund still waiting to be tried again (refundPayment) isn't any more: our team refunded it by hand.
+    await run("UPDATE refund_retries SET done_at = ? WHERE payment_id = ? AND done_at IS NULL", now, pay.id);
     if (artistCents > 0) {
       await run(
         "INSERT INTO ledger (id, expert_id, payment_id, type, amount_cents, memo, available_at) VALUES (?, ?, ?, 'reversal', ?, ?, ?)",
         newId(), p.expert_id, p.id, -artistCents,
-        sent ? `Refund to a learner after you were paid: ${what}` : `Refund to a learner: ${what}`,
+        sent ? `A learner was refunded for ${sale} after you were paid` : `A learner was refunded for ${sale}`,
         sent || !earning || earning < now ? now : earning,
       );
     }
     if (!sent && await shareLeft(p.id) <= 0) await run("UPDATE payments SET transfer_ref = COALESCE(transfer_ref, 'none') WHERE id = ?", p.id);
     await run(
-      "INSERT INTO refunds (id, payment_id, amount_cents, artist_cents, reason, admin_id, removed_access, fault, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO refunds (id, payment_id, amount_cents, artist_cents, reason, admin_id, removed_access, fault, created_at, tax_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       newId(), p.id, cents, artistCents, reason, input.adminId, input.removeAccess && p.kind === "video" ? 1 : 0, input.fault ?? (input.artistFault ? "artist" : null), now,
+      await refundTax(pay, cents),
     );
     if (input.removeAccess && p.kind === "video") await run("DELETE FROM purchases WHERE payment_id = ?", p.id);
+    return true;
   });
+  if (!recorded) return { error: "This payment changed while you were refunding it, so nothing more was recorded. Refresh the page to see where it stands." };
   // Their fault, and everything went back: the card fee on the sale is theirs to pay too.
   const fee = input.artistFault && full ? processingFee(p.total_cents) : 0;
-  if (fee > 0) await chargeArtist(p.expert_id, { key: `refund-fee:${p.id}`, cents: fee, memo: `Card fee for a refund that was your fault: ${what}`, paymentId: p.id });
-  else if (sent && artistCents > 0) void collectArtistDebt(p.expert_id).catch((err) => console.error(`[payments] Charging artist ${p.expert_id}'s card failed.`, err));
-  void mailRefund(p.id, cents);
+  if (fee > 0) await chargeArtist(p.expert_id, { key: `refund-fee:${p.id}`, cents: fee, memo: `Card fee: a learner was refunded for ${sale}, and it was your fault`, paymentId: p.id });
+  else if (sent && artistCents > 0) await collectArtistDebt(p.expert_id).catch((err) => console.error(`[payments] Charging artist ${p.expert_id}'s card failed.`, err));
+  await mailRefund(p.id, cents).catch((err) => console.error(`[payments] Couldn't send the refund email for payment ${p.id}.`, err));
   if (artistCents > 0 || fee > 0) {
-    const sale = `${what.charAt(0).toLowerCase()}${what.slice(1)}`;
-    void notifyPayout(p.expert_id, {
+    await notifyPayout(p.expert_id, {
       title: sent ? `You owe ${formatUsd(artistCents + fee)} for a refund` : `${formatUsd(artistCents)} of a sale won’t be paid: a refund`,
       body: sent
         ? `A learner was refunded for ${sale} after you were paid, so ${formatUsd(artistCents + fee)} is charged to your card (or comes off your next payouts).`
         : `A learner was refunded for ${sale}, so ${formatUsd(artistCents)} of your share isn’t sent${fee ? `, and the ${formatUsd(fee)} card fee is charged to your card` : ""}.${input.artistNote ? ` ${input.artistNote}` : ""}`,
       path: "/studio/earnings",
       ref: p.id,
-    });
+    }).catch((err) => console.error(`[payments] Couldn't tell artist ${p.expert_id} about a refund.`, err));
   }
   return { ok: true, cents };
 }

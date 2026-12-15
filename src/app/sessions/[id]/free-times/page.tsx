@@ -39,7 +39,7 @@ async function FreeTimes({ params }: { params: PageProps<"/sessions/[id]/free-ti
       <h1 className="display display-2 text-ink">When are you free?</h1>
       <p className="lede mt-4 max-w-[40rem]">
         {artist.name} can’t make {when(b.starts_at)}. Tick every time you could do over the next {BOOKING_WINDOW_DAYS} days, by{" "}
-        {when(deadline)}. {artist.name} then has {MOVE_ANSWER_HOURS} hours to pick one, and that becomes your new time.
+        {when(deadline)}. {artist.name} then has up to {MOVE_ANSWER_HOURS} hours to pick one, and that becomes your new time.
       </p>
       <Countdown until={deadline} label="Time left to send your free times" className="mt-4" />
       <div className="mt-10">

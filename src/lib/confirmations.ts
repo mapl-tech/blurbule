@@ -23,7 +23,7 @@ export const CONFIRM_LINK_MINUTES = 30;
  * `many`: they still have side photos from before the one-photo set-up.
  */
 export function faceDeleteDetail(p: { learns: boolean; teaches: boolean }, many = false) {
-  const what = `your ${many ? "photos" : "photo"}, measurements, features, skin tone and skin type`;
+  const what = `your ${many ? "photos" : "photo"}, measurements, features, skin tone, undertone and skin type`;
   if (p.learns && p.teaches) {
     return `Permanently deletes ${what}, from both your profiles. You won’t see matches, and learners won’t find you, until you take a new one. Tutorials you’ve made or bought and your sessions stay in your account.`;
   }
@@ -73,7 +73,7 @@ export function changeWords(d: ChangeDetails, currentEmail: string) {
     case "face":
       return {
         subject: "Confirm deleting your face data",
-        asked: "You asked to delete your face photo and face data on Blurbule: your photo, measurements, features, skin tone and skin type.",
+        asked: "You asked to delete your face photo and face data on Blurbule: your photo, measurements, features, skin tone, undertone and skin type.",
         title: "Delete your face data?",
         button: "Delete my face data",
         until: "Until then, nothing is deleted.",

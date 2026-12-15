@@ -275,7 +275,10 @@ async function buildCase(r: Row, debts: Awaited<ReturnType<typeof artistDebts>>)
   // Their share kept back counts only when it was their fault: a session the learner cancelled just isn't paid.
   const artistAtFault = faults.has("artist") || d?.ruling === "artist";
   const kept = artistAtFault
-    ? ledger.filter((l) => l.type === "reversal" && l.amount_cents < 0 && !(payoutAt && payoutAt <= l.created_at)).reduce((s, l) => s - l.amount_cents, 0)
+    ? ledger
+        // Not the GST/HST on our fees (payments.applyArtistFeeTax), which isn't a refund.
+        .filter((l) => l.type === "reversal" && l.amount_cents < 0 && !l.charge_key?.startsWith("gst-fee:") && !(payoutAt && payoutAt <= l.created_at))
+        .reduce((s, l) => s - l.amount_cents, 0)
     : 0;
   const mine = debts.items.filter((i) => i.payment_id === r.id);
   const artistDue = mine.reduce((s, i) => s + i.cents, 0);

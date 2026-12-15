@@ -103,7 +103,7 @@ export function SkinToneFinder({
     try {
       prepared = await prepareImage(file);
     } catch {
-      if (mine === job.current) setNote({ tone: "error", text: "This photo couldn't be opened here. Try a JPEG or PNG." });
+      if (mine === job.current) setNote({ tone: "error", text: "This photo couldn’t be opened here. Try a JPG or PNG." });
       return;
     }
     if (mine !== job.current) return URL.revokeObjectURL(prepared.url);

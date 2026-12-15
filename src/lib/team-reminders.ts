@@ -1,11 +1,12 @@
 import "server-only";
-import { all, one } from "./db";
+import { all, one, run } from "./db";
 import { formatUsd } from "./money";
 import { claimReminder, forgetUnsent } from "./reminders";
 import { mailTeamAlert } from "./mails";
-import { describePayment, getPayment } from "./payments";
+import { describePayment, getPayment, REFUND_ALERT_TRIES } from "./payments";
 import { adminZone, formatInZone } from "./zones";
-import { HELD_WORDS, STOPPED_WORDS } from "./payouts";
+import { HELD_WORDS, PAYOUT_ALERT_TRIES, STOPPED_WORDS } from "./payouts";
+import { bankReasonWords } from "./disputes";
 import { FIX_HOURS } from "./booking-rules";
 import { REPORT_REASONS } from "./report-reasons";
 import { timeUp } from "./job-runs";
@@ -23,6 +24,8 @@ const HOUR = 3_600_000;
 const SAMPLES = "(SELECT id FROM users WHERE email LIKE '%@makemeup.test')";
 /** Before a bank's deadline for evidence: 3 days, 1 day and 6 hours before it, each once. */
 const DUE_STEPS = [72, 24, 6] as const;
+/** The Cases tab's bank disputes waiting for us, where each one's next step (check a fix, rule it) is a form in its row. */
+const WAITING_DISPUTES = "/admin/cases?d=waiting#cases";
 
 /** The daily reminder this is, counted from `since`: day-0 at once, day-1 after 24 hours, and so on. */
 const dayOf = (since: string, now: number) => Math.max(0, Math.floor((now - Date.parse(since)) / DAY));
@@ -37,15 +40,27 @@ function span(ms: number) {
 
 const EVERY_DAY = "We’ll remind you every 24 hours until it’s done.";
 
+/** A reminder whose email the service turned down is sent again, this long after. */
+const RESEND_MINUTES = 30;
+/** What a reminder whose email failed is renamed to (its step, then this and when), so its step can be claimed again. */
+const FAILED = ":failed-";
+
 /**
  * Claims one reminder for our team and emails it to the orders inbox. False when it went already (another run, or an
- * earlier day), so each goes once.
+ * earlier day), so each goes once. One the email service turned down is kept with its failed copy, renamed, and sent
+ * again RESEND_MINUTES later.
  */
 async function remind(r: { refId: string; step: string; deadline?: string | null; subject: string; paragraphs: string[]; path: string; footnote?: string; payment?: string | null }) {
+  const lately = new Date(Date.now() - RESEND_MINUTES * 60_000).toISOString();
+  if (await one("SELECT 1 FROM reminders WHERE kind = 'team' AND ref_id = ? AND starts_with(step, ?) AND created_at > ?", r.refId, `${r.step}${FAILED}`, lately)) return false;
   const id = await claimReminder({ kind: "team", refId: r.refId, userId: "team", step: r.step, deadline: r.deadline ?? null });
   if (!id) return false;
-  await mailTeamAlert(r.subject, r.paragraphs, r.path, "orders", { ref: r.payment ?? undefined, reminder: id, footnote: r.footnote ?? EVERY_DAY });
+  const went = await mailTeamAlert(r.subject, r.paragraphs, r.path, "orders", { ref: r.payment ?? undefined, reminder: id, footnote: r.footnote ?? EVERY_DAY });
   await forgetUnsent(id);
+  if (!went && await one("SELECT 1 FROM email_log WHERE reminder_id = ? AND status = 'failed'", id)) {
+    await run("UPDATE reminders SET step = ? WHERE id = ?", `${r.step}${FAILED}${Date.now()}`, id);
+    return false;
+  }
   return true;
 }
 
@@ -124,7 +139,8 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
     ) sent++;
   }
 
-  // Artists' fixes to bank-disputed tutorials, ready to check.
+  // Artists' fixes to bank-disputed tutorials, ready to check. The form to check one, like the one to rule a dispute, is
+  // on the Cases tab, in its row under Bank disputes: the link opens those waiting for us.
   for (const f of await all<{ id: string; payment_id: string; dispute_id: string; ready_at: string }>(
     `SELECT f.id, f.payment_id, f.dispute_id, f.ready_at FROM fix_requests f JOIN payments p ON p.id = f.payment_id
       WHERE f.dispute_id IS NOT NULL AND f.closed_at IS NULL AND f.ready_at IS NOT NULL AND ${real("p.user_id")}`,
@@ -133,11 +149,11 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
     const n = dayOf(f.ready_at, now);
     if (
       await remind({
-        refId: f.payment_id, step: `dispute-fix:day-${n}`, payment: f.payment_id, path: `/admin/cases/${f.payment_id}`,
+        refId: f.payment_id, step: `dispute-fix:day-${n}`, payment: f.payment_id, path: WAITING_DISPUTES,
         subject: `${n ? "Reminder: check" : "Check"} the artist’s fix to ${await about(f.payment_id)}`,
         paragraphs: [
           `The artist says they’ve fixed ${await about(f.payment_id)}, which a learner’s bank disputed. They said so ${span(now - Date.parse(f.ready_at))} ago.`,
-          "Watch it on the case file and say whether it’s right. If it is, send the bank the new video as evidence in Stripe’s dashboard.",
+          "Watch it, then say whether it’s right on the Cases tab, under Bank disputes. If it is, send the bank the new video as evidence in Stripe’s dashboard.",
         ],
       })
     ) sent++;
@@ -167,7 +183,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
           refId, step: `dispute-due:${due}h`, deadline: d.evidence_due_at, payment: d.payment_id, path,
           subject: `Bank dispute: evidence due in ${span(left)}, ${what}`,
           paragraphs: [
-            `A learner’s bank disputed ${what} (${formatUsd(d.amount_cents)}): “${(d.reason ?? "no reason given").replaceAll("_", " ")}”.`,
+            `A learner’s bank disputed ${what} (${formatUsd(d.amount_cents)}): ${bankReasonWords(d.reason)}.`,
             `Answer it with evidence in Stripe’s dashboard by ${at(d.evidence_due_at)}. If it isn’t answered by then, the bank decides without it.`,
             d.fixing ? "The artist is fixing the tutorial: once it’s fixed and you’ve checked it, send the new video as evidence." : "The case file has what you need: the checklists, the timeline, and the emails we sent.",
           ],
@@ -182,7 +198,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
       const n = first ? dayOf(first, now) : 0;
       if (
         await remind({
-          refId, step: `dispute-rule:day-${n}`, payment: d.payment_id, path,
+          refId, step: `dispute-rule:day-${n}`, payment: d.payment_id, path: WAITING_DISPUTES,
           subject: `${n ? "Reminder: rule" : "Rule"} the bank dispute on ${what}`,
           paragraphs: [
             `The bank ${d.outcome === "won" ? "decided for us" : "decided against us"} on the dispute of ${what} (${formatUsd(d.amount_cents)}). The site doesn’t decide whose it was: that’s yours to rule.`,
@@ -191,30 +207,57 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
               : d.outcome === "lost" && d.fix_outcome === "not_fixed"
                 ? ["The artist’s fix wasn’t right, so the rules make it theirs to pay."]
                 : []),
-            "Rule it on the case file: the learner’s, the artist’s, or nobody’s. Whoever owes it is charged once you have.",
+            "Rule it on the Cases tab, under Bank disputes: the learner’s (their account owes it), the artist’s (charged to their card), or our mistake (Blurbule pays).",
           ],
         })
       ) sent++;
     }
   }
 
-  // Payouts that keep failing on our side (Wise's balance, say): tried every hour, but someone needs to look.
+  // Payouts that keep failing on our side (Wise's balance, say): tried every hour at no cost, but someone needs to look.
+  // Our team is emailed at the 3rd failed try (payouts.send), then daily from here.
   for (const po of await all<{ id: string; expert_id: string; amount_cents: number; error: string | null; attempts: number; created_at: string; name: string }>(
     `SELECT po.id, po.expert_id, po.amount_cents, po.error, po.attempts, po.created_at, u.name
        FROM payouts po JOIN users u ON u.id = po.expert_id
-      WHERE po.status = 'failed' AND po.settled_at IS NULL AND COALESCE(po.error, '') NOT IN (?, ?) AND ${real("po.expert_id")}`,
+      WHERE po.status = 'failed' AND po.settled_at IS NULL AND po.attempts >= ? AND COALESCE(po.error, '') NOT IN (?, ?) AND ${real("po.expert_id")}`,
+    PAYOUT_ALERT_TRIES,
     HELD_WORDS,
     STOPPED_WORDS,
   )) {
     if (timeUp()) break;
     const n = dayOf(po.created_at, now);
+    if (n < 1) continue;
     if (
       await remind({
         refId: po.id, step: `payout:day-${n}`, path: "/admin/payments?show=attention#payouts",
-        subject: `${n ? "Reminder: a" : "A"} payout keeps failing: ${formatUsd(po.amount_cents)} to ${po.name}`,
+        subject: `Reminder: a payout keeps failing: ${formatUsd(po.amount_cents)} to ${po.name}`,
         paragraphs: [
-          `It’s been tried ${po.attempts} time${po.attempts === 1 ? "" : "s"} since ${at(po.created_at)}.${po.error ? ` The last answer: ${po.error}` : ""}`,
-          "It’s tried again every hour. If Wise’s balance is low, top it up; otherwise check it on the Payouts tab.",
+          `It’s been tried ${po.attempts} times since ${at(po.created_at)}.${po.error ? ` The last answer: ${po.error}` : ""}`,
+          "It’s tried again every hour, which costs nothing until it goes. If Wise’s balance is low, top it up; otherwise check it on the Payouts tab.",
+        ],
+      })
+    ) sent++;
+  }
+
+  // Refunds Stripe hasn't taken: tried every few minutes (payments.retryRefunds), and nothing tells the learner they're
+  // refunded until one goes. Our team is emailed at the 3rd failed try (payments.refundFailed), then daily from here.
+  for (const r of await all<{ payment_id: string; amount_cents: number | null; left_cents: number; attempts: number; last_error: string | null; created_at: string; learner: string | null }>(
+    `SELECT rr.payment_id, rr.amount_cents, p.total_cents - p.refunded_cents AS left_cents, rr.attempts, rr.last_error, rr.created_at, u.name AS learner
+       FROM refund_retries rr JOIN payments p ON p.id = rr.payment_id LEFT JOIN users u ON u.id = p.user_id
+      WHERE rr.done_at IS NULL AND rr.attempts >= ? AND ${real("p.user_id")}`,
+    REFUND_ALERT_TRIES,
+  )) {
+    if (timeUp()) break;
+    const n = dayOf(r.created_at, now);
+    if (n < 1) continue;
+    const what = await about(r.payment_id);
+    if (
+      await remind({
+        refId: r.payment_id, step: `refund:day-${n}`, payment: r.payment_id, path: `/admin/cases/${r.payment_id}`,
+        subject: `Reminder: a refund hasn’t gone through: ${formatUsd(r.amount_cents ?? r.left_cents)} to ${r.learner ?? "a learner"}`,
+        paragraphs: [
+          `Stripe hasn’t taken the refund on ${what}: it’s been tried ${r.attempts} times since ${at(r.created_at)}.${r.last_error ? ` The last answer: ${r.last_error}` : ""}`,
+          "It’s tried again every 5 minutes, and nothing tells the learner it’s refunded until it goes. The artist’s pay for it waits meanwhile. If it keeps failing, refund it from its case file.",
         ],
       })
     ) sent++;

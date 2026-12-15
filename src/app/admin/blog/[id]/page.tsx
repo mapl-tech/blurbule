@@ -58,7 +58,7 @@ async function EditPost({ params }: { params: PageProps<"/admin/blog/[id]">["par
         <aside className="flex flex-col gap-8 lg:sticky lg:top-24 lg:self-start" aria-label="Approve">
           {post.status === "draft" ? (
             problems.length ? (
-              <p className="notice notice-warn">Fix what&apos;s listed under the post, save, and you can approve it.</p>
+              <p className="notice notice-warn">Fix what’s listed under the post, save, and you can approve it.</p>
             ) : (
               <div className="flex flex-col gap-4">
                 <h3 className="display display-4 text-ink">Approve it</h3>

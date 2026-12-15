@@ -33,9 +33,28 @@ export type RefundLimits = {
   sent: boolean;
 };
 
+/** The Wise payout the artist's share went into, if it did (payouts.ts marks the sale 'wise:<payout id>'). */
+async function payoutOf(p: Payment) {
+  return p.transfer_ref?.startsWith("wise:")
+    ? await one<{ sent_at: string | null; status: string }>("SELECT sent_at, status FROM payouts WHERE id = ?", p.transfer_ref.slice(5))
+    : undefined;
+}
+
+/**
+ * Whether the artist's share counts as sent, as staffRefund counts it: it went to what they owed, or out in a payout Wise
+ * has accepted. One that hasn't gone through yet (it failed on our side, or waits on a bank dispute) is stopped when the
+ * artist pays part of a refund, so that part is kept back from it rather than charged to them.
+ */
+async function shareSent(p: Payment) {
+  if (!p.transfer_ref || p.transfer_ref === "none") return false;
+  if (!p.transfer_ref.startsWith("wise:")) return true;
+  const po = await payoutOf(p);
+  return !po || po.status === "sent" || po.status === "paid";
+}
+
 /** The same numbers staffRefund uses, so what the form shows is what happens. */
 export async function refundLimits(p: Payment): Promise<RefundLimits> {
-  const sent = !!p.transfer_ref && p.transfer_ref !== "none";
+  const sent = await shareSent(p);
   const taken = (await one<{ c: number }>("SELECT COALESCE(SUM(artist_cents), 0) AS c FROM refunds WHERE payment_id = ?", p.id))!.c;
   return {
     left: p.status === "paid" ? Math.max(0, p.total_cents - p.refunded_cents) : 0,
@@ -71,12 +90,16 @@ async function paidFacts(p: Payment, openProblem: boolean, tz: string): Promise<
     { label: "Card processing, artist’s half", value: `−${formatUsd(artistCard)}` },
     { label: "Artist’s share", value: formatUsd(p.expert_net_cents), strong: true },
     { label: "Blurbule keeps (both service fees)", value: formatUsd(p.user_fee_cents + p.expert_fee_cents) },
-    { label: "Stripe keeps (card processing)", value: formatUsd(learnerCard + artistCard) },
+    { label: "Card processing, for Stripe’s fees", value: formatUsd(learnerCard + artistCard) },
   ];
   let artistPay: string;
-  if (p.transfer_ref && p.transfer_ref !== "none") {
-    const po = p.payout_id ? await one<{ sent_at: string | null; status: string }>("SELECT sent_at, status FROM payouts WHERE id = ?", p.payout_id) : undefined;
-    artistPay = po?.sent_at ? `Sent to the artist ${shortDay(po.sent_at, tz)} by Wise` : "Sent to the artist";
+  if (p.transfer_ref === "debt") {
+    artistPay = "Went to what the artist owed Blurbule";
+  } else if (p.transfer_ref && p.transfer_ref !== "none") {
+    const po = await payoutOf(p);
+    if (po?.status === "sending") artistPay = "Being sent to the artist by Wise";
+    else if (po && po.status !== "sent" && po.status !== "paid") artistPay = "Not sent yet: its payout hasn’t gone through";
+    else artistPay = po?.sent_at ? `Sent to the artist ${shortDay(po.sent_at, tz)} by Wise` : "Sent to the artist";
   } else if (p.transfer_ref === "none") {
     artistPay = "Not sent: refunded";
   } else if (openProblem) {

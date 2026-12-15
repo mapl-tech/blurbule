@@ -2,6 +2,7 @@ import "server-only";
 import { one } from "./db";
 import { PROBLEM_MOVED_SQL } from "./report-moved";
 import { HELD_WORDS, STOPPED_WORDS } from "./payouts";
+import { LINK_TO_CHECK_SQL } from "./affiliate";
 import type { AdminTabCounts } from "@/components/admin/AdminTabs";
 
 /**
@@ -27,6 +28,8 @@ export type AdminCounts = {
   drafts: number;
   /** Newsletter issues waiting for approval: nothing is sent until one is approved. */
   issue: number;
+  /** Store links to open by hand (the store turned the checker away), once for each page and product. */
+  links: number;
 };
 
 const count = async (sql: string, ...params: string[]) => (await one<{ n: number }>(sql, ...params))?.n ?? 0;
@@ -78,6 +81,10 @@ export async function adminCounts(): Promise<AdminCounts> {
     hidden: await count("SELECT COUNT(*) AS n FROM expert_profiles WHERE hidden_at IS NOT NULL AND left_at IS NULL"),
     drafts: await count("SELECT COUNT(*) AS n FROM blog_posts WHERE status = 'draft'"),
     issue,
+    links: await count(
+      `SELECT COUNT(*) AS n FROM (SELECT DISTINCT p.clean_url, lower(p.brand), lower(p.name), lower(COALESCE(p.shade, ''))
+         FROM look_products p JOIN looks l ON l.id = p.look_id WHERE ${LINK_TO_CHECK_SQL}) x`,
+    ),
   };
 }
 
@@ -91,5 +98,6 @@ export function tabCounts(c: AdminCounts): AdminTabCounts {
     reports: c.reports + c.reportFixes + c.reported,
     blog: c.drafts,
     newsletter: c.issue,
+    affiliates: c.links,
   };
 }

@@ -26,7 +26,7 @@ async function Verify({ searchParams }: { searchParams: PageProps<"/verify-email
     title = "Your email is confirmed";
     body = (
       <>
-        <p className="lede mt-4">{!user || user.learns ? "You're all set to unlock tutorials and book live sessions." : "You're all set. Booking and payout news will land in your inbox."}</p>
+        <p className="lede mt-4">{!user || user.learns ? "You’re all set to unlock tutorials and book live sessions." : "You’re all set. Booking and payout news will land in your inbox."}</p>
         <div className="mt-8">{next("Continue")}</div>
       </>
     );
@@ -34,7 +34,7 @@ async function Verify({ searchParams }: { searchParams: PageProps<"/verify-email
     title = "Your new email address is set";
     body = (
       <>
-        <p className="lede mt-4">{user ? `We'll send everything to ${user.email} from now on.` : "We'll send everything there from now on. Log in with your new address."}</p>
+        <p className="lede mt-4">{user ? `We’ll send everything to ${user.email} from now on.` : "We’ll send everything there from now on. Log in with your new address."}</p>
         <div className="mt-8">{next("Continue")}</div>
       </>
     );
@@ -76,7 +76,7 @@ async function Verify({ searchParams }: { searchParams: PageProps<"/verify-email
     body = (
       <>
         <p className="lede mt-4">
-          {user ? "Your email is already confirmed, so there's nothing more to do." : `Confirmation links work for ${VERIFY_DAYS} days. Log in and we can send you a new one.`}
+          {user ? "Your email is already confirmed, so there’s nothing more to do." : `Confirmation links work for ${VERIFY_DAYS} days. Log in and we can send you a new one.`}
         </p>
         <div className="mt-8">{next("Continue")}</div>
       </>

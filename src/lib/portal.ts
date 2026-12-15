@@ -57,10 +57,15 @@ export const ARTIST_PORTAL = "Artist portal";
  */
 /** SQL: a notice with its own words (notifyPayout) that's about the learner side: their payments, receipts and tutorials. */
 const LEARNER_NOTICE_SQL = "(n.kind = 'payout' AND (COALESCE(n.path, '') LIKE '/payments%' OR COALESCE(n.path, '') LIKE '/looks/%' OR COALESCE(n.path, '') LIKE '/library%'))";
+/**
+ * SQL: our team acting on someone's whole account (lib/admin-moderate.ts: suspended, back to normal, a face photo to take
+ * again), which a learner sees too. The rest of our team's notices are about an artist's looks or page.
+ */
+const ACCOUNT_NOTICE_SQL = "(n.kind = 'moderation' AND n.look_id IS NULL AND (COALESCE(n.path, '') = '/account' OR COALESCE(n.path, '') = '/start'))";
 export const noticeSideSql = (side: Side) =>
   side === "artist"
     ? `((n.kind IN ('look_verified','look_changes','payout','look_video','moderation') AND NOT ${LEARNER_NOTICE_SQL}) OR EXISTS (SELECT 1 FROM bookings nb WHERE nb.id = n.booking_id AND nb.expert_id = n.user_id))`
-    : `(n.kind = 'new_match' OR ${LEARNER_NOTICE_SQL} OR EXISTS (SELECT 1 FROM bookings nb WHERE nb.id = n.booking_id AND nb.user_id = n.user_id))`;
+    : `(n.kind = 'new_match' OR ${LEARNER_NOTICE_SQL} OR ${ACCOUNT_NOTICE_SQL} OR EXISTS (SELECT 1 FROM bookings nb WHERE nb.id = n.booking_id AND nb.user_id = n.user_id))`;
 
 /**
  * The link to the other side: the switch for someone on both, else joining it (none for staff). A learner's menu has no
@@ -95,7 +100,7 @@ export const getPortal = cache(async (userId: string, side: Side, both = false, 
       main: [
         { href: "/studio", label: "Overview", icon: "home" },
         { href: "/studio/looks", label: "Looks", icon: "looks" },
-        { href: "/sessions", label: "Sessions", icon: "sessions", count: c.sessions, countLabel: "upcoming" },
+        { href: "/sessions", label: "Live sessions", icon: "sessions", count: c.sessions, countLabel: "upcoming" },
         { href: "/studio/live", label: "Availability", icon: "calendar" },
         { href: "/studio/earnings", label: "Earnings", icon: "coins" },
         { href: "/studio/payouts", label: "Payouts", icon: "bank" },
@@ -131,12 +136,12 @@ export const getPortal = cache(async (userId: string, side: Side, both = false, 
       { href: "/browse", label: "Browse", icon: "browse" },
       { href: "/saved", label: "Saved", icon: "saved" },
       { href: "/library", label: "Library", icon: "library" },
-      { href: "/sessions", label: "Sessions", icon: "sessions", count: c.sessions, countLabel: "upcoming" },
+      { href: "/sessions", label: "Live sessions", icon: "sessions", count: c.sessions, countLabel: "upcoming" },
       { href: "/payments", label: "Payments", icon: "payments" },
       { href: "/notifications", label: "Notifications", icon: "bell", count: c.unread, countLabel: "new" },
     ],
     you,
-    // Saved is a tab because the deck's Save sends cards flying into it; Sessions waits under More, its count on the badge.
+    // Saved is a tab because the deck's Save sends cards flying into it; Live sessions waits under More, its count on the badge.
     // Browse is a tab too (the user, 2026-12-12); a sixth tab squeezes the labels, so Library moves under More.
     tabs: ["/portal", "/matches", "/browse", "/saved"],
     other,

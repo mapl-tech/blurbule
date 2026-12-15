@@ -11,7 +11,8 @@ import {
   canJoin,
   cancelPreview,
   hasStarted,
-  hasEnded,
+  stillOn,
+  inOvertime,
   bookingLabel,
   beforeCutoff,
   canReschedule,
@@ -35,8 +36,9 @@ import {
   MOVE_ANSWER_HOURS,
 } from "@/lib/bookings";
 import { getPayment } from "@/lib/payments";
-import { EXPERT_FEE_RATE, formatUsd } from "@/lib/money";
-import { CANCEL_PERCENT, NO_SHOW_FEE_PERCENT, REPORT_HOURS, cancelFee, noShowFee } from "@/lib/booking-rules";
+import { EXPERT_FEE_RATE, formatUsd, withCardFee } from "@/lib/money";
+import { taxLabel } from "@/lib/sales-tax";
+import { CANCEL_PERCENT, NO_SHOW_FEE_PERCENT, REPORT_HOURS, lengthWords } from "@/lib/booking-rules";
 import { shareState } from "@/lib/payouts";
 import { shareWords } from "@/lib/share-words";
 import { canReport, reportDeadline, reportFor } from "@/lib/problem-reports";
@@ -52,7 +54,9 @@ import { SessionAfterForm, SessionReadyForm } from "@/components/Checklists";
 import { Countdown } from "@/components/Countdown";
 import { ZoneFirst } from "@/components/ZoneFirst";
 import { CheckCircle, Cross } from "@/components/icons";
-import { BackLink, PageSkeleton, formatWhen } from "@/components/ui";
+import { BackLink, BeforeAfter, PageSkeleton, formatWhen } from "@/components/ui";
+import { changedSince, getSnapshot } from "@/lib/snapshots";
+import { CARD_WORKS, TAX_GIVEN } from "@/lib/card-sql";
 
 export const metadata = { title: "Live session" };
 
@@ -110,7 +114,9 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
   const autoRefund = payment ? !!await one("SELECT 1 FROM refunds WHERE payment_id = ? AND admin_id IS NULL", payment.id) : false;
   // What came out of the artist's share in refunds our team made on the admin page.
   const staffTaken = payment ? ((await one<{ c: number }>("SELECT COALESCE(SUM(artist_cents), 0) AS c FROM refunds WHERE payment_id = ? AND admin_id IS NOT NULL", payment.id))?.c ?? 0) : 0;
-  const upcoming = b.status === "confirmed" && !hasEnded(b);
+  // Still to come or under way, running over included (the artist finishes the look: the user, 2026-12-15).
+  const upcoming = stillOn(b);
+  const overtime = inOvertime(b);
   const started = hasStarted(b);
   const joinable = canJoin(b, isExpert ? "artist" : viewer === "learner" ? "learner" : undefined);
   // Past the minutes to join, for whoever wasn't there (the user, 2026-12-13): the learner gets it as a recording.
@@ -140,16 +146,25 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
   const notBooked = b.status === "not_confirmed" || b.status === "withdrawn";
   // Not booked after all: whether the learner can choose another time with the same artist.
   const rebook =
-    viewer === "learner" && notBooked && !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1 AND hidden_at IS NULL", b.expert_id);
+    viewer === "learner" &&
+    notBooked &&
+    !!(await one(
+      `SELECT 1 FROM expert_profiles e JOIN users u ON u.id = e.user_id WHERE e.user_id = ? AND e.live_enabled = 1 AND e.hidden_at IS NULL AND u.suspended_at IS NULL AND ${CARD_WORKS("e")} AND ${TAX_GIVEN("e")}`,
+      b.expert_id,
+    ));
+  // Its look's booking page while it's taught live, else the artist's list of the looks they teach live.
+  const rebookHref = rebook ? await bookAgainHref(b.id, b.expert_id) : "";
+  // The learner wasn't free at another time (they said so), rather than not answering in time.
+  const saidNotFree = !!b.move_lapsed_at && !!(await one("SELECT 1 FROM events WHERE subject = 'booking' AND subject_id = ? AND kind = 'learner_not_free'", b.id));
+  // The artist confirmed, but the learner's card was declined when it was charged (answerRequest): not a no from the artist.
+  const cardFailed = b.status === "not_confirmed" && !!(await one("SELECT 1 FROM events WHERE subject = 'booking' AND subject_id = ? AND kind = 'card_failed'", b.id));
   const total = payment ? formatUsd(payment.total_cents) : "";
   const segments = await all<{ file_id: string; path: string }>(
     "SELECT r.file_id, f.path FROM recordings r JOIN files f ON f.id = r.file_id WHERE r.booking_id = ? ORDER BY r.created_at",
     b.id,
   );
-  // The fees, as they'd be: cancelling more than 24 hours before, and an artist's no-show (lib/booking-rules.ts).
-  const priced = payment ?? { price_cents: 0, total_cents: 0 };
   // The artist's checklists (lib/checklists.ts): they say they're ready before joining, and tick off the session after.
-  const sessionOn = b.status === "confirmed" && !hasEnded(b);
+  const sessionOn = upcoming;
   const ready = isExpert && sessionOn ? await readyToTeach(b.id) : true;
   const wentAhead = b.status === "completed" || b.status === "no_show_user";
   const afterDue = wentAhead && await afterChecklistDue(b.id);
@@ -165,22 +180,29 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
   const checked = payment && viewer === "learner" ? await learnerCheck(payment.id) : null;
   const artistFault = b.status === "cancelled_by_expert" || b.status === "cancelled_by_expert_late" || b.status === "no_show_expert";
   // The look it's booked for (the user, 2026-12-12), and its products: the learner gets them once the session is
-  // scheduled, that is confirmed by the artist, and keeps them after.
-  const look = b.look_id ? await one<{ id: string; title: string }>("SELECT id, title FROM looks WHERE id = ?", b.look_id) : undefined;
+  // scheduled, that is confirmed by the artist, and keeps them after. Both as the learner booked it (lib/snapshots.ts;
+  // the user, 2026-12-15, after Etsy): the artist may have changed the look since, and teaches the version booked.
+  // Sessions booked before versions were kept show the look as it is now.
+  const booked = await getSnapshot(b.snapshot_id);
+  const current = b.look_id ? await one<{ id: string; title: string }>("SELECT id, title FROM looks WHERE id = ?", b.look_id) : undefined;
+  const look = booked ? { id: booked.look_id, title: booked.title } : current;
   const scheduled = ["confirmed", "completed", "no_show_user"].includes(b.status);
-  const products = look && scheduled ? await getProducts(look.id) : [];
+  const products = !scheduled ? [] : booked ? booked.products : current ? await getProducts(current.id) : [];
+  // Changed since: the artist (and our team) hear it's the booked version to teach, while the session is still to come.
+  const changed = !!booked && viewer !== "learner" && (await changedSince(booked));
+  const toCome = ["requested", "confirmed"].includes(b.status);
 
   return (
     <div className="container-page max-w-[760px] pt-6 md:pt-10">
       <BackLink href="/sessions">All sessions</BackLink>
-      {sp.booked && (
+      {sp.booked && viewer === "learner" && b.status === "confirmed" && (
         <p className="notice notice-success mb-6" role="status">
           It’s a date. You’re booked, and it’s saved under Sessions.
         </p>
       )}
       {sp.requested && requested && viewer === "learner" && (
         <p className="notice notice-success mb-6" role="status">
-          Request sent. {total} is held on your card, not charged, until {other.name} confirms.
+          Request sent. {total} is reserved on your card, not charged, until {other.name} confirms.
         </p>
       )}
       {sp.withdrawn && viewer === "learner" && (
@@ -237,8 +259,17 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
       <span className={b.status === "confirmed" && !moving ? "chip chip-strong" : "chip"}>{bookingLabel(b, viewer)}</span>
       <h1 className="display display-2 mt-4 text-ink">{look ? `${look.title}, live with ${other.name}` : `Live session with ${other.name}`}</h1>
       <p className="lede mt-3">
-        {when(b.starts_at)}, for {b.minutes} minutes
+        {when(b.starts_at)}, for {lengthWords(b.minutes)}
       </p>
+      {changed && toCome && viewer === "artist" ? (
+        <p className="notice notice-warn mt-5" role="note">
+          You’ve changed this look since {other.name} booked it. Teach it as they booked it:{" "}
+          <a href="#look-h" className="link font-semibold">
+            see the look as booked
+          </a>
+          .
+        </p>
+      ) : null}
 
       <div className="mt-10 flex flex-col gap-10">
         {requested && answerBy && (
@@ -267,7 +298,7 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                 <Countdown until={answerBy} label="Time left for the artist to confirm" className="self-start" />
                 <p className="max-w-[36rem] text-body text-ink-2">
                   {viewer === "learner"
-                    ? `${other.name} has until ${when(answerBy)} to confirm this time, and nobody else can book it meanwhile. ${total} is reserved on your card, not charged. If ${other.name} can’t make it, it’s released and you can choose another time.`
+                    ? `${other.name} has until ${when(answerBy)} to confirm this time, and nobody else can book it meanwhile. ${total} is reserved on your card, not charged. If ${other.name} can’t make it, or doesn’t answer in time, it’s released and you can choose another time.`
                     : `${other.name} has until ${when(answerBy)} to confirm it. The payment is reserved on the learner’s card, not charged.`}
                 </p>
                 {viewer === "learner" && (
@@ -285,21 +316,29 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                 ? viewer === "learner"
                   ? "You withdrew this request"
                   : `${isExpert ? other.name : "The learner"} withdrew this request`
+                : cardFailed
+                  ? viewer === "learner"
+                    ? "Your card couldn’t be charged"
+                    : `${isExpert ? `${other.name}’s` : "The learner’s"} card couldn’t be charged`
                 : viewer === "learner"
-                  ? `${other.name} didn’t confirm this time`
+                  ? b.declined_reason === "look"
+                    ? `${look ? `“${look.title}”` : "This look"} can’t be booked live right now`
+                    : b.declined_reason === "artist"
+                      ? `${other.name} isn’t taking live sessions right now`
+                      : `${other.name} didn’t confirm this time`
                   : "Not confirmed"}
             </h2>
             <p className="max-w-[36rem] text-body text-ink-2">
               {viewer === "learner"
-                ? "Nothing was charged, and the amount reserved on your card has been released. It can take a few days to disappear from your statement."
+                ? `${cardFailed ? `${other.name} confirmed this time, but your card was declined when we charged it, so it isn’t booked. ` : ""}Nothing was charged, and the amount reserved on your card has been released. It can take a few days to disappear from your statement.`
                 : isExpert
                   ? `It wasn’t booked, so ${other.name} wasn’t charged and the time is open again.`
                   : "It wasn’t booked, so the learner wasn’t charged."}
             </p>
             {viewer === "learner" &&
               (rebook ? (
-                <Link href={`/experts/${b.expert_id}/book${b.look_id ? `?look=${b.look_id}` : ""}`} className="btn btn-primary self-start">
-                  Choose another time
+                <Link href={rebookHref} className="btn btn-primary self-start">
+                  {rebookHref.includes("?look=") ? "Choose another time" : `See what ${other.name} teaches live`}
                 </Link>
               ) : (
                 <Link href="/matches" className="btn btn-secondary self-start">
@@ -342,9 +381,15 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                 <Countdown until={timesDue} label="Time left for the learner to send free times" className="self-start" />
                 <p className="max-w-[36rem] text-body text-ink-2">
                   {isExpert
-                    ? `${other.name} has until ${when(timesDue)} to send the times they’re free. Then you have ${MOVE_ANSWER_HOURS} hours to pick one, never later than ${cutoff}. If they’re not free at another time, the booked time stands, and you keep it or cancel it.`
+                    ? `${other.name} has until ${when(timesDue)} to send the times they’re free. Then you have ${MOVE_ANSWER_HOURS} hours to pick one, never later than ${cutoff}. If they’re not free at another time, or don’t send any in time, the booked time stands, and you keep it or cancel it.`
                     : `The artist can’t make it. The learner has until ${when(timesDue)} to send the times they’re free.`}
                 </p>
+                {/* They can still cancel meanwhile, under the usual rules (cancelBooking): only more than 24 hours before. */}
+                {isExpert && cancelPreview(b, "expert", payment).allowed && (
+                  <div className="border-t border-line pt-5">
+                    <CancelSessionForm bookingId={b.id} label="Cancel it instead" consequence={cancelPreview(b, "expert", payment).message} />
+                  </div>
+                )}
               </>
             )}
           </section>
@@ -363,7 +408,7 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                   <p className="mt-2 max-w-[36rem] text-body text-ink-2">
                     {other.name} sent the times they’re free. Pick one by {when(pickDue)} and the session moves there for good. If
                     none works, cancel it. If you don’t pick one in time, it counts as you cancelling: {other.name} gets everything
-                    back, and you owe the {formatUsd(cancelFee(priced).total)} cancellation fee.
+                    back, and you owe the cancellation fee.
                   </p>
                 </div>
                 <ZoneFirst current={user.timezone} confirmedBefore={!!user.timezone_set_at} before="before you pick a new time">
@@ -418,7 +463,14 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
           <section className="card flex flex-col gap-4 p-6 md:p-8" aria-label="Joining">
             {joinable && ready ? (
               <>
-                <p className="display display-4 text-ink">Your session room is open. Come on in.</p>
+                <p className="display display-4 text-ink">{viewer === "other" ? "The session room is open." : "Your session room is open. Come on in."}</p>
+                {overtime && (
+                  <p className="max-w-[36rem] text-body text-ink-2">
+                    {isExpert
+                      ? "The booked time is up. If the look isn’t finished, come back in and finish it."
+                      : `The booked time is up, but ${other.name} is still finishing the look.${viewer === "learner" ? " Come back in to see the rest." : ""}`}
+                  </p>
+                )}
                 {away && (
                   <p className="max-w-[36rem] text-body text-ink-2">
                     {isExpert
@@ -433,9 +485,12 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                     {`${other.name} didn’t join within ${JOIN_GRACE_MINUTES} minutes, so carry on with the look: it’s recorded for them, and you’re paid in full.`}
                   </p>
                 )}
-                <Link href={`/sessions/${b.id}/room`} className="btn btn-primary btn-lg self-start">
-                  Join session
-                </Link>
+                {/* Only the two of them can go in: the room isn't open to our team (room/page.tsx). */}
+                {viewer !== "other" && (
+                  <Link href={`/sessions/${b.id}/room`} className="btn btn-primary btn-lg self-start">
+                    Join session
+                  </Link>
+                )}
               </>
             ) : joinable ? (
               <p className="text-body text-ink">
@@ -458,7 +513,7 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                 <p className="text-body text-ink">
                   {away && viewer === "learner"
                     ? `You said you can’t make it, so ${other.name} records the session for you. It’ll be here once it’s over.`
-                    : `The room opens ${JOIN_EARLY_MINUTES} minutes before the start. Come back then and press Join session.`}
+                    : `The room opens ${JOIN_EARLY_MINUTES} minutes before the start.${viewer === "other" ? "" : " Come back then and press Join session."}`}
                 </p>
                 {away && (
                   <p className="max-w-[36rem] text-small text-ink-2">
@@ -479,7 +534,7 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
             )}
             <p className="text-small text-ink-2">
               {isExpert
-                ? `You both have ${JOIN_GRACE_MINUTES} minutes from the start to join. If you’re not there, ${other.name} gets everything back and you owe the no-show fee. If ${other.name} isn’t, carry on with the look: it’s recorded for them, and you’re paid in full.`
+                ? `You both have ${JOIN_GRACE_MINUTES} minutes from the start to join. If you’re not there and ${other.name} is, ${other.name} gets everything back and you owe the no-show fee. If ${other.name} isn’t, carry on with the look: it’s recorded for them, and you’re paid in full.`
                 : viewer === "learner"
                   ? `You both have ${JOIN_GRACE_MINUTES} minutes from the start to join. If you’re not there, the session goes ahead as a recording for you, with no refund.`
                   : `Both have ${JOIN_GRACE_MINUTES} minutes from the start to join. A learner who isn’t there gets it as a recording.`}{" "}
@@ -488,6 +543,31 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
             {viewer !== "other" && <TroubleJoining bookingId={b.id} other={other.name} open={!!sp.trouble} />}
           </section>
         )}
+
+        {booked ? (
+          <section className="card p-5 md:p-6" aria-labelledby="look-h">
+            <h2 id="look-h" className="display display-4 text-ink">
+              {viewer === "learner" ? "The look you booked" : viewer === "artist" ? `The look ${other.name} booked` : "The look as booked"}
+            </h2>
+            <p className="mt-1 text-small text-ink-2">
+              {/* "Teach it" only while it's still to come; products show once it's confirmed. */}
+              {viewer === "learner"
+                ? `As it was when you booked.${toCome ? ` It’s the look ${other.name} teaches you, even if they change it later.` : ""}`
+                : viewer === "artist"
+                  ? !toCome
+                    ? "As it was when they booked."
+                    : changed
+                      ? `You’ve changed this look since. Teach it as it was when they booked: these photos${products.length > 0 ? ", and the products below" : ""}.`
+                      : "Teach it as it was when they booked, even if you change the look later."
+                  : changed
+                    ? "The artist has changed this look since it was booked."
+                    : "As it was when the learner booked."}
+            </p>
+            <div className="mt-4 max-w-[22rem]">
+              <BeforeAfter before={booked.photo_before} after={booked.photo_front} name={viewer === "learner" ? other.name : viewer === "artist" ? "You" : "The artist"} size="sm" />
+            </div>
+          </section>
+        ) : null}
 
         {products.length > 0 && (
           <section className="card p-5 md:p-6" aria-labelledby="products-h">
@@ -539,7 +619,7 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
         {b.status === "no_show_both" && (
           <section className="card flex flex-col gap-4 p-6 md:p-8" aria-labelledby="missed-h">
             <h2 id="missed-h" className="display display-4 text-ink">
-              Neither of you joined
+              {viewer === "other" ? "Neither of them joined" : "Neither of you joined"}
             </h2>
             <p className="max-w-[36rem] text-body text-ink-2">
               {viewer === "learner"
@@ -585,7 +665,9 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
             {/* Not booked after all: the hold was let go. */}
             {payment.status === "released" ? (
               <p className="max-w-[28rem] text-body text-ink-2">
-                {isExpert ? "It wasn’t booked, so there’s nothing to pay out." : "Nothing was charged, and the amount reserved on your card has been released."}
+                {isExpert
+                  ? "It wasn’t booked, so there’s nothing to pay out."
+                  : `Nothing was charged, and the amount reserved on ${viewer === "learner" ? "your" : "the learner’s"} card has been released.`}
               </p>
             ) : (
               <dl className="receipt max-w-[28rem]">
@@ -606,8 +688,24 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                         <dd>−{formatUsd(payment.price_cents - payment.expert_fee_cents - payment.expert_net_cents)}</dd>
                       </div>
                     )}
+                    {/* GST/HST on those two, for an artist living in Canada (payments.applyArtistFeeTax). */}
+                    {(payment.expert_tax_cents ?? 0) > 0 && (
+                      <div>
+                        <dt>{payment.expert_tax_province ? taxLabel(payment.expert_tax_province) : "GST/HST"} on our fees</dt>
+                        <dd>−{formatUsd(payment.expert_tax_cents ?? 0)}</dd>
+                      </div>
+                    )}
+                    {/* Refunded or cancelled: the part of their share the learner got back, so the sum still adds up. */}
+                    {payment.expert_net_cents - (payment.expert_tax_cents ?? 0) - Math.max(0, owed) > 0 && (
+                      <div>
+                        <dt>{owed > 0 ? "Refunded to the learner" : "Not paid: the learner was refunded"}</dt>
+                        <dd>−{formatUsd(payment.expert_net_cents - (payment.expert_tax_cents ?? 0) - Math.max(0, owed))}</dd>
+                      </div>
+                    )}
                     <div className="receipt-total">
-                      <dt>{payment.status === "authorized" ? "You’ll receive once you confirm" : "You receive"}</dt>
+                      {/* Not "once you confirm": confirming charges the learner's card, and the artist's share is sent
+                          after the session (the user, 2026-12-15: "they dont receive once they confirm"). */}
+                      <dt>Your share</dt>
                       <dd>{formatUsd(Math.max(0, owed))}</dd>
                     </div>
                   </>
@@ -615,18 +713,34 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                   <>
                     <div>
                       <dt>Session</dt>
-                      <dd>{formatUsd(payment.total_cents)}</dd>
+                      <dd>{formatUsd(payment.total_cents - payment.tax_cents)}</dd>
                     </div>
+                    {payment.tax_cents > 0 && (
+                      <div>
+                        <dt>{payment.tax_province ? taxLabel(payment.tax_province) : "GST/HST"}</dt>
+                        <dd>{formatUsd(payment.tax_cents)}</dd>
+                      </div>
+                    )}
                     <div className="receipt-total">
-                      <dt>{payment.status === "authorized" ? "Reserved on your card, not charged" : "You paid"}</dt>
+                      <dt>
+                        {payment.status === "authorized"
+                          ? `Reserved on ${viewer === "learner" ? "your" : "the learner’s"} card, not charged`
+                          : viewer === "learner"
+                            ? "You paid"
+                            : "The learner paid"}
+                      </dt>
                       <dd>{formatUsd(payment.total_cents)}</dd>
                     </div>
                   </>
                 )}
               </dl>
             )}
-            {isExpert && owed > 0 && payment.status === "paid" && !artistFault && (
-              <p className="mt-3 max-w-[28rem] text-label text-ink-2">Wise’s transfer fee comes off when it’s sent to you.</p>
+            {/* When it's sent, until the payout status below takes over (shown once, not twice). */}
+            {isExpert && owed > 0 && (payment.status === "authorized" || payment.status === "paid") && !artistFault && !payNote && (
+              <p className="mt-3 max-w-[28rem] text-label text-ink-2">
+                It’s sent to you {REPORT_HOURS} hours after the session ends, once you’ve sent your after-session checklist. If the
+                learner reports a problem, it waits until our team has looked into it. Wise’s transfer fee comes off it.
+              </p>
             )}
             {/* The artist cancelled, moved it and no new time was chosen, or didn't join: not paid, and they owe the fee
                 (the user, 2026-12-12), charged to their saved card. */}
@@ -637,8 +751,10 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                   : b.move_asked_at
                     ? "You didn’t pick one of the learner’s times after asking to move it, so this session won’t be paid"
                     : "You cancelled, so this session won’t be paid"}
+                {/* The real amounts, as the cancel confirmation gave them (cancelPreview): the card is charged the fee with
+                    what charging it costs (money.withCardFee); only the fee itself comes off payouts. */}
                 {owes > 0
-                  ? `, and you owe ${formatUsd(owes)}: the ${b.status === "no_show_expert" ? `no-show fee, ${NO_SHOW_FEE_PERCENT}%` : `cancellation fee, ${CANCEL_PERCENT}%`} of the price and the card payment’s cost. It’s charged to your saved card, or comes off your next payouts if it can’t be.`
+                  ? `, and you owe a ${formatUsd(withCardFee(owes))} ${b.status === "no_show_expert" ? "no-show" : "cancellation"} fee, charged to your saved card. If it can’t be charged, ${formatUsd(owes)} comes off your next payouts instead.`
                   : "."}
               </p>
             ) : (
@@ -651,14 +767,14 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                       : autoRefund && b.status === "no_show_both"
                         ? "Neither of you joined, so you aren’t paid for this session."
                         : autoRefund
-                        ? "The learner cancelled more than 24 hours ahead, so nothing is paid out for this session."
+                        ? `The learner cancelled more than ${CUTOFF_HOURS} hours ahead, so nothing is paid out for this session.`
                         : `The learner was refunded part of what they paid, and ${formatUsd(staffTaken)} of your pay for this session came back with it.`
                     : payment.status === "refunded"
                       ? `Refunded in full: ${formatUsd(payment.total_cents)}.`
                       : autoRefund && b.status === "no_show_both"
-                        ? `Refunded: ${formatUsd(payment.refunded_cents)}, what you paid less the card processing fee and the service fee.`
+                        ? `Refunded: ${formatUsd(payment.refunded_cents)}, what ${viewer === "learner" ? "you" : "the learner"} paid less the card processing fee and the service fee.`
                         : autoRefund
-                        ? `Refunded: ${formatUsd(payment.refunded_cents)}, what you paid less the cancellation fee.`
+                        ? `Refunded: ${formatUsd(payment.refunded_cents)}, what ${viewer === "learner" ? "you" : "the learner"} paid less the cancellation fee.`
                         : `Refunded: ${formatUsd(payment.refunded_cents)}.`}
                 </p>
               )
@@ -671,8 +787,8 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                   <a href="#after-h" className="link font-semibold">
                     Send it
                   </a>
-                ) : pay.state.kind === "account" || (pay.state.kind === "sent" && (pay.state.status === "failed" || pay.state.status === "returned")) ? (
-                  <Link href="/studio/payouts" className="link font-semibold">
+                ) : pay.state.kind === "account" || pay.state.kind === "tax" ? (
+                  <Link href={`/studio/payouts?tab=${pay.state.kind}`} className="link font-semibold">
                     Go to Payouts
                   </Link>
                 ) : null}
@@ -689,24 +805,26 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
             </h2>
             {beforeCutoff(b) ? (
               <>
-                <Countdown until={moveCutoff(b)} label="Time left to move or cancel it" className="mt-3" />
+                <Countdown until={moveCutoff(b)} label={canAskToMove(b) ? "Time left to move or cancel it" : "Time left to cancel it"} className="mt-3" />
+                {/* The rules in percentages, no dollar amounts (the owner, 2026-12-15: "keep this simple"); the cancel
+                    confirmation (cancelPreview) shows the real amount before anything happens. */}
                 <p className="mt-3 mb-5 max-w-[36rem] text-small text-ink-2">
                   {canAskToMove(b)
-                    ? `Until ${cutoff} you can ask to move this session once: ${other.name} sends the times they’re free over the next ${BOOKING_WINDOW_DAYS} days, and you pick one. If they’re not free at another time, the booked time stands. `
+                    ? `Until ${cutoff} you can ask to move this session once: ${other.name} sends the times they’re free, and you pick one. If they’re not free, the booked time stands. `
                     : lapsed
-                      ? `${other.name} isn’t free at another time, so the session stays at ${when(b.starts_at)}. Keep it, or `
+                      ? `${saidNotFree ? `${other.name} isn’t free at another time` : `${other.name} didn’t send the times they’re free in time`}, so the session stays at ${when(b.starts_at)}. Keep it, or `
                       : "This session has been moved once already, so it can’t be moved again. "}
-                  {canAskToMove(b) ? "Or cancel it" : lapsed ? `until ${cutoff} cancel it` : `Until ${cutoff} you can cancel it`}: {other.name} gets everything back, and you owe a{" "}
-                  {formatUsd(cancelFee(priced).total)} cancellation fee ({CANCEL_PERCENT}% of the price and the card payment’s cost). After
-                  that it can’t be moved or cancelled, and if you don’t join, you owe the {formatUsd(noShowFee(priced).total)} no-show fee
-                  and your profile is hidden from learners until our team has looked into it.
+                  {canAskToMove(b) ? "Or cancel it" : lapsed ? `cancel it by ${cutoff}` : `Until ${cutoff} you can cancel it`}: {other.name} gets everything back, and you pay a
+                  cancellation fee of {CANCEL_PERCENT}% of the session price, plus processing fees. After that it can’t be moved or cancelled. If
+                  {other.name} joins and you don’t, you pay a no-show fee of {NO_SHOW_FEE_PERCENT}% of the session price, plus processing fees, and your profile is
+                  hidden from learners until our team has looked into it.
                 </p>
                 <div className="flex flex-wrap items-start gap-3">
                   {canAskToMove(b) && (
                     <MoveSessionForm
                       bookingId={b.id}
                       learner={other.name}
-                      consequence={`${other.name} has until ${when(askTimesBy)} to send the times they’re free, then you have ${MOVE_ANSWER_HOURS} hours to pick one (never later than ${cutoff}). Until then the session stays as booked. If ${other.name} isn’t free at another time, the booked time stands: keep it, or cancel it for the ${formatUsd(cancelFee(priced).total)} cancellation fee. You can only ask once.`}
+                      consequence={`${other.name} has until ${when(askTimesBy)} to send the times they’re free, then you have ${MOVE_ANSWER_HOURS} hours to pick one (never later than ${cutoff}), or it counts as you cancelling. Until then the session stays as booked. If ${other.name} isn’t free at another time, or doesn’t send any in time, the booked time stands: keep it, or cancel it for the cancellation fee. You can only ask once.`}
                     />
                   )}
                   <CancelSessionForm bookingId={b.id} consequence={cancelPreview(b, "expert", payment).message} />
@@ -714,10 +832,9 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
               </>
             ) : (
               <p className="mt-2 max-w-[36rem] text-small text-ink-2">
-                It starts within {CUTOFF_HOURS} hours, so it can’t be moved or cancelled now. If you don’t join within{" "}
-                {JOIN_GRACE_MINUTES} minutes of the start, {other.name} gets everything back, you owe the{" "}
-                {formatUsd(noShowFee(priced).total)} no-show fee ({NO_SHOW_FEE_PERCENT}% of the price and the card payment’s cost),
-                and your profile is hidden from learners until our team has looked into it.
+                It starts within {CUTOFF_HOURS} hours, so it can’t be moved or cancelled now. If {other.name} joins and you don’t join within{" "}
+                {JOIN_GRACE_MINUTES} minutes of the start, {other.name} gets everything back, you pay a no-show fee of {NO_SHOW_FEE_PERCENT}% of
+                the session price, plus processing fees, and your profile is hidden from learners until our team has looked into it.
               </p>
             )}
           </section>
@@ -731,7 +848,7 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
             </h2>
             {beforeCutoff(b) ? (
               <>
-                <Countdown until={moveCutoff(b)} label="Time left to move or cancel it" className="mt-3" />
+                <Countdown until={moveCutoff(b)} label={canReschedule(b) ? "Time left to move or cancel it" : "Time left to cancel it"} className="mt-3" />
                 <p className="mt-3 mb-5 max-w-[36rem] text-small text-ink-2">
                   Until {cutoff} you can {canReschedule(b) ? "move this session to another time once, or " : ""}cancel it for a fee of{" "}
                   {CANCEL_PERCENT}% of the session price, plus processing fees and any applicable taxes, and the rest is refunded. After

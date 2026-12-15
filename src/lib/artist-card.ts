@@ -1,7 +1,7 @@
 import "server-only";
 import { one, run, nowIso } from "./db";
 import { DEBIT_CONSENT_VERSION } from "./legal";
-import { artistCard, collectArtistDebt, stripeClient } from "./payments";
+import { artistCard, collectArtistDebt, stripeClient, usableCard } from "./payments";
 
 // ---------------------------------------------------------------------------------------------
 // The card an artist saves for what they may owe Blurbule (the user, 2026-12-12: "artists must save a card"): a
@@ -11,7 +11,7 @@ import { artistCard, collectArtistDebt, stripeClient } from "./payments";
 // as they save it (DEBIT_CONSENT_VERSION).
 // ---------------------------------------------------------------------------------------------
 
-export { artistCard };
+export { artistCard, usableCard };
 
 /** "Visa ending 4242". */
 export const cardName = (c: { card_brand: string | null; card_last4: string | null }) => `${brandName(c.card_brand)} ending ${c.card_last4}`;
@@ -101,12 +101,15 @@ async function saveCard(expertId: string, c: { pm: string; brand: string; last4:
   const now = nowIso();
   await run(
     `UPDATE expert_profiles SET card_pm_id = ?, card_brand = ?, card_last4 = ?, card_exp = ?, card_saved_at = ?,
-            debit_consent_at = ?, debit_consent_version = ? WHERE user_id = ?`,
+            debit_consent_at = ?, debit_consent_version = ?, card_keep_until = NULL WHERE user_id = ?`,
     c.pm, c.brand, c.last4, c.exp, now, now, DEBIT_CONSENT_VERSION, expertId,
   );
-  // Anything they owe now is charged to it.
-  void collectArtistDebt(expertId).catch((err) => console.error(`[artist card] Charging artist ${expertId}'s new card failed.`, err));
+  // Anything they owe now is charged to it (waited for: work left running after a request may never finish).
+  await collectArtistDebt(expertId).catch((err) => console.error(`[artist card] Charging artist ${expertId}'s new card failed.`, err));
 }
 
-/** Whether the artist has a card saved (needed before they sell tutorials or take bookings). */
-export const hasCard = async (expertId: string) => !!await artistCard(expertId);
+/**
+ * Whether the artist has a card saved that can still be charged (needed before they sell tutorials or take bookings):
+ * an expired one doesn't count.
+ */
+export const hasCard = async (expertId: string) => !!await usableCard(expertId);

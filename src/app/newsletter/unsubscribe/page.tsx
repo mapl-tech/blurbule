@@ -32,7 +32,7 @@ async function Unsubscribe({ searchParams }: { searchParams: PageProps<"/newslet
   if (done || !sub || sub.status === "unsubscribed") {
     return (
       <>
-        <h1 className="display display-2 text-ink">You&apos;re unsubscribed</h1>
+        <h1 className="display display-2 text-ink">You’re unsubscribed</h1>
         <p className="lede mt-4">
           {done
             ? "You won’t get another newsletter from us."
@@ -56,12 +56,12 @@ async function Unsubscribe({ searchParams }: { searchParams: PageProps<"/newslet
   return (
     <>
       <h1 className="display display-2 text-ink">Unsubscribe from the newsletter?</h1>
-      <p className="lede mt-4">{sub.email} won&apos;t get the newsletter any more.</p>
+      <p className="lede mt-4">{sub.email} won’t get the newsletter any more.</p>
       <form action={leaveNewsletter.bind(null, t)} className="mt-8">
         <button className="btn btn-primary btn-lg w-full sm:w-auto">Unsubscribe</button>
       </form>
       <p className="mt-4 text-small text-ink-2">
-        This doesn&apos;t affect your Blurbule account, if you have one: account emails such as receipts and booking
+        This doesn’t affect your Blurbule account, if you have one: account emails such as receipts and booking
         reminders still arrive.
       </p>
     </>

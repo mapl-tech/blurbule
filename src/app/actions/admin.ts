@@ -13,13 +13,14 @@ import { logAdmin } from "@/lib/admin-log";
 import { formatUsd } from "@/lib/money";
 import { FIX_HOURS } from "@/lib/booking-rules";
 import { closeLookReports, closeReport, dismissReports, hideReportedArtist, restoreLook, takeDownLook, tellArtistShownAgain } from "@/lib/moderation";
-import { notifyPayout } from "@/lib/notifications";
+import { notifyModeration, notifyPayout } from "@/lib/notifications";
 import { REPORT_REASONS, type ReportReason } from "@/lib/report-reasons";
 import { MODERATION_NOTE_MAX } from "@/lib/report-reasons";
 import { hostingPrices, saveHostingPrices } from "@/lib/storage-report";
 import { holdLook, putBackOnSale } from "@/lib/look-hold";
 import { cleanNote, deleteFacePhoto, deleteListing, hideListing, removeBadge, restoreBadge, showListing, suspendAccount, unsuspendAccount } from "@/lib/admin-moderate";
 import { setStoreNote } from "@/lib/affiliate-stores";
+import { settleByHand } from "@/lib/affiliate";
 
 /**
  * Takes a published tutorial off sale until it's fixed (the user, 2026-12-12): it isn't spoken in English, or its sound
@@ -39,7 +40,11 @@ export async function showArtist(expertId: string) {
   const me = await requireUser(["admin"]);
   const after = await one<{ hidden_note: string | null }>("SELECT hidden_note FROM expert_profiles WHERE user_id = ? AND hidden_at IS NOT NULL", expertId);
   if (!after) return refresh();
-  await showArtistAgain(expertId);
+  // One whose account is suspended stays hidden until the suspension is lifted (bookings.showArtistAgain).
+  if (!(await showArtistAgain(expertId))) {
+    await logAdmin(me.id, "artist_kept_hidden", "Kept hidden: their account is suspended, so learners see them again once it’s lifted", { type: "user", id: expertId });
+    return refresh();
+  }
   // One who deleted their artist profile stays hidden (bookings.showArtistAgain).
   if (await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND hidden_at IS NULL", expertId)) {
     await logAdmin(me.id, "artist_shown", "Learners can see the artist again", { type: "user", id: expertId });
@@ -120,7 +125,7 @@ export async function refundReporter(reportId: string, _prev: MoneyState, formDa
   );
   if (!paid) return { error: "They didn’t pay for this tutorial, so there’s nothing to refund." };
   const amountCents = toCents(formData.get("amount"));
-  if (amountCents === null) return { error: "Enter the amount to refund, such as 55.97." };
+  if (amountCents === null) return { error: "Enter the amount to refund, such as 56.19." };
   const fault = String(formData.get("fault") ?? "");
   if (fault !== "artist" && fault !== "blurbule" && fault !== "nobody") return { error: "Choose who pays for the refund." };
   const note = String(formData.get("note") ?? "").trim().replace(/\s+/g, " ").slice(0, 600);
@@ -180,7 +185,7 @@ export async function setHostingPrices(formData: FormData) {
 
 export type MoneyState = { error?: string; done?: string } | undefined;
 
-/** Dollars typed into a form, in cents: "55.97", "$55.97" or "55". Null unless it's an amount above zero. */
+/** Dollars typed into a form, in cents: "56.19", "$56.19" or "56". Null unless it's an amount above zero. */
 function toCents(value: FormDataEntryValue | null) {
   const text = String(value ?? "").trim().replace(/^\$/, "").replace(/,/g, "");
   if (!/^\d+(\.\d{1,2})?$/.test(text)) return null;
@@ -204,7 +209,7 @@ export async function decideProblem(reportId: string, _prev: MoneyState, formDat
   const note = String(formData.get("note") ?? "");
   if (formData.get("outcome") === "paid") return answer(await decideReport(reportId, me.id, { outcome: "paid", note }), "Decided: the artist is paid as usual.");
   const amountCents = toCents(formData.get("amount"));
-  if (amountCents === null) return { error: "Enter the amount to refund, such as 55.97." };
+  if (amountCents === null) return { error: "Enter the amount to refund, such as 56.19." };
   const fault = String(formData.get("fault") ?? "");
   if (fault !== "artist" && fault !== "blurbule" && fault !== "nobody") return { error: "Choose who pays for the refund." };
   return answer(
@@ -247,7 +252,7 @@ export async function ruleOnDispute(disputeId: string, ruling: "learner" | "arti
 export async function refundByHand(paymentId: string, _prev: MoneyState, formData: FormData): Promise<MoneyState> {
   const me = await requireUser(["admin"]);
   const amountCents = toCents(formData.get("amount"));
-  if (amountCents === null) return { error: "Enter the amount to refund, such as 55.97." };
+  if (amountCents === null) return { error: "Enter the amount to refund, such as 56.19." };
   // Who pays, and so whose fault it was: the artist's, our mistake, or nobody's (a goodwill refund Blurbule pays).
   const who = String(formData.get("who") ?? "");
   if (who !== "artist" && who !== "blurbule" && who !== "nobody") return { error: "Choose who pays for it." };
@@ -336,7 +341,7 @@ export async function actOnListing(lookId: string, _prev: PersonActionState, for
       break;
     case "unhold":
       done = await putBackOnSale(lookId, me.id);
-      ok = "Back on sale and Verified. The artist has been told.";
+      ok = "Back on sale. The artist has been told.";
       break;
     case "hide":
       done = await hideListing(lookId, note, me.id);
@@ -410,4 +415,37 @@ export async function saveStoreNote(store: string, _prev: StoreNoteState, formDa
   );
   refresh();
   return { ok: res.note ? "Saved." : "Cleared." };
+}
+
+/**
+ * Our team opened a store link the checker couldn't (the user, 2026-12-15), on the Affiliates page: it's the product the
+ * artist named, or a different one. It settles that link in every look with the same page and product. A different
+ * product: their artists are told to paste the right page (it stops the look being published until they do).
+ */
+export async function checkLinkByHand(productId: string, matches: boolean) {
+  const me = await requireUser(["admin"]);
+  const done = await settleByHand(productId, matches ? "verified" : "mismatch");
+  if (!done) return refresh();
+  const { brand, name, shade } = done.product;
+  const what = `${brand} ${name}${shade ? `, ${shade}` : ""}`;
+  const n = done.looks.length;
+  await logAdmin(
+    me.id,
+    matches ? "affiliate_link_matches" : "affiliate_link_wrong",
+    `Store link opened by hand: ${matches ? "it’s" : "not"} the product the artist named, ${what} (${n} look${n === 1 ? "" : "s"})`,
+    { type: "look", id: done.looks[0] },
+  );
+  if (!matches) {
+    for (const lookId of done.looks) {
+      const l = await one<{ expert_id: string; title: string }>("SELECT expert_id, title FROM looks WHERE id = ?", lookId);
+      if (!l) continue;
+      await notifyModeration(l.expert_id, {
+        title: `A product link in “${l.title}” needs fixing`,
+        body: `We opened the link for ${what}: it goes to a different product. Paste the store’s page for the exact product and shade.`,
+        path: `/studio/looks/${lookId}`,
+        lookId,
+      }).catch((err) => console.error("[admin] Couldn't tell the artist about a product link.", err));
+    }
+  }
+  refresh();
 }

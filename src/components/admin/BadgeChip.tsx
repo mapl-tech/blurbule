@@ -3,9 +3,9 @@ import { formatInZone } from "@/lib/zones";
 
 /*
  * Whether a tutorial has been awarded the Verified badge (lib/admin-checklists.ts verifiedBadgeState), in the same words
- * on every admin page: "Awarded", with when and whose checklist, or "Not awarded", with why. A last line says when its
- * page doesn't match yet: the badge learners see still follows our team's checks until it's built. "Removed": our team
- * took it off (the user, 2026-12-13), with when, who and why. The words carry it;
+ * on every admin page: "Awarded", with when and whose checklist, or "Not awarded", with why. A last line says when an
+ * awarded badge isn't on show because the look isn't on sale as a tutorial. "Removed": our team took it off (the user,
+ * 2026-12-13), with when, who and why. The words carry it;
  * the colour only backs them up.
  */
 
@@ -27,15 +27,13 @@ export function BadgeChip({ b, tz }: { b: BadgeState; tz: string }) {
           Why: {b.note}
         </span>
       )}
-      {awarded && !b.shown && <span className="text-tag text-ink-2">Not on its page yet</span>}
-      {!awarded && b.shown && <span className="text-tag font-semibold text-amber">Its page shows a badge from a team check</span>}
+      {awarded && !b.shown && <span className="text-tag text-ink-2">Not on show: not on sale as a tutorial</span>}
     </span>
   );
 }
 
 /** The same in a few words, for a sentence. */
 export function badgeWords(b: BadgeState) {
-  if (b.state === "awarded") return `Verified badge awarded${b.shown ? "" : " (not on its page yet)"}`;
-  const page = b.shown ? " (its page shows one from a team check)" : "";
-  return b.state === "removed" ? `Verified badge removed by our team${page}` : `Verified badge not awarded${page}`;
+  if (b.state === "awarded") return `Verified badge awarded${b.shown ? "" : " (not on show: not on sale as a tutorial)"}`;
+  return b.state === "removed" ? "Verified badge removed by our team" : "Verified badge not awarded";
 }

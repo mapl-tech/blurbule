@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useActionForm } from "./useActionForm";
 import { saveHours, type FormState } from "@/app/actions/studio";
-import { MIN_NOTICE_HOURS } from "@/lib/booking-rules";
+import { MIN_NOTICE_HOURS, lengthWords } from "@/lib/booking-rules";
 import {
   HOUR_STEP,
   addDays,
@@ -643,7 +643,7 @@ function DayHours({
                   </button>
                 </div>
                 {sessionsIn({ start_min: r.start, end_min: r.end }, sessionMinutes) === 0 && (
-                  <p className="mt-1.5 text-label text-danger">Too short for a {sessionMinutes}-minute session.</p>
+                  <p className="mt-1.5 text-label text-danger">Too short for a session ({lengthWords(sessionMinutes)}).</p>
                 )}
               </li>
             );

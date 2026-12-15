@@ -2,6 +2,7 @@ import "server-only";
 import { ORDERS_EMAIL } from "./contact";
 import { SITE_URL } from "./site-url";
 import { newId, run } from "./db";
+import { EMAIL_LOGO_PNG_BASE64 } from "./email-logo";
 
 // Email. The service that sends it is chosen in the environment, so it can be decided later:
 //   EMAIL_PROVIDER=resend    with RESEND_API_KEY
@@ -12,16 +13,26 @@ import { newId, run } from "./db";
 // which Resend delivers only to the address its account was made with. With no service set, development logs each message,
 // so every flow can be followed while testing, and a live site sends nothing and logs only the subject: a server log
 // must never hold a working password-reset link.
+// EMAIL_ONLY_TO is for a test copy of the site: its addresses (separated by commas) are the only ones it emails, and
+// everything else goes to its log. Its database holds copies of real people's accounts, who must never hear from it.
 
 export type Message = {
   to: string;
   subject: string;
   /** Short paragraphs. The plain-text and HTML versions are both made from them. */
   paragraphs: string[];
-  /** The one thing to do: a button in the HTML version, a line of its own in the plain text. */
-  action?: { label: string; url: string };
-  /** Things to read, after the paragraphs: each a linked title with a line about it (the newsletter's contents). */
-  items?: { title: string; text?: string; url: string }[];
+  /**
+   * The one thing to do: a button in the HTML version, a line of its own in the plain text. `lead` is a line just
+   * before it, saying why.
+   */
+  action?: { label: string; url: string; lead?: string };
+  /**
+   * Things to read, after the paragraphs: each a title with a line about it (the newsletter's contents). The title is a
+   * link when there's somewhere to go.
+   */
+  items?: { title: string; text?: string; url?: string }[];
+  /** Short lines after the button, each with a link of its own, such as the newsletter's "Tell a friend". */
+  closing?: { text: string; link: { label: string; url: string } }[];
   /** Small print under the message, such as why it was sent. */
   footnote?: string;
   replyTo?: string;
@@ -59,8 +70,12 @@ export function emailProvider(): "resend" | "postmark" | "log" | null {
 const NOWHERE = /@(?:[^@\s]+\.)?(?:test|example|invalid|localhost)$|@example\.(?:com|net|org)$/i;
 export const unreachable = (to: string) => NOWHERE.test(to.trim());
 
-/** The service an email to `to` goes through: the server log for an address no email can reach. */
-const providerFor = (to: string) => (unreachable(to) ? "log" : emailProvider());
+/** On a test copy (EMAIL_ONLY_TO set), an address it mustn't email: anyone not on that list. */
+const ONLY_TO = new Set((process.env.EMAIL_ONLY_TO ?? "").split(",").map((a) => a.trim().toLowerCase()).filter(Boolean));
+const heldBack = (to: string) => ONLY_TO.size > 0 && !ONLY_TO.has(to.trim().toLowerCase());
+
+/** The service an email to `to` goes through: the server log for an address no email can reach, or one held back. */
+const providerFor = (to: string) => (unreachable(to) || heldBack(to) ? "log" : emailProvider());
 
 /**
  * Who emails come from: EMAIL_FROM, or before a domain is set up, Resend's test sender. Emails about an order, a payment,
@@ -82,7 +97,9 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 function toText(m: Message) {
   const parts = [...m.paragraphs];
   for (const i of m.items ?? []) parts.push([i.title, i.text, i.url].filter(Boolean).join("\n"));
+  if (m.action?.lead) parts.push(m.action.lead);
   if (m.action) parts.push(`${m.action.label}: ${m.action.url}`);
+  for (const c of m.closing ?? []) parts.push(`${c.text} ${c.link.label}: ${c.link.url}`);
   if (m.footnote) parts.push(m.footnote);
   if (m.unsubscribe) parts.push(`Unsubscribe: ${m.unsubscribe.page}`);
   return `${parts.join("\n\n")}\n\nBlurbule\n`;
@@ -96,8 +113,15 @@ function listHeaders(m: Message): Record<string, string> | undefined {
 
 const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif";
 
-/** A plain, single-column message in the site's colours that reads well in any mail app, with or without images. */
-export function renderEmailHtml(m: Message) {
+/** The logo's id inside an email, for its <img src="cid:…"> (the attachment sendEmail adds). */
+const LOGO_CID = "blurbule-logo";
+
+/**
+ * A plain, single-column message in the site's colours that reads well in any mail app, with or without images. The
+ * logo is the image sent inside the email (`inline`, as sendEmail sends it), or the one on the site (`link`, for a
+ * preview shown on the site, such as the admin's newsletter preview).
+ */
+export function renderEmailHtml(m: Message, logo: "inline" | "link" = "link") {
   const paragraphs = m.paragraphs
     .map((t) => `<p style="margin:0 0 16px;font-size:16px;line-height:1.55;color:#3a1d19">${esc(t)}</p>`)
     .join("");
@@ -105,18 +129,28 @@ export function renderEmailHtml(m: Message) {
     .map(
       (i) =>
         `<div style="margin:0 0 20px;padding:0 0 20px;border-bottom:1px solid #fbdccf">` +
-        `<a href="${esc(i.url)}" style="font-size:18px;line-height:1.35;font-weight:700;color:#b4321b;text-decoration:none">${esc(i.title)}</a>` +
+        (i.url
+          ? `<a href="${esc(i.url)}" style="font-size:18px;line-height:1.35;font-weight:700;color:#b4321b;text-decoration:none">${esc(i.title)}</a>`
+          : `<p style="margin:0;font-size:18px;line-height:1.35;font-weight:700;color:#3a1d19">${esc(i.title)}</p>`) +
         (i.text ? `<p style="margin:6px 0 0;font-size:15px;line-height:1.55;color:#3a1d19">${esc(i.text)}</p>` : "") +
         `</div>`,
     )
     .join("");
   const action = m.action
-    ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 24px"><tr><td style="border-radius:999px;background:#b4321b">` +
+    ? (m.action.lead ? `<p style="margin:0 0 12px;font-size:16px;line-height:1.55;color:#3a1d19">${esc(m.action.lead)}</p>` : "") +
+      `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 24px"><tr><td style="border-radius:999px;background:#b4321b">` +
       `<a href="${esc(m.action.url)}" style="display:inline-block;padding:14px 24px;font-size:16px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:999px">${esc(m.action.label)}</a>` +
       `</td></tr></table>` +
       `<p style="margin:0 0 24px;font-size:13px;line-height:1.5;color:#74514a">If the button doesn’t work, copy this link into your browser:<br>` +
       `<a href="${esc(m.action.url)}" style="color:#b4321b;word-break:break-all">${esc(m.action.url)}</a></p>`
     : "";
+  const closing = (m.closing ?? [])
+    .map(
+      (c, n) =>
+        `<p style="margin:0 0 ${n === (m.closing?.length ?? 0) - 1 ? 24 : 12}px;${n === 0 ? "padding-top:20px;border-top:1px solid #fbdccf;" : ""}font-size:15px;line-height:1.55;color:#3a1d19">` +
+        `${esc(c.text)} <a href="${esc(c.link.url)}" style="font-weight:700;color:#b4321b">${esc(c.link.label)}</a></p>`,
+    )
+    .join("");
   const small = `max-width:560px;margin:16px auto 0;font-family:${FONT};font-size:12px;line-height:1.5;color:#80605a;text-align:left`;
   const footnote =
     (m.footnote ? `<p style="${small}">${esc(m.footnote)}</p>` : "") +
@@ -130,12 +164,14 @@ export function renderEmailHtml(m: Message) {
     `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fff8f1"><tr><td align="center" style="padding:32px 16px">` +
     `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #fbdccf;border-radius:24px">` +
     `<tr><td style="padding:32px 32px 8px;font-family:${FONT};text-align:left">` +
-    // The logo, the bee over the name, from the site (mail apps don't show SVG). Where a mail app holds images back,
-    // its alt text shows instead, styled as the name.
-    `<img src="${SITE_URL}/icons/email-logo.png" width="94" height="64" alt="Blurbule" style="display:block;border:0;outline:none;margin:0 0 28px;width:94px;height:64px;font-family:${FONT};font-size:24px;font-weight:700;line-height:64px;color:#3a1d19">` +
+    // The logo, the bee over the name, as a PNG (mail apps don't show SVG). Sent inside the email, as an address on
+    // this computer or on the locked site can't be reached by a mail app (the user, 2026-12-15). Where a mail app holds
+    // images back, its alt text shows instead, styled as the name.
+    `<img src="${logo === "inline" ? `cid:${LOGO_CID}` : `${SITE_URL}/icons/email-logo.png`}" width="94" height="64" alt="Blurbule" style="display:block;border:0;outline:none;margin:0 0 28px;width:94px;height:64px;font-family:${FONT};font-size:24px;font-weight:700;line-height:64px;color:#3a1d19">` +
     paragraphs +
     items +
     action +
+    closing +
     `</td></tr></table>${footnote}</td></tr></table></body></html>`
   );
 }
@@ -178,7 +214,11 @@ async function deliver(m: Message): Promise<{ ok: boolean; id?: string }> {
   const text = toText(m);
   const provider = providerFor(m.to);
   if (provider === "log") {
-    const why = unreachable(m.to) ? "Not sent: no email can reach this address (a sample account, say)." : "No email service is set up yet (EMAIL_PROVIDER), so this wasn't sent.";
+    const why = unreachable(m.to)
+      ? "Not sent: no email can reach this address (a sample account, say)."
+      : heldBack(m.to)
+        ? "Not sent: this copy of the site emails only the addresses in EMAIL_ONLY_TO."
+        : "No email service is set up yet (EMAIL_PROVIDER), so this wasn't sent.";
     console.info(`\n[email] ${why}\nTo: ${m.to}\nSubject: ${m.subject}\n\n${text}`);
     return { ok: true };
   }
@@ -192,7 +232,17 @@ async function deliver(m: Message): Promise<{ ok: boolean; id?: string }> {
         ? await fetch("https://api.resend.com/emails", {
             method: "POST",
             headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ from: sender(provider, m.orders), to: [m.to], subject: m.subject, text, html: renderEmailHtml(m), reply_to: m.replyTo, headers: listHeaders(m) }),
+            body: JSON.stringify({
+              from: sender(provider, m.orders),
+              to: [m.to],
+              subject: m.subject,
+              text,
+              html: renderEmailHtml(m, "inline"),
+              reply_to: m.replyTo,
+              headers: listHeaders(m),
+              // The logo, shown in the message by its content id (Resend: a bare id, the HTML says "cid:" before it).
+              attachments: [{ filename: "blurbule-logo.png", content: EMAIL_LOGO_PNG_BASE64, content_type: "image/png", content_id: LOGO_CID }],
+            }),
             signal: AbortSignal.timeout(15_000),
           })
         : await fetch("https://api.postmarkapp.com/email", {
@@ -203,7 +253,9 @@ async function deliver(m: Message): Promise<{ ok: boolean; id?: string }> {
               To: m.to,
               Subject: m.subject,
               TextBody: text,
-              HtmlBody: renderEmailHtml(m),
+              HtmlBody: renderEmailHtml(m, "inline"),
+              // The logo, shown in the message by its content id (Postmark's own example writes it with "cid:").
+              Attachments: [{ Name: "blurbule-logo.png", Content: EMAIL_LOGO_PNG_BASE64, ContentType: "image/png", ContentID: `cid:${LOGO_CID}` }],
               ReplyTo: m.replyTo,
               Headers: Object.entries(listHeaders(m) ?? {}).map(([Name, Value]) => ({ Name, Value })),
               // Newsletters go on Postmark's broadcast stream, as its terms require; everything else is transactional.

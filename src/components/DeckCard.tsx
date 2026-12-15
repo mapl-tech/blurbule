@@ -35,7 +35,7 @@ export function DeckCard({ m, owned = 0, first = false }: { m: Match; owned?: nu
                 <span className="font-semibold text-ink tabular-nums">{formatAllIn(m.min_price)}</span>
               </>
             )}
-            {m.live_enabled ? ", live sessions too" : ""}
+            {m.live_enabled ? (m.min_price !== null ? ", live sessions too" : ", live sessions only") : ""}
           </span>
           <span className="sr-only">: see {m.name}&rsquo;s page</span>
           <DeckCardChevron className="transition-transform group-hover:translate-x-0.5" />

@@ -58,8 +58,8 @@ async function AdminPayments({ searchParams }: { searchParams: PageProps<"/admin
         title="Payouts"
         aside={<SearchBox action="/admin/payments" q={q} placeholder="A name, an email or a tutorial" clearHref={href({ view: "payments", q: "" })} label="Find a payment" />}
       >
-        Money going out to artists through Wise, what people owe Blurbule, and every payment, with a refund by hand when one’s needed. Problem reports and
-        bank disputes are on <Link href="/admin/cases" className="link font-semibold">Cases</Link>.
+        Money going out to artists through Wise, what people owe Blurbule, and every payment, with a refund by hand when one’s needed. Bank disputes are
+        on <Link href="/admin/cases" className="link font-semibold">Cases</Link>, and problem reports on <Link href="/admin/reports" className="link font-semibold">Reports</Link>.
       </PageIntro>
 
       <Stats

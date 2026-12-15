@@ -2,8 +2,18 @@
 
 import { useActionForm } from "./useActionForm";
 import { saveBlogPost, type PostFormState } from "@/app/actions/blog";
-import { saveIssue, buildIssueNow, deleteSubscriber, type IssueState, type BuildState } from "@/app/actions/newsletter";
-import { useActionState, useState } from "react";
+import {
+  saveIssue,
+  buildIssueNow,
+  deleteSubscriber,
+  saveIssueRecipients,
+  addIssueItem,
+  type IssueState,
+  type BuildState,
+  type IssuePartState,
+} from "@/app/actions/newsletter";
+import type { Audience } from "@/lib/newsletter";
+import { useActionState, useEffect, useRef, useState } from "react";
 
 type Post = { id: string; title: string; summary: string; tags: string[]; body: string };
 
@@ -33,7 +43,7 @@ export function BlogPostForm({ post, problems }: { post: Post; problems: string[
           Topics
         </label>
         <p id="b-tags-hint" className="field-hint !mt-0 mb-2">
-          Separated by commas. They help search engines; they aren&apos;t shown on the page.
+          Separated by commas. They help search engines; they aren’t shown on the page.
         </p>
         <input id="b-tags" name="tags" defaultValue={post.tags.join(", ")} className="input" aria-describedby="b-tags-hint" />
       </div>
@@ -90,7 +100,7 @@ export function IssueForm({ id, subject, intro }: { id: string; subject: string;
           Opening words
         </label>
         <p id="n-intro-hint" className="field-hint !mt-0 mb-2">
-          Before the list of what&apos;s new. A blank line starts a new paragraph.
+          Before the list of what’s new. A blank line starts a new paragraph.
         </p>
         <textarea id="n-intro" name="intro" rows={4} maxLength={1500} defaultValue={intro} className="input" aria-describedby="n-intro-hint" />
       </div>
@@ -104,17 +114,106 @@ export function IssueForm({ id, subject, intro }: { id: string; subject: string;
   );
 }
 
-/** Makes this month's issue by hand, when there's something new and it wasn't made in the first week. */
-export function BuildIssueButton() {
-  const [state, action, pending] = useActionState<BuildState>(buildIssueNow, undefined);
+/** Makes this month's issue for a group by hand, when it wasn't made in the first week, and opens it. */
+export function BuildIssueButton({ audience, label }: { audience: Audience; label: string }) {
+  const [state, action, pending] = useActionState<BuildState>(buildIssueNow.bind(null, audience), undefined);
   return (
     <form action={action} className="flex flex-col items-start gap-3">
       <button className="btn btn-secondary" disabled={pending}>
-        {pending ? "Making it…" : "Make this month's issue now"}
+        {pending ? "Making it…" : `Make this month’s ${label.toLowerCase()} issue now`}
       </button>
       <p role="status" className="text-small text-ink-2">
         {state?.message}
       </p>
+    </form>
+  );
+}
+
+const GROUPS: { id: Audience; label: string; who: string }[] = [
+  { id: "learners", label: "Learners", who: "a learner profile" },
+  { id: "artists", label: "Artists", who: "an artist profile" },
+  { id: "general", label: "General", who: "no profile" },
+];
+
+/** Which groups an issue goes to: its own, and any others our team chooses. */
+export function IssueRecipientsForm({ id, audience, sendTo, counts }: { id: string; audience: Audience; sendTo: Audience[]; counts: Record<Audience, number> }) {
+  const [state, onSubmit, pending] = useActionForm<IssuePartState, FormData>(saveIssueRecipients.bind(null, id), undefined);
+  return (
+    <form onSubmit={onSubmit} className="flex flex-col gap-4" noValidate>
+      <fieldset>
+        <legend className="text-small font-semibold text-ink">Who gets it</legend>
+        <p className="mt-1 text-small text-ink-2">Subscribers are grouped by the profiles on their account. Someone in two groups gets it once.</p>
+        <div className="mt-3 flex flex-col gap-2.5">
+          {GROUPS.map((g) => (
+            <label key={g.id} className="flex cursor-pointer items-start gap-3 text-small text-ink">
+              <input type="checkbox" name="to" value={g.id} defaultChecked={sendTo.includes(g.id)} className="mt-0.5 size-5 shrink-0 accent-[var(--berry)]" />
+              <span>
+                <span className="font-semibold">{g.label}</span>
+                {g.id === audience && <span className="text-ink-2"> (written for them)</span>}
+                <span className="block text-ink-2">
+                  Subscribers with {g.who}: {counts[g.id]} now
+                </span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <div role="status">
+        {state?.error ? <p className="notice notice-error">{state.error}</p> : state?.saved ? <p className="notice notice-success">Saved.</p> : null}
+      </div>
+      <button className="btn btn-secondary btn-sm self-start" disabled={pending}>
+        {pending ? "Saving…" : "Save who gets it"}
+      </button>
+    </form>
+  );
+}
+
+/** Our team's own news or tip in an issue: a title, a line about it, and where it links. */
+export function AddIssueItemForm({ id }: { id: string }) {
+  const [state, onSubmit, pending] = useActionForm<IssuePartState, FormData>(addIssueItem.bind(null, id), undefined);
+  const form = useRef<HTMLFormElement>(null);
+  // Cleared once it's added, ready for the next one; kept as typed when something's wrong.
+  useEffect(() => {
+    if (state?.saved) form.current?.reset();
+  }, [state]);
+  return (
+    <form
+      ref={form}
+      onSubmit={onSubmit}
+      className="flex flex-col gap-4 rounded-[16px] border border-line p-4 sm:p-5"
+      noValidate
+      aria-labelledby="n-add-h"
+    >
+      <h4 id="n-add-h" className="text-small font-semibold text-ink">
+        Add your own news or a tip
+      </h4>
+      <div>
+        <label htmlFor="n-item-title" className="field-label">
+          Title
+        </label>
+        <input id="n-item-title" name="title" maxLength={120} className="input" />
+      </div>
+      <div>
+        <label htmlFor="n-item-text" className="field-label">
+          A line about it <span className="font-normal text-ink-2">(optional)</span>
+        </label>
+        <textarea id="n-item-text" name="text" rows={2} maxLength={400} className="input" />
+      </div>
+      <div>
+        <label htmlFor="n-item-link" className="field-label">
+          Link <span className="font-normal text-ink-2">(optional)</span>
+        </label>
+        <p id="n-item-link-hint" className="field-hint !mt-0 mb-2">
+          A page on Blurbule, like /blog, or another site, starting with https://.
+        </p>
+        <input id="n-item-link" name="link" maxLength={500} className="input" aria-describedby="n-item-link-hint" inputMode="url" />
+      </div>
+      <div role="status">
+        {state?.error ? <p className="notice notice-error">{state.error}</p> : state?.saved ? <p className="notice notice-success">Added.</p> : null}
+      </div>
+      <button className="btn btn-secondary btn-sm self-start" disabled={pending}>
+        {pending ? "Adding…" : "Add it"}
+      </button>
     </form>
   );
 }

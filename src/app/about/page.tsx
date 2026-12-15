@@ -6,14 +6,14 @@ import { ArrowRight, Camera, Check, CheckCircle, Coins, Drop, Face, Lock, Shield
 export const metadata: Metadata = {
   title: "About Blurbule",
   description:
-    "Why Blurbule matches you with makeup artists who share your skin tone, undertone and features, how our team checks every video, and what you can count on when you learn or teach here.",
+    "Why Blurbule matches you with makeup artists who share your skin tone, undertone and features, how tutorials earn the Verified badge, and what you can count on when you learn or teach here.",
 };
 
 /** What changes when the artist shares your features: the story's promises, one card each. */
 const WHAT_CHANGES: { title: string; body: string; icon: ReactNode; tint: string; tile: string }[] = [
   {
     title: "Matched to your face",
-    body: "Snap a bare-face selfie. Your device measures your skin tone, undertone and features, and the artists closest to you come first.",
+    body: "Snap a bare-face selfie. Your device reads your skin tone and most of your features, you add your eyelids and undertone, and the artists closest to you come first.",
     icon: <Face className="size-6" />,
     tint: "s-tint-peach",
     tile: "s-icon-peach",
@@ -34,7 +34,7 @@ const WHAT_CHANGES: { title: string; body: string; icon: ReactNode; tint: string
   },
   {
     title: "One-on-one, when you want it",
-    body: "Book a live session and watch an artist do the look on their own face, asking anything you like as they go.",
+    body: "Book a live session and watch the look done on an artist’s own face, asking anything you like along the way.",
     icon: <Camera className="size-6" />,
     tint: "s-tint-olive",
     tile: "s-icon-olive",
@@ -44,13 +44,13 @@ const WHAT_CHANGES: { title: string; body: string; icon: ReactNode; tint: string
 /** How trust works: earned by complete videos, never bought. Each line must stay true of the site. */
 const TRUST: { title: string; body: string; icon: ReactNode }[] = [
   {
-    title: "Every video gets checked",
-    body: "Our team watches each tutorial to make sure it shows the complete look, start to finish, with every product listed. The ones that pass get a Verified badge.",
+    title: "Checked by the people who bought it",
+    body: "After buying a tutorial, learners tick a checklist: it plays all the way through, shows the complete look from bare skin to finished, and lists every product with its shade. A tutorial earns the Verified badge once a learner ticks every item, with no problem reported.",
     icon: <CheckCircle className="size-5" />,
   },
   {
-    title: "Verified videos are listed first",
-    body: "Complete, checked lessons earn learners’ trust, so they come first wherever looks are listed.",
+    title: "Verified tutorials come first",
+    body: "Tutorials that learners have confirmed are complete come first on an artist’s page.",
     icon: <Sparkle className="size-5" />,
   },
   {
@@ -95,7 +95,7 @@ export default function AboutPage() {
               Makeup lessons from pros <span className="grad-words">who share your features</span>
             </h1>
             <p className="s-lede mt-5 max-w-[36rem]">
-              Their skin tone, undertone and features are close to your own, so what they teach works when you try it.
+              Their skin tone, undertone and features are close to your own, so what they teach is more likely to work when you try it.
             </p>
           </div>
         </div>
@@ -124,7 +124,7 @@ export default function AboutPage() {
               </p>
               <p className="font-medium text-cocoa">
                 Blurbule was made to fix exactly that. We match you with makeup artists who share your skin tone and
-                features, so the look you end up with is the look you set out to get.
+                features, so the look you end up with is much closer to the look you set out to get.
               </p>
             </div>
           </div>
@@ -158,7 +158,7 @@ export default function AboutPage() {
         <div className="container-page">
           <div className="s-card mx-auto max-w-[64rem] px-5 py-10 md:px-12 md:py-14">
             <div className="s-head">
-              <p className="s-label s-label-olive">Verified videos</p>
+              <p className="s-label s-label-olive">Verified tutorials</p>
               <h2 id="trust-h" className="display s-h2 mt-5 text-cocoa">
                 Trust you can&rsquo;t buy, <span className="grad-words">only earn</span>
               </h2>

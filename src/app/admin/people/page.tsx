@@ -26,7 +26,8 @@ function State({ r, tz, hidden }: { r: LearnerRow | ArtistRow; tz: string; hidde
       <span className="inline-flex flex-col items-start gap-1">
         <span className="chip bg-danger-soft text-danger">Hidden</span>
         <span className="text-tag text-ink-2">
-          From learners since {day(a.hidden_at, tz)}, {a.hidden_missed ? "after missing a session" : a.hidden_note ? "after a report" : "by our team"}
+          From learners since {day(a.hidden_at, tz)},{" "}
+          {a.hidden_missed ? "after missing a session" : a.hidden_note?.startsWith("Account suspended:") ? "while their account is suspended" : a.hidden_note ? "after a report" : "by our team"}
         </span>
       </span>
     );
@@ -107,7 +108,7 @@ async function AdminPeople({ searchParams }: { searchParams: PageProps<"/admin/p
         }
       >
         Everyone who has signed up. Switch between learners and artists, filter or search, then open anyone for their full file: what they bought, uploaded, sold and booked.
-        An artist hidden from learners, after missing a session or after a report, is marked Hidden: open their file to show them again.
+        An artist hidden from learners, after missing a session, after a report or while suspended, is marked Hidden: open their file to show them again.
       </PageIntro>
 
       <div className="mt-6">
@@ -243,7 +244,7 @@ function PayMethods({ r }: { r: ArtistRow }) {
       <span className={r.card_last4 ? "text-ink" : "text-ink-3"}>{r.card_last4 ? `Card: ${r.card_brand ?? "card"} ending ${r.card_last4}` : "No card saved"}</span>
       <span className={r.payout_last4 ? (r.payout_problem ? "text-danger" : "text-ink") : "text-ink-3"}>
         {r.payout_last4
-          ? `Paid to: ${r.payout_method === "wise" ? "Wise" : "bank"} ending ${r.payout_last4}${r.payout_problem ? ", sent back" : ""}`
+          ? `Paid to: ${r.payout_method === "wise" ? "Wise" : "bank"} ending ${r.payout_last4}${r.payout_problem ? ", needs new details" : ""}`
           : "No payout account"}
       </span>
     </span>
@@ -359,7 +360,7 @@ function ArtistTable({ rows, tz }: { rows: ArtistRow[]; tz: string }) {
       </div>
       <p className="mt-3 max-w-3xl text-tag text-ink-2">
         Sold for is at the artist’s own prices, before fees. It leaves out tutorials refunded in full, live sessions that were cancelled or that the artist
-        didn’t join, and cards still held for an artist to confirm.
+        didn’t join, and cards still reserved for an artist to confirm.
       </p>
     </>
   );

@@ -84,7 +84,7 @@ export async function requestFix(f: { paymentId: string; reportId?: string; disp
   const artist = await firstName(p.expert_id, "The artist");
   const ifNot = f.disputeId
     ? `If you don’t, and their bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card payment’s cost and the bank’s fees, charged to your card.`
-    : `If you don’t, ${learner} gets a full refund, you aren’t paid for this sale, and you owe the card payment’s cost.`;
+    : `If you don’t, our team decides what happens. If ${learner} is refunded, you aren’t paid for this sale, and you owe the card payment’s cost.`;
   await Promise.all([
     notifyPayout(p.expert_id, {
       title: `Please fix “${title}” within ${FIX_HOURS} hours`,

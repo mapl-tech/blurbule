@@ -15,7 +15,7 @@ export type ContactState = { error?: string; fieldErrors?: Record<string, string
 const schema = z.object({
   name: z.string().trim().min(1, "Enter your name.").max(80, "Keep your name to 80 characters."),
   email: z.string().trim().toLowerCase().email("Enter a full email address, like name@example.com."),
-  topic: z.enum(Object.keys(CONTACT_TOPICS) as [ContactTopic, ...ContactTopic[]], { message: "Choose what it's about." }),
+  topic: z.enum(Object.keys(CONTACT_TOPICS) as [ContactTopic, ...ContactTopic[]], { message: "Choose what it’s about." }),
   message: z.string().trim().min(10, "Tell us a little more: at least 10 characters.").max(4000, "Keep it to 4,000 characters."),
   // The page on this site they came from, when the form knows it. Anything else is dropped, not refused.
   page: z
@@ -42,7 +42,7 @@ export async function sendContactMessage(_prev: ContactState, formData: FormData
     "SELECT COUNT(*) AS n FROM contact_messages WHERE email = ? AND created_at > ?",
     email, new Date(Date.now() - 3_600_000).toISOString(),
   ))!.n;
-  if (recent >= 5) return { error: "You've sent several messages in the last hour. We'll reply to those first." };
+  if (recent >= 5) return { error: "You’ve sent several messages in the last hour. We’ll reply to those first." };
   const user = await getCurrentUser();
   const browser = (await headers()).get("user-agent")?.slice(0, 400) || null;
   await run(
@@ -63,7 +63,7 @@ export type TroubleState = { error?: string; sent?: string } | undefined;
  */
 export async function sendTroubleJoining(bookingId: string, _prev: TroubleState, formData: FormData): Promise<TroubleState> {
   const user = await getCurrentUser();
-  if (!user) return { error: "You’ve been signed out. Sign in again, then send it." };
+  if (!user) return { error: "You’ve been logged out. Log in again, then send it." };
   const b = await one<{ user_id: string; expert_id: string }>("SELECT user_id, expert_id FROM bookings WHERE id = ?", bookingId);
   if (!b || (b.user_id !== user.id && b.expert_id !== user.id)) return { error: "This isn’t one of your sessions." };
   const message = String(formData.get("message") ?? "").trim();

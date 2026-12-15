@@ -2,6 +2,7 @@ import "server-only";
 import { cookies } from "next/headers";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { one, run, tx, nowIso } from "./db";
+import { accountEmailConfirmed } from "./newsletter";
 import { NO_PASSWORD, currentSessionKey, getCurrentUser, homeFor, startSession, type Role } from "./auth";
 import { clearAttempts, noteAttempt, recentAttempts } from "./limits";
 import { isSampleEmail, sampleAccountsLocked } from "./site-url";
@@ -352,6 +353,7 @@ async function signIn(trip: Trip, profile: GoogleProfile): Promise<string> {
       await run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", nowIso(), existing.id);
       await run("INSERT INTO sign_in_links (provider, subject, user_id, email) VALUES ('google', ?, ?, ?)", profile.sub, existing.id, profile.email);
     });
+    await newsletterNow(existing.id);
     userId = existing.id;
   }
   const user = await person(userId);
@@ -362,6 +364,7 @@ async function signIn(trip: Trip, profile: GoogleProfile): Promise<string> {
   // Google has confirmed this address: when it's the account's own, it's confirmed here too.
   if (!user.email_verified_at && user.email.toLowerCase() === profile.email) {
     await run("UPDATE users SET email_verified_at = ? WHERE id = ?", nowIso(), user.id);
+    await newsletterNow(user.id);
   }
   await clearAttempts(`login:${user.email.toLowerCase()}`);
   await startSession(user.id);
@@ -382,6 +385,7 @@ async function link(trip: Trip, profile: GoogleProfile): Promise<string> {
     // Google has confirmed the address, and it's the account's own.
     await run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", nowIso(), current.id);
   });
+  await newsletterNow(current.id);
   return "/account?google=linked#sign-in";
 }
 
@@ -398,4 +402,9 @@ async function confirm(trip: Trip, profile: GoogleProfile): Promise<string> {
 /** What happens once Google's answer has checked out: where to send them next. */
 export function finishGoogleTrip(trip: Trip, profile: GoogleProfile): Promise<string> {
   return trip.intent === "link" ? link(trip, profile) : trip.intent === "confirm" ? confirm(trip, profile) : signIn(trip, profile);
+}
+
+/** Google confirmed the account's address: a newsletter asked for when signing up, waiting on that, starts. */
+async function newsletterNow(userId: string) {
+  await accountEmailConfirmed(userId).catch((err) => console.error(`[google] Couldn't start the newsletter for account ${userId}.`, err));
 }

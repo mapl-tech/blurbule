@@ -16,6 +16,7 @@ import { ACTIVITY_SELECT, ActivityTable, type ActivityEntry } from "@/components
 import { Countdown } from "@/components/Countdown";
 import { CheckCircle, ChevronRight } from "@/components/icons";
 import { PageSkeleton, formatWhen } from "@/components/ui";
+import { lengthWords } from "@/lib/booking-rules";
 
 export const metadata = { title: "Admin" };
 
@@ -110,7 +111,7 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
     {
       n: c.drafts,
       what: say(c.drafts, "Blog post to approve", "Blog posts to approve"),
-      next: "Read it, then approve it or send it back",
+      next: "Read it, then approve it",
       href: "/admin/blog",
       tab: "Blog",
     },
@@ -120,6 +121,13 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
       next: "Read it and approve it: nothing is sent until you do",
       href: "/admin/newsletter",
       tab: "Newsletter",
+    },
+    {
+      n: c.links,
+      what: say(c.links, "Store link to check by hand", "Store links to check by hand"),
+      next: "Open the link and say whether it’s the product the artist named",
+      href: "/admin/affiliates#by-hand",
+      tab: "Affiliates",
     },
   ].filter((x) => x.n > 0);
   const waiting = needs.reduce((s, x) => s + x.n, 0);
@@ -228,13 +236,14 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
           {
             label: "Collected this month",
             value: formatUsd(f.collected),
-            note: `${f.sales} sale${f.sales === 1 ? "" : "s"} and session${f.sales === 1 ? "" : "s"}`,
+            note: f.sales === 1 ? "1 sale or session" : `${f.sales} sales and sessions`,
             href: "/admin/cash-flow",
           },
           {
             label: "Blurbule kept this month",
             value: signedUsd(f.kept),
-            note: diff === 0 ? "The same as the same days last month" : `${diff < 0 ? "Down" : "Up"} ${formatUsd(Math.abs(diff))} on the same days last month`,
+            // An estimate: card processing counts the card fee charged, not what Stripe took (the Cash flow tab says so).
+            note: `Estimated. ${diff === 0 ? "The same as the same days last month" : `${diff < 0 ? "Down" : "Up"} ${formatUsd(Math.abs(diff))} on the same days last month`}`,
             href: "/admin/cash-flow",
           },
           {
@@ -258,7 +267,7 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
               <p className="mt-1 text-white/80">
                 {formatUsd(due.amount_cents)} disputed
                 {due.learner ? ` by ${due.learner}` : ""}
-                {due.kind === "video" ? ` for “${due.title ?? "a tutorial"}”` : due.artist ? `, a session with ${due.artist}` : ""}. Due {formatWhen(due.evidence_due_at, tz)}.
+                {due.kind === "video" ? ` for “${due.title ?? "a tutorial"}”` : due.artist ? ` for a session with ${due.artist}` : ""}. Due {formatWhen(due.evidence_due_at, tz)}.
               </p>
               <span className="mt-4 inline-block [&_.chip]:bg-white/15 [&_.chip]:text-white">
                 <Countdown until={due.evidence_due_at} label="Time left to send the bank evidence" />
@@ -280,7 +289,7 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
                 {next.artist} with {next.learner}
               </p>
               <p className="mt-1 text-white/80">
-                {formatWhen(next.starts_at, tz)}, {next.minutes} minutes{next.total_cents ? `, ${formatUsd(next.total_cents)}` : ""}
+                {formatWhen(next.starts_at, tz)}, {lengthWords(next.minutes)}{next.total_cents ? `, ${formatUsd(next.total_cents)}` : ""}
               </p>
               <span className="mt-4 inline-block [&_.chip]:bg-white/15 [&_.chip]:text-white">
                 <Countdown until={next.starts_at} label="Until it starts" />
@@ -359,7 +368,7 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
               href={(d) => `/admin/bookings?day=${d}&month=${d.slice(0, 7)}`}
               monthHref={(mm) => (mm === today.slice(0, 7) ? "/admin" : `/admin?month=${mm}`)}
             />
-            <p className="px-1 text-label text-ink-2">A dot marks a day with a session booked or held. Pick a day to see it on Bookings.</p>
+            <p className="px-1 text-label text-ink-2">A dot marks a day with a session requested, booked or held. Pick a day to see it on Bookings.</p>
           </div>
 
           <section aria-labelledby="setup-h" className="card p-5">
@@ -367,7 +376,7 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
               Ready for real money
             </h3>
             <p className="mt-1 text-label text-ink-2">
-              {ready === setup.length ? "Everything’s live." : `${ready} of ${setup.length} live. Keys go in .env.local, then restart the site.`}
+              {ready === setup.length ? "Everything’s live." : `${ready} of ${setup.length} live. Keys go in Netlify’s environment variables, then redeploy the site.`}
             </p>
             <ul role="list" className="mt-4 flex flex-col gap-3.5">
               {setup.map((s) => (

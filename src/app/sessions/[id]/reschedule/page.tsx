@@ -24,8 +24,9 @@ async function Reschedule({ params }: { params: PageProps<"/sessions/[id]/resche
   if (!b || b.user_id !== user.id) notFound();
   if (!canReschedule(b)) redirect(`/sessions/${id}`);
   const artist = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id))!;
-  // Same length as booked; the artist's other open times (this booking's own time is taken by it).
-  const slots = (await openSlots(b.expert_id, b.minutes)).filter((s) => s.startsAt !== b.starts_at);
+  // Same length as booked; the artist's other open times (this booking's own time is taken by it), less the times the
+  // learner has another session.
+  const slots = (await openSlots(b.expert_id, b.minutes, user.id, b.id)).filter((s) => s.startsAt !== b.starts_at);
   const payment = b.payment_id ? await getPayment(b.payment_id) : undefined;
   const when = (iso: string) => formatWhen(iso, user.timezone);
 

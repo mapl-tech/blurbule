@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useActionForm } from "./useActionForm";
+import { CheckedForm, useEditChecklist } from "./EditChecklist";
 import { saveTranscript, deleteTranscript, type FormState } from "@/app/actions/studio";
 import { readSpeechAudio, SpeechAudioError } from "@/lib/speech/readAudio";
 import { TRANSCRIPT_LINE_MAX, spokenTime, videoTime } from "@/lib/video";
@@ -23,7 +24,7 @@ const keyed = (lines: Omit<Line, "key">[]) => lines.map((l, i) => ({ ...l, key: 
 const REASONS: Record<SpeechAudioError["reason"], string> = {
   "no-sound": "This video has no sound to write down.",
   "too-large": "This video is too large to read on this device in its format. Upload it as an MP4 or MOV, which can be read at any size.",
-  unreadable: "The sound couldn't be read from this video. Check your connection and try again.",
+  unreadable: "The sound couldn’t be read from this video. Check your connection and try again.",
 };
 
 /**
@@ -71,7 +72,9 @@ export function TranscriptEditor({
   }
 
   const action = useMemo(() => saveTranscript.bind(null, lookId), [lookId]);
-  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined);
+  // On a tutorial on sale, the checklist comes first (EditChecklist.tsx).
+  const ask = useEditChecklist();
+  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask("Save captions")));
   const busy = phase.name !== "idle";
 
   // An unsaved draft from an earlier visit comes back.
@@ -159,14 +162,14 @@ export function TranscriptEditor({
       else if (m.type === "progress") setPhase({ name: "writing", done: m.done, total: m.total });
       else if (m.type === "line") setLines((ls) => [...ls, { key: nextKey++, start: m.start, end: m.end, text: m.text }]);
       else if (m.type === "done" || m.type === "error") {
-        if (m.type === "error") setError("The captions couldn't be drafted on this device. Try again, or use a computer with Chrome, Edge, Firefox or Safari.");
+        if (m.type === "error") setError("The captions couldn’t be drafted on this device. Try again, or use a computer with Chrome, Edge, Firefox or Safari.");
         w.terminate();
         worker.current = null;
         setPhase({ name: "idle" });
       }
     };
     w.onerror = () => {
-      setError("The captions couldn't be drafted on this device. Try again, or use a computer with Chrome, Edge, Firefox or Safari.");
+      setError("The captions couldn’t be drafted on this device. Try again, or use a computer with Chrome, Edge, Firefox or Safari.");
       stop();
     };
     w.postMessage({ audio: sound }, [sound.buffer]);
@@ -371,9 +374,9 @@ export function TranscriptEditor({
       )}
 
       {saved && !busy && (
-        <form action={deleteTranscript.bind(null, lookId)} className="-ml-3.5" onSubmit={() => localStorage.removeItem(storageKey)}>
+        <CheckedForm action={deleteTranscript.bind(null, lookId)} act="Delete captions" className="-ml-3.5" onGo={() => localStorage.removeItem(storageKey)}>
           <button className="btn btn-ghost btn-sm text-danger">Delete captions</button>
-        </form>
+        </CheckedForm>
       )}
     </div>
   );

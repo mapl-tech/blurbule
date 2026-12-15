@@ -25,7 +25,7 @@ export function ReportForm({ kind, look, artist, backHref, backLabel }: { kind: 
       <div className="flex flex-col items-start gap-5" role="status">
         <div className="notice notice-success">
           <p className="font-semibold">Thanks for telling us</p>
-          <p className="mt-1">Our team will look into it. We’ll only get in touch if we need to, and we never tell the artist who reported them.</p>
+          <p className="mt-1">Our team will look into it. We’ll only get in touch if we need to, and we never tell the artist who reported {kind === "look" ? "it" : "them"}.</p>
         </div>
         <Link href={backHref} className="btn btn-secondary">
           {backLabel}

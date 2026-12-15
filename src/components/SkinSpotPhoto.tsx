@@ -36,8 +36,8 @@ export function spotNote(read: SkinReading, photo: SkinPhoto): SpotNote {
     tone: lighter || deeper ? "warn" : "ok",
     text:
       `This spot places you on ${shadesName(read.shades)}.` +
-      (lighter ? " It's much lighter than the rest of your face, so it may be catching the light." : "") +
-      (deeper ? " It's much deeper than the rest of your face, so it may be in shadow." : ""),
+      (lighter ? " It’s much lighter than the rest of your face, so it may be catching the light." : "") +
+      (deeper ? " It’s much deeper than the rest of your face, so it may be in shadow." : ""),
   };
 }
 
@@ -47,10 +47,10 @@ export function noFaceNote(reason: "no_face" | "multiple_faces" | "load_failed")
     tone: "warn",
     text:
       reason === "multiple_faces"
-        ? "There's more than one face in this photo. Tap your own cheek or jaw to read your skin."
+        ? "There’s more than one face in this photo. Tap your own cheek or jaw to read your skin."
         : reason === "load_failed"
-          ? "The face reader didn't load, so tap your cheek or jaw to read your skin."
-          : "We couldn't find a face in this photo. Tap your cheek or jaw to read your skin.",
+          ? "The face reader didn’t load, so tap your cheek or jaw to read your skin."
+          : "We couldn’t find a face in this photo. Tap your cheek or jaw to read your skin.",
   };
 }
 

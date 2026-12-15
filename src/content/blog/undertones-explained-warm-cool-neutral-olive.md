@@ -61,7 +61,7 @@ If the pink swatch melts away, you probably lean cool. If it's the golden one, w
 
 ### Get the light right
 
-Two colours can match under one light and part ways under another. Colour scientists call this metamerism [7]. Your skin and a foundation are very different materials, so a perfect match under shop lighting isn't a promise outdoors. Silva's practical warning is the same idea: some lights skew cool or warm and distort how your skin looks [1]. Check by a window, in daylight, before you commit, and see our [true-colour selfie guide](/blog/true-colour-selfie-natural-light) for why window light tells the truth.
+Two colours can match under one light and part ways under another. Colour scientists call this metamerism [7]. Your skin and a foundation are very different materials, so a perfect match under shop lighting isn't a promise outdoors. Refinery29's guide makes the same practical point: some lights skew cool or warm and distort how your skin looks [1]. Check by a window, in daylight, before you commit, and see our [true-colour selfie guide](/blog/true-colour-selfie-natural-light) for why window light tells the truth.
 
 ### Don't trust a label on its own
 
@@ -97,7 +97,7 @@ Blurbule treats your colouring as two parts, too: one of 10 skin shades from Fai
 
 [4] Pan C-T, Francisco MD, Yen C-K, Wang S-Y, Shiue Y-L, "Vein pattern locating technology for cannulation: a review of the low-cost vein finder prototypes utilizing near infrared (NIR) light to improve peripheral subcutaneous vein selection for phlebotomy", Sensors, 2019. https://www.mdpi.com/1424-8220/19/16/3573
 
-[5] Deven Hopp and Michelle Rostamian, "How to Identify Your Skin Undertone, According to Makeup Artists", Byrdie (syndicated on Yahoo Lifestyle), 2014. https://www.yahoo.com/lifestyle/identify-skin-undertone-according-makeup-040600144.html
+[5] Deven Hopp and Michelle Rostamian, "How to Identify Your Skin Undertone, According to Makeup Artists", Byrdie (syndicated on Yahoo Lifestyle), 2014, updated 2024. https://www.yahoo.com/lifestyle/identify-skin-undertone-according-makeup-040600144.html
 
 [6] Vartika Puranik, "The Best Foundations For Olive Skin Tones, According To Experts", HuffPost, 2020. https://www.huffpost.com/entry/best-foundations-olive-skin-tones_l_5f0ca433c5b6310dc156e827
 

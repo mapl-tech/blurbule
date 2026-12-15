@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { Suspense } from "react";
+import { DateTime } from "luxon";
 import { requireUser } from "@/lib/auth";
 import { all, one } from "@/lib/db";
 import { formatUsd } from "@/lib/money";
-import { bookingLabel, freeTimesDeadline, nextSessionReminder, pickDeadline, requestDeadline, settleBookings, type Booking } from "@/lib/bookings";
+import { bookingLabel, freeTimesDeadline, inOvertime, nextSessionReminder, pickDeadline, requestDeadline, settleBookings, type Booking } from "@/lib/bookings";
 import { adminZone, formatInZone } from "@/lib/zones";
 import { checklistsSince, sessionChecks, type CheckState } from "@/lib/admin-checklists";
 import { AFTER_FORM_MISSING_SQL } from "@/lib/checklists";
@@ -12,13 +13,14 @@ import { Countdown } from "@/components/Countdown";
 import { CheckList } from "@/components/admin/CheckChip";
 import { PageSkeleton, formatWhen } from "@/components/ui";
 import { Envelope } from "@/components/icons";
+import { lengthShort, lengthWords } from "@/lib/booking-rules";
 
 export const metadata = { title: "Admin: Bookings" };
 
 type Row = Pick<
   Booking,
   | "id" | "starts_at" | "ends_at" | "minutes" | "status" | "move_asked_at" | "free_times_at" | "proposed_at" | "requested_at" | "user_joined_at" | "expert_joined_at" | "moved_at"
-  | "created_at" | "reminded_3d_at" | "reminded_1d_at"
+  | "created_at" | "reminded_3d_at" | "reminded_1d_at" | "expert_seen_at"
 > & {
   artist: string; learner: string; total_cents: number | null; refunded_cents: number | null; payment_id: string | null; payment_status: string | null; paid_at: string | null;
   /** Reminder emails about it (lib/reminders.ts): the email service took them, or they didn't go. */
@@ -40,7 +42,7 @@ const FILTERS = {
 type Filter = keyof typeof FILTERS;
 
 const BASE = `SELECT b.id, b.starts_at, b.ends_at, b.minutes, b.status, b.move_asked_at, b.free_times_at, b.proposed_at, b.requested_at, b.user_joined_at,
-                     b.expert_joined_at, b.moved_at, b.created_at, b.reminded_3d_at, b.reminded_1d_at, a.name AS artist, le.name AS learner,
+                     b.expert_joined_at, b.moved_at, b.created_at, b.reminded_3d_at, b.reminded_1d_at, b.expert_seen_at, a.name AS artist, le.name AS learner,
                      p.total_cents, p.refunded_cents, p.id AS payment_id, p.status AS payment_status, p.paid_at,
                      (SELECT COUNT(*) FROM reminders r JOIN email_log e ON e.reminder_id = r.id
                        WHERE r.kind = 'session' AND r.ref_id = b.id AND e.status = 'sent' AND COALESCE(e.provider, '') != 'log') AS reminders_sent,
@@ -60,7 +62,8 @@ function nextStep(b: Row, now: string, after: CheckState): { text: string; until
     return { text: `${b.learner} sends the times they’re free`, until: freeTimesDeadline(b) ?? undefined, label: "Time left to send free times", tone: "warn" };
   if (b.status === "confirmed" && b.free_times_at) return { text: `${b.artist} picks one of ${b.learner}’s times`, until: pickDeadline(b) ?? undefined, label: "Time left to pick a time", tone: "warn" };
   if (b.status === "confirmed" && b.starts_at > now) return { text: "The session", until: b.starts_at, label: "Until it starts", tone: "plain" };
-  if (b.status === "confirmed") return { text: b.ends_at > now ? "Happening now" : "Being settled", tone: "plain" };
+  if (b.status === "confirmed")
+    return { text: b.ends_at > now ? "Happening now" : inOvertime(b) ? "Running over: the artist is finishing the look" : "Being settled", tone: "plain" };
   if ((b.status === "completed" || b.status === "no_show_user") && after.state === "waiting") return { text: `${b.artist} sends their after-session form: their pay waits for it`, tone: "warn" };
   if (b.status === "completed") return { text: "Nothing: it went ahead", tone: "done" };
   if (b.status === "no_show_expert") return { text: "Check the artist was charged and hidden", tone: "done" };
@@ -175,7 +178,7 @@ async function BookingRow({ b, tz, now, since }: { b: Row; tz: string; now: stri
         <span className="sr-only">When: </span>
         <span className="text-ink">{formatInZone(b.starts_at, tz, { weekday: "short", month: "short", day: "numeric" })}</span>
         <span className="text-tag text-ink-2 tabular-nums">
-          {formatInZone(b.starts_at, tz, { hour: "numeric", minute: "2-digit", timeZoneName: "short" })}, {b.minutes} min
+          {formatInZone(b.starts_at, tz, { hour: "numeric", minute: "2-digit", timeZoneName: "short" })}, {lengthShort(b.minutes)}
         </span>
       </div>
 
@@ -280,7 +283,8 @@ async function AdminBookings({ searchParams }: { searchParams: PageProps<"/admin
   }
 
   const next = await one<Row>(`${BASE} WHERE b.status = 'confirmed' AND b.starts_at > ? ORDER BY b.starts_at LIMIT 1`, now);
-  const monthStart = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, 1)).toISOString();
+  // This month from its first midnight in your time zone, as the Overview and Cash flow count months.
+  const monthStart = DateTime.fromISO(now).setZone(tz).startOf("month").toUTC().toISO()!;
   const stat = (await one<{ booked_n: number; booked_c: number; waiting: number; held: number; held_c: number; missed: number; off: number }>(
     `SELECT COUNT(CASE WHEN b.status = 'confirmed' AND b.ends_at > ?1 THEN 1 END) AS booked_n,
             COALESCE(SUM(CASE WHEN b.status = 'confirmed' AND b.ends_at > ?1 THEN p.total_cents END), 0) AS booked_c,
@@ -325,7 +329,7 @@ async function AdminBookings({ searchParams }: { searchParams: PageProps<"/admin
                 {next.artist} with {next.learner}
               </p>
               <p className="mt-1 text-white/80">
-                {formatWhen(next.starts_at, tz)}, {next.minutes} minutes{next.total_cents ? `, ${formatUsd(next.total_cents)}` : ""}
+                {formatWhen(next.starts_at, tz)}, {lengthWords(next.minutes)}{next.total_cents ? `, ${formatUsd(next.total_cents)}` : ""}
               </p>
               <span className="mt-4 inline-block [&_.chip]:bg-white/15 [&_.chip]:text-white">
                 <Countdown until={next.starts_at} label="Until it starts" />
@@ -377,7 +381,7 @@ async function AdminBookings({ searchParams }: { searchParams: PageProps<"/admin
 
         <aside aria-label="Calendar" className="flex flex-col gap-3">
           <MonthCalendar month={month} today={today} selected={day} dots={dots} href={(d) => href({ day: d === day ? null : d, month: d.slice(0, 7) })} monthHref={(mm) => href({ month: mm, day: null })} />
-          <p className="px-1 text-label text-ink-2">A dot marks a day with a session booked or held. Pick a day to see all of it.</p>
+          <p className="px-1 text-label text-ink-2">A dot marks a day with a session requested, booked or held. Pick a day to see all of it.</p>
         </aside>
       </div>
 

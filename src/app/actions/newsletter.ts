@@ -8,17 +8,24 @@ import { DateTime } from "luxon";
 import { adminZone, zoneAbbr } from "@/lib/zones";
 import { requireUser } from "@/lib/auth";
 import { logAdmin } from "@/lib/admin-log";
-import { nowIso, one, run } from "@/lib/db";
+import { nowIso, one, parseJson, run } from "@/lib/db";
 import { sendEmail } from "@/lib/email";
 import { noteAttempt, recentAttempts } from "@/lib/limits";
 import {
+  AUDIENCE_LABEL,
   buildIssue,
   confirmMessage,
   confirmSubscription,
+  isAudience,
+  issueEmpty,
+  issueMonth,
   newsletterTick,
   refreshIssue,
   requestSubscription,
   unsubscribe,
+  type Audience,
+  type IssueItem,
+  type IssueRow,
 } from "@/lib/newsletter";
 import { clientIp, siteOrigin } from "@/lib/site";
 import { isSampleEmail, ON_PUBLIC_ADDRESS, SAMPLE_EMAIL_ERROR } from "@/lib/site-url";
@@ -40,7 +47,7 @@ export async function subscribeToNewsletter(_prev: SubscribeState, formData: For
   if (ON_PUBLIC_ADDRESS && isSampleEmail(address)) return { error: SAMPLE_EMAIL_ERROR };
   const ip = await clientIp();
   if (await recentAttempts(`newsletter-ip:${ip}`, 60) >= 10 || await recentAttempts(`newsletter:${address}`, 24 * 60) >= 3) {
-    return { error: "That's a few tries in a short while. Look for our email in your inbox or spam folder, or try again tomorrow." };
+    return { error: "That’s a few tries in a short while. Look for our email in your inbox or spam folder, or try again tomorrow." };
   }
   await noteAttempt(`newsletter-ip:${ip}`);
   await noteAttempt(`newsletter:${address}`);
@@ -52,7 +59,7 @@ export async function subscribeToNewsletter(_prev: SubscribeState, formData: For
   return { done: true };
 }
 
-/** The button on the confirmation page (not the emailed link itself, which mail scanners open on their own). */
+/** The confirmation page, as it opens in the person's browser (mail scanners open the emailed link on their own). */
 export async function confirmNewsletter(token: string) {
   await confirmSubscription(token);
   redirect(`/newsletter/confirm?token=${encodeURIComponent(token)}`);
@@ -80,7 +87,7 @@ export async function saveIssue(id: string, _prev: IssueState, formData: FormDat
     "UPDATE newsletter_issues SET subject = ?, intro = ? WHERE id = ? AND status IN ('ready','paused')",
     parsed.data.subject, parsed.data.intro, id,
   )).changes;
-  if (!Number(changed)) return { error: "This issue has started sending, so it can't be changed." };
+  if (!Number(changed)) return { error: "This issue has started sending, so it can’t be changed." };
   await logAdmin(me.id, "newsletter_edited", `Edited the newsletter issue “${parsed.data.subject}”`, { type: "issue", id });
   refresh();
   return { saved: true };
@@ -92,8 +99,9 @@ export async function saveIssue(id: string, _prev: IssueState, formData: FormDat
  */
 export async function approveIssue(id: string, when: "planned" | "now" | "at", formData?: FormData) {
   const admin = await requireUser(["admin"]);
-  const issue = await one<{ send_at: string; subject: string }>("SELECT send_at, subject FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused')", id);
-  if (!issue) return;
+  const issue = await one<IssueRow>("SELECT * FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused')", id);
+  // An issue with nothing in it but the words it was made with has nothing to say yet (the page says so).
+  if (!issue || issueEmpty(issue)) return;
   let at = when === "now" ? nowIso() : issue.send_at;
   if (when === "at") {
     const picked = DateTime.fromISO(String(formData?.get("at") ?? ""), { zone: adminZone(admin.timezone) });
@@ -137,16 +145,111 @@ export async function refreshIssueItems(id: string) {
 
 export type BuildState = { message?: string } | undefined;
 
-/** This month's issue made by hand, on any day (it's made by itself only in the month's first week). */
-export async function buildIssueNow(_prev: BuildState): Promise<BuildState> {
+/**
+ * This month's issue for a group, made by hand on any day (they're made by themselves only in the month's first week).
+ * It's made even with nothing new in it, for the team's own news.
+ */
+export async function buildIssueNow(audience: Audience, _prev: BuildState): Promise<BuildState> {
   const me = await requireUser(["admin"]);
-  const month = new Date().toISOString().slice(0, 7);
-  if (await one("SELECT 1 FROM newsletter_issues WHERE month = ?", month)) return { message: "This month's issue is already made." };
-  const issue = await buildIssue(new Date(), { anyDay: true, origin: await siteOrigin() });
-  if (!issue) return { message: "There's nothing new since the last issue: no posts have gone out and no tutorials have been verified." };
-  await logAdmin(me.id, "newsletter_made", `Made this month’s newsletter issue “${issue.subject}”`, { type: "issue", id: issue.id });
+  if (!isAudience(audience)) return { message: "Choose a newsletter first." };
+  const now = new Date();
+  // One skipped this month can be made after all: the skipped one goes.
+  await run("DELETE FROM newsletter_issues WHERE month = ? AND audience = ? AND status = 'skipped'", issueMonth(now), audience);
+  if (await one("SELECT 1 FROM newsletter_issues WHERE month = ? AND audience = ?", issueMonth(now), audience)) {
+    return { message: `This month’s ${AUDIENCE_LABEL[audience].toLowerCase()} issue is already made.` };
+  }
+  const issue = await buildIssue(audience, now, { anyDay: true, origin: await siteOrigin() });
+  if (!issue) return { message: `This month’s ${AUDIENCE_LABEL[audience].toLowerCase()} issue is already made.` };
+  await logAdmin(me.id, "newsletter_made", `Made this month’s ${AUDIENCE_LABEL[audience].toLowerCase()} newsletter issue “${issue.subject}”`, { type: "issue", id: issue.id });
+  redirect(`/admin/newsletter/${issue.id}`);
+}
+
+export type IssuePartState = { error?: string; saved?: boolean } | undefined;
+
+/** Who gets an issue besides its own group, or instead of it (the user, 2026-12-15: "or whatever i decide"). */
+export async function saveIssueRecipients(id: string, _prev: IssuePartState, formData: FormData): Promise<IssuePartState> {
+  const me = await requireUser(["admin"]);
+  const picked = formData.getAll("to").filter(isAudience);
+  if (!picked.length) return { error: "Tick at least one group." };
+  const issue = await one<{ subject: string }>("SELECT subject FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused')", id);
+  if (!issue) return { error: "This issue has started sending, so it can’t be changed." };
+  const to = (["learners", "artists", "general"] as const).filter((a) => picked.includes(a));
+  await run("UPDATE newsletter_issues SET send_to = ? WHERE id = ? AND status IN ('ready','paused')", to.join(","), id);
+  await logAdmin(me.id, "newsletter_recipients", `Set the newsletter issue “${issue.subject}” to go to ${to.map((a) => AUDIENCE_LABEL[a]).join(", ")}`, { type: "issue", id });
   refresh();
-  return undefined;
+  return { saved: true };
+}
+
+const itemSchema = z.object({
+  title: z.string().trim().min(1, "Give it a title.").max(120, "Keep the title to 120 characters."),
+  text: z.string().trim().max(400, "Keep the line about it to 400 characters."),
+  link: z.string().trim().max(500, "That link is too long."),
+});
+
+/** The most things one issue holds, so it stays a short read. */
+const MAX_ITEMS = 20;
+
+/**
+ * Our team's own news or tip in an issue (the user, 2026-12-15: "Your own news and tips"): a title, a line about it, and
+ * a link to a page on Blurbule (/blog) or elsewhere (https://). It stays when what's new is collected again.
+ */
+export async function addIssueItem(id: string, _prev: IssuePartState, formData: FormData): Promise<IssuePartState> {
+  const me = await requireUser(["admin"]);
+  const parsed = itemSchema.safeParse({ title: formData.get("title") ?? "", text: formData.get("text") ?? "", link: formData.get("link") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  const { title, text, link } = parsed.data;
+  let url: string | undefined;
+  if (link) {
+    if (/^\/(?!\/)/.test(link)) url = `${await siteOrigin()}${link}`;
+    else {
+      try {
+        if (new URL(link).protocol === "https:") url = link;
+      } catch {}
+    }
+    if (!url) return { error: "Start the link with / for a page on Blurbule, like /blog, or with https:// for another site." };
+  }
+  const issue = await one<IssueRow>("SELECT * FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused')", id);
+  if (!issue) return { error: "This issue has started sending, so it can’t be changed." };
+  const items = parseJson<IssueItem[]>(issue.items, []);
+  if (items.length >= MAX_ITEMS) return { error: `An issue holds up to ${MAX_ITEMS} things. Remove one first.` };
+  const own = items.filter((i) => i.own);
+  const item: IssueItem = { title, text, ...(url ? { url } : {}), own: true };
+  await run(
+    "UPDATE newsletter_issues SET items = ? WHERE id = ? AND status IN ('ready','paused')",
+    JSON.stringify([...own, item, ...items.filter((i) => !i.own)]), id,
+  );
+  await logAdmin(me.id, "newsletter_item_added", `Added “${title}” to the newsletter issue “${issue.subject}”`, { type: "issue", id });
+  refresh();
+  return { saved: true };
+}
+
+/** Takes one thing out of an issue. `title` makes sure it's the one that was on the page. */
+export async function removeIssueItem(id: string, n: number, title: string) {
+  const me = await requireUser(["admin"]);
+  const issue = await one<IssueRow>("SELECT * FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused')", id);
+  if (!issue) return;
+  const items = parseJson<IssueItem[]>(issue.items, []);
+  if (items[n]?.title !== title) return;
+  items.splice(n, 1);
+  await run("UPDATE newsletter_issues SET items = ? WHERE id = ? AND status IN ('ready','paused')", JSON.stringify(items), id);
+  await logAdmin(me.id, "newsletter_item_removed", `Took “${title}” out of the newsletter issue “${issue.subject}”`, { type: "issue", id });
+  refresh();
+}
+
+/**
+ * Skips this month's issue for a group, before anyone approves it. It's kept as 'skipped' rather than deleted, so the
+ * scheduled jobs don't make it again the same week (lib/newsletter.ts buildIssue); our team can still make it by hand.
+ */
+export async function deleteIssue(id: string) {
+  const me = await requireUser(["admin"]);
+  const issue = await one<{ subject: string; audience: Audience }>(
+    "SELECT subject, audience FROM newsletter_issues WHERE id = ? AND status IN ('ready','paused') AND approved_at IS NULL",
+    id,
+  );
+  if (!issue) return;
+  await run("UPDATE newsletter_issues SET status = 'skipped' WHERE id = ? AND status IN ('ready','paused') AND approved_at IS NULL", id);
+  await logAdmin(me.id, "newsletter_skipped", `Skipped this month’s ${AUDIENCE_LABEL[issue.audience].toLowerCase()} newsletter issue “${issue.subject}” before it was approved`, { type: "issue", id });
+  redirect(`/admin/newsletter${issue.audience === "learners" ? "" : `?for=${issue.audience}`}`);
 }
 
 export type DeleteSubscriberState = { error?: string } | undefined;

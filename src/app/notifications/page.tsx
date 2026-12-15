@@ -6,9 +6,9 @@ import { all, run, nowIso } from "@/lib/db";
 import { mediaUrl } from "@/lib/media";
 import { noticeSideSql } from "@/lib/portal";
 import { VERIFIED_FIRST } from "@/lib/queries";
-import { bookingNoticeText, lookNoticeText, vapidKeys, type BookingNotice, type LookNotice } from "@/lib/notifications";
+import { SAID_NOT_FREE_SQL, bookingNoticeText, lookNoticeText, vapidKeys, type BookingNotice, type LookNotice } from "@/lib/notifications";
 import { PushToggle } from "@/components/PushToggle";
-import { Coins } from "@/components/icons";
+import { Coins, PlaySquare, Receipt } from "@/components/icons";
 import { PageSkeleton } from "@/components/ui";
 
 export const metadata = { title: "Notifications" };
@@ -28,6 +28,14 @@ type Row = {
   status: string | null;
   move_asked_at: string | null;
   proposed_starts_at: string | null;
+  // The look the session is booked for, why a request was declined without the artist's answer, and whether the learner
+  // said they weren't free when the artist asked to move it: the notice's words depend on them (bookingNoticeText).
+  booking_look: string | null;
+  declined_reason: string | null;
+  said_not_free: number | null;
+  // The session's price and what the learner paid: an artist's fee is named in dollars (notifications.feeWords).
+  price_cents: number | null;
+  total_cents: number | null;
   // The other person's display name and photo, for a match or a booking.
   name: string;
   photo: string | null;
@@ -80,7 +88,8 @@ async function Notifications() {
   // look: face profile photos stay private, learners' and artists' alike.
   const rows = await all<Row>(
     `SELECT n.id, n.kind, n.created_at, n.read_at, n.expert_id, n.score, n.booking_id, b.starts_at, b.minutes, b.status,
-            b.move_asked_at, b.proposed_starts_at,
+            b.move_asked_at, b.proposed_starts_at, b.declined_reason, COALESCE((SELECT bs.title FROM look_snapshots bs WHERE bs.id = b.snapshot_id), (SELECT bl.title FROM looks bl WHERE bl.id = b.look_id)) AS booking_look,
+            CASE WHEN n.kind = 'move_not_confirmed' THEN ${SAID_NOT_FREE_SQL("b")} END AS said_not_free, pay.price_cents, pay.total_cents,
             COALESCE(u.display_name, '') AS name,
             -- No photo of an artist who's hidden (bookings.hideArtist): learners can't open their looks' photos.
             CASE WHEN (n.kind = 'new_match' OR b.expert_id = u.id)
@@ -90,11 +99,12 @@ async function Notifications() {
             n.look_id, lk.title AS look_title, lk.photo_front AS look_photo, lk.review_note, n.title, n.body, n.path
        FROM notifications n
        LEFT JOIN bookings b ON b.id = n.booking_id
+       LEFT JOIN payments pay ON pay.id = b.payment_id
        LEFT JOIN looks lk ON lk.id = n.look_id
        LEFT JOIN users u ON u.id = CASE WHEN n.kind = 'new_match' THEN n.expert_id
                                        WHEN n.booking_id IS NULL THEN NULL
                                        WHEN b.expert_id = n.user_id THEN b.user_id ELSE b.expert_id END
-      WHERE n.user_id = ? AND ${noticeSideSql(side)} AND (u.id IS NOT NULL OR lk.id IS NOT NULL OR n.kind = 'payout')
+      WHERE n.user_id = ? AND ${noticeSideSql(side)} AND (u.id IS NOT NULL OR lk.id IS NOT NULL OR n.kind IN ('payout', 'moderation'))
         AND NOT (n.kind = 'new_match' AND EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = n.expert_id AND he.hidden_at IS NOT NULL))
       ORDER BY n.created_at DESC LIMIT 100`,
     user.id,
@@ -123,8 +133,8 @@ async function Notifications() {
       {rows.length === 0 ? (
         <p className="mt-10 text-body text-ink-2">
           {isArtist
-            ? "All quiet for now. When a learner asks for a live session, moves one or cancels one, our team checks one of your videos, or we send you money, you'll hear about it here."
-            : "No pings yet. When a new artist matches you, or an artist answers your session request, you'll hear about it here."}
+            ? "All quiet for now. When a learner asks for a live session, moves one or cancels one, when we send you money, or when our team has news about one of your looks, you’ll hear about it here."
+            : "No pings yet. When a new artist matches you, or an artist answers your session request, you’ll hear about it here."}
         </p>
       ) : (
         <ul role="list" className="mt-6">
@@ -132,8 +142,15 @@ async function Notifications() {
             <li key={r.id} className="border-b border-line">
               <Link href={hrefOf(r)} className="group flex items-center gap-4 py-4">
                 {r.kind === "payout" ? (
+                  // Money for an artist; for a learner, a tutorial (a report or checklist about it) or a payment.
                   <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-full bg-blush-100 text-rose-700">
-                    <Coins className="size-6" />
+                    {isArtist ? (
+                      <Coins className="size-6" />
+                    ) : /^\/(looks|library)/.test(r.path ?? "") ? (
+                      <PlaySquare className="size-6" />
+                    ) : (
+                      <Receipt className="size-6" />
+                    )}
                   </span>
                 ) : (aboutLook(r) ? r.look_photo : r.photo) ? (
                   // eslint-disable-next-line @next/next/no-img-element
@@ -183,7 +200,11 @@ function LookLine({ row }: { row: Row }) {
 function BookingLine({ row, toArtist, timezone }: { row: Row; toArtist: boolean; timezone: string }) {
   const { title, body } = bookingNoticeText(
     row.kind as BookingNotice,
-    { starts_at: row.starts_at!, minutes: row.minutes!, status: row.status ?? undefined, move_asked_at: row.move_asked_at, proposed_starts_at: row.proposed_starts_at },
+    {
+      starts_at: row.starts_at!, minutes: row.minutes!, status: row.status ?? undefined, move_asked_at: row.move_asked_at, proposed_starts_at: row.proposed_starts_at,
+      look_title: row.booking_look, declined_reason: row.declined_reason, said_not_free: row.said_not_free,
+      price_cents: row.price_cents, total_cents: row.total_cents,
+    },
     row.name,
     toArtist,
     timezone,

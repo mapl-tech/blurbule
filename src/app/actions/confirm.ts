@@ -71,7 +71,9 @@ export async function confirmChange(token: string, _prev: ConfirmState): Promise
     await deleteFace(user.id);
     // The match scores worked out from it go too: their own matches as a learner, and others' notices about them as an artist.
     await run("DELETE FROM notifications WHERE kind = 'new_match' AND (user_id = ? OR expert_id = ?)", user.id, user.id);
-    if (here) redirect(d.side === "artist" ? "/studio" : "/?deleted=1");
+    // Without a face photo the studio sends artists to its photo step (lib/artist-gate.ts), so they go straight there, and
+    // the page says what happened (Flash.tsx), as it does for learners.
+    if (here) redirect(d.side === "artist" ? "/studio/onboarding?deleted=1" : "/?deleted=1");
     return { done: "Your face photo and face data are deleted." };
   }
 

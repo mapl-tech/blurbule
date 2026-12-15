@@ -5,7 +5,7 @@ import { readLegalDoc } from "@/lib/legal-doc";
 export const metadata: Metadata = {
   title: "Privacy Policy",
   description:
-    "What Blurbule collects, including the face data used for matching, why, who can see it, how long it's kept and the choices you have.",
+    "What Blurbule collects, including the face data used for matching, why, who can see it, how long it’s kept and the choices you have.",
 };
 
 export default function PrivacyPage() {

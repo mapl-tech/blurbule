@@ -27,13 +27,13 @@ async function Payments({ searchParams }: { searchParams: PageProps<"/payments">
     <div className="container-page max-w-[52rem] pt-8 md:pt-12">
       <h1 className="display display-2 text-ink">Payments</h1>
       <p className="mt-3 max-w-[36rem] text-body text-ink-2 md:text-[18px]">
-        Every tutorial you&rsquo;ve unlocked and every session you&rsquo;ve booked, with a receipt for each.
+        Every tutorial you&rsquo;ve unlocked and every live session you&rsquo;ve paid for, with a receipt for each.
       </p>
 
       {owes > 0 ? (
         <div id="owe" className="notice notice-warn mt-6 scroll-mt-24">
           <p>
-            You owe Blurbule {formatUsd(owes)} for a bank dispute our team found wasn&rsquo;t valid. Pay it, with the card fee added (
+            You owe Blurbule {formatUsd(owes)} for a bank dispute that wasn&rsquo;t the artist&rsquo;s fault or ours. Pay it, with the card fee added (
             {formatUsd(settleTotal(owes))} in all), before you unlock a tutorial or book a session again.
           </p>
           <form action={payWhatYouOwe} className="mt-3">
@@ -52,7 +52,7 @@ async function Payments({ searchParams }: { searchParams: PageProps<"/payments">
         <div className="card mt-8 p-6 md:p-8">
           <p className="display display-4 text-ink">Nothing here yet</p>
           <p className="mt-2 text-ink-2">
-            Browsing your matches is free. When you unlock a tutorial or book a live session, the receipt lands here.
+            Browsing your matches is free. When you unlock a tutorial, or an artist confirms your live session, the receipt lands here.
           </p>
           <Link href="/matches" className="btn btn-primary mt-6 w-full sm:w-auto">
             See my matches

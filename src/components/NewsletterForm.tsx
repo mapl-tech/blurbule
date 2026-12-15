@@ -19,7 +19,7 @@ export function NewsletterForm({ tone = "plain", label = "Your email" }: { tone?
     <div className={onPanel ? "mx-auto w-full max-w-[30rem] text-left" : "w-full max-w-[30rem]"}>
       {/* Always on the page, so the screen reader hears the answer when it arrives. */}
       <p role="status" className={done ? (onPanel ? "rounded-[16px] bg-white/15 p-4 text-[16px] font-semibold text-white" : "notice notice-success") : "sr-only"}>
-        {done ? "Nearly there: check your inbox and confirm from the email we've just sent you." : ""}
+        {done ? "Nearly there: check your inbox and confirm from the email we’ve just sent you." : ""}
       </p>
       {!done && (
         <form onSubmit={onSubmit} noValidate>

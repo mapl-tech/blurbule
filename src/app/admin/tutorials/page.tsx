@@ -62,14 +62,16 @@ const LOOK_FILTERS = {
 } as const;
 type LookFilter = keyof typeof LOOK_FILTERS;
 
-const SOLD = "p.kind = 'video' AND p.status IN ('paid','refunded')";
+// A sale: paid for and not refunded in full, as People › Artists counts it (lib/admin-people.ts). A sale refunded in
+// full is on the Cases tab, under Refunds.
+const SOLD = "p.kind = 'video' AND p.status = 'paid'";
 const SENT = "EXISTS (SELECT 1 FROM learner_checks c WHERE c.payment_id = p.id)";
 const REPORTED = "EXISTS (SELECT 1 FROM problem_reports r WHERE r.payment_id = p.id)";
 const SALE_SEARCH = `(?3 = '' OR instr(lower(COALESCE(l.title, '')), lower(?3)) > 0 OR instr(lower(bu.name), lower(?3)) > 0 OR instr(lower(bu.email), lower(?3)) > 0
   OR instr(lower(se.name), lower(?3)) > 0 OR instr(lower(se.email), lower(?3)) > 0 OR p.id = ?3) AND (?4 = '' OR p.ref_id = ?4)`;
 
-// One pill each for where the learner's checklist stands, so each sale is under one of them (or none: refunded, or
-// bought before checklists began).
+// One pill each for where the learner's checklist stands, so each sale is under one of them (or none: bought before
+// checklists began).
 const SALE_FILTERS = {
   all: { label: "Everything", sql: "TRUE" },
   sent: { label: "Completed", sql: SENT },
@@ -120,7 +122,6 @@ function LearnerFigures({ r }: { r: LookRow }) {
 }
 
 function paidWords(s: SaleRow) {
-  if (s.status === "refunded") return s.refunded_cents && s.refunded_cents < s.total_cents ? `${formatUsd(s.refunded_cents)} refunded` : "Refunded";
   return s.refunded_cents ? `${formatUsd(s.refunded_cents)} refunded` : null;
 }
 
@@ -456,7 +457,11 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
       >
         Every tutorial artists have uploaded, and every sale of one: whether the artist completed their checklist before the video was uploaded, and whether
         the learner completed theirs after watching. A tutorial is awarded the Verified badge once a learner who paid for it completes their checklist
-        with every item ticked and no complaint. It stays if someone complains later, but you can remove it. Live sessions and their checklists are on the{" "}
+        with every item ticked and no complaint. It stays if someone complains later, but you can remove it. Sales refunded in full are on the{" "}
+        <Link href="/admin/cases?tab=refunds#cases" className="link">
+          Cases
+        </Link>{" "}
+        tab, and live sessions and their checklists on the{" "}
         <Link href="/admin/bookings?show=past" className="link">
           Bookings
         </Link>{" "}

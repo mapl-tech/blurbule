@@ -5,9 +5,9 @@ import { useSearchParams } from "next/navigation";
 
 /** Confirmations for things that end somewhere else: the page they land on shows what happened. */
 const MESSAGES = {
-  deleted: "Your face data is deleted: your photos, measurements, features and skin tone.",
-  closed: "Your account is deleted. Thank you for learning with Blurbule.",
-  reset: "Your new password is saved and you're logged in. Any other device was logged out.",
+  deleted: "Your face data is deleted: your photo, measurements, features, skin tone, undertone and skin type.",
+  closed: "Your account is deleted. Thank you for being part of Blurbule.",
+  reset: "Your new password is saved and you’re logged in. Every other device has been logged out.",
 } as const;
 const KEYS = Object.keys(MESSAGES) as (keyof typeof MESSAGES)[];
 

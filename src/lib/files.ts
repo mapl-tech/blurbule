@@ -145,7 +145,7 @@ export { mediaUrl };
  * - bare photos (face profiles): the owner, and staff when their work needs it (the user, 2026-12-11), on both sides:
  *   they're for matching and no learner or artist ever sees another's. An artist's looks carry their own before photos
  * - look photos (each look's before and finished photos): public once the look is published, unless its artist is hidden
- *   after missing a session; and always for learners who bought it
+ *   after missing a session; and always for learners who bought it, or bought or booked it before they were replaced
  * - tutorial videos: the expert who made them, and learners who bought the look
  * - session recordings: the two people in that session
  * Admins can see everything, to help people and look into problems.
@@ -158,10 +158,17 @@ export async function canAccessFile(file: StoredFile, viewer: User | null): Prom
       return false;
     case "look_photo":
       return !!await one(
-        // Not a hidden artist's (bookings.hideArtist), except for those who bought the look.
+        // Not a hidden artist's (bookings.hideArtist), except for those who bought the look. A photo the artist has
+        // since replaced stays for the learners who paid for the look as it was (lib/snapshots.ts).
         `SELECT 1 FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id
           WHERE ? IN (l.photo_before, l.photo_front, l.photo_left, l.photo_right)
-            AND ((l.status = 'published' AND e.hidden_at IS NULL) OR EXISTS (SELECT 1 FROM purchases p WHERE p.look_id = l.id AND p.user_id = ?))`,
+            AND ((l.status = 'published' AND e.hidden_at IS NULL) OR EXISTS (SELECT 1 FROM purchases p WHERE p.look_id = l.id AND p.user_id = ?))
+         UNION ALL
+         SELECT 1 FROM look_snapshots s JOIN payments pay ON pay.snapshot_id = s.id
+          WHERE ? IN (s.photo_before, s.photo_front) AND pay.user_id = ? AND pay.status IN ('paid','authorized','released','refunded')
+         LIMIT 1`,
+        file.id,
+        viewer?.id ?? "",
         file.id,
         viewer?.id ?? "",
       );

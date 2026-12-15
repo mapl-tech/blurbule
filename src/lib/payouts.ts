@@ -4,9 +4,9 @@ import { all, one, run, tx, newId, nowIso } from "./db";
 import { formatUsd } from "./money";
 import { notifyPayout } from "./notifications";
 import { mailTeamAlert } from "./mails";
-import { otherBalance, shareLeft } from "./payments";
+import { applyArtistFeeTax, artistDebt, cardChargeGoing, otherBalance, shareLeft } from "./payments";
 import { accountProblem, accountWords, inSentence, payoutAccount } from "./payout-account";
-import { taxReady } from "./tax";
+import { taxReady, taxWait } from "./tax";
 import { cancelTransfer, isPaidOut, isReturned, sendPayout, transferStatus, WiseError, TEST_WISE_FEE_CENTS, WISE_LIVE, WISE_SANDBOX } from "./wise";
 import { AFTER_FORM_MISSING_SQL, remindAfterChecklists } from "./checklists";
 import { runJob, timeUp } from "./job-runs";
@@ -55,6 +55,7 @@ export const DISPUTE_OPEN_SQL = `((d.outcome IS NULL AND d.status != 'warning_cl
 
 export const ON_HOLD_SQL = `(EXISTS (SELECT 1 FROM problem_reports r WHERE r.payment_id = p.id AND r.status = 'open')
   OR EXISTS (SELECT 1 FROM disputes d WHERE d.payment_id = p.id AND ${DISPUTE_OPEN_SQL})
+  OR EXISTS (SELECT 1 FROM refund_retries rr WHERE rr.payment_id = p.id AND rr.done_at IS NULL)
   OR (p.kind = 'live' AND EXISTS (SELECT 1 FROM bookings b WHERE b.id = p.ref_id AND ${AFTER_FORM_MISSING_SQL("b")})))`;
 
 /**
@@ -68,6 +69,16 @@ const payoutHeld = async (payoutId: string) => !!await one(`SELECT 1 FROM payout
 /** What a held payout's error says (the admin page reads it), and a stopped one's (stopPayoutFor). */
 export const HELD_WORDS = "Waiting: a learner’s bank disputed a sale in it";
 export const STOPPED_WORDS = "Stopped before it was sent: a learner’s bank took back a sale in it";
+
+/**
+ * Failed sends are tried again hourly for as long as it takes (the user, 2026-12-15: "retry hourly (as long as there is
+ * no charge) and notify the team/admin after 3 failures"). Only failures on our side are: Wise couldn't be reached, or
+ * Blurbule's balance couldn't pay it. Neither costs anything: Wise takes its fee only from a transfer that's paid for,
+ * which is then on its way, and a quote, a transfer not paid for, and a payment it turned down are free. One Wise
+ * refused (the artist's details) or their bank sent back isn't tried again until they've saved their details again. Our
+ * team is emailed at the 3rd failed try, then daily (lib/team-reminders.ts).
+ */
+export const PAYOUT_ALERT_TRIES = 3;
 
 /** A send that began longer ago than this has stopped half way (the server restarted, say). */
 const SENDING_MINUTES = 10;
@@ -135,8 +146,9 @@ async function payArtist(expertId: string, ids: string[]) {
   if (!account) return 0;
   // Their bank sent a payout back, or Wise refused one: nothing more until they've saved their details again.
   if (accountProblem(account)) return 0;
-  // Their tax form comes first (lib/tax.ts).
+  // Their tax information comes first (lib/tax.ts), and with it the GST/HST on our fees of any sale made before it.
   if (!await taxReady(expertId)) return 0;
+  for (const id of ids) await applyArtistFeeTax(id);
   let group: string[] = [];
   let made = 0;
   for (const id of ids) {
@@ -150,12 +162,14 @@ async function payArtist(expertId: string, ids: string[]) {
       const shares: { id: string; cents: number }[] = [];
       for (const g of open) shares.push({ id: g, cents: Math.max(0, await shareLeft(g)) });
       const total = shares.reduce((s, x) => s + x.cents, 0);
-      // Below zero: what they owe; above: money of theirs not sent yet. Either goes with this payout.
-      const amount = total + await otherBalance(expertId);
+      // Below zero: what they owe; above: money of theirs not sent yet. Either goes with this payout. Not what they owe
+      // while a charge to their card for it is going through: that pays it, so it isn't taken from this payout too.
+      const other = await otherBalance(expertId);
+      const amount = total + (other < 0 && await cardChargeGoing(expertId) ? 0 : other);
       if (amount <= 0) {
         // All of it went to what they owe: nothing to send, and the debt is that much smaller.
         for (const s of shares) await run("UPDATE payments SET transfer_ref = 'debt', deducted_cents = ? WHERE id = ?", s.cents, s.id);
-        return { kind: "done" as const };
+        return total > 0 && other < 0 ? { kind: "debt" as const, cents: total } : { kind: "done" as const };
       }
       // Not enough to cover Wise's fee on its own: it goes with their next share.
       if (amount <= WISE_FEE_FLOOR_CENTS) return { kind: "wait" as const };
@@ -180,6 +194,15 @@ async function payArtist(expertId: string, ids: string[]) {
     });
     if (claimed.kind === "wait") continue;
     group = [];
+    if (claimed.kind === "debt") {
+      // They're told, as they would be of a payout.
+      const left = await artistDebt(expertId);
+      await notifyPayout(expertId, {
+        title: "Your earnings paid what you owed",
+        body: `${formatUsd(claimed.cents)} of your earnings went towards what you owed Blurbule, so nothing was sent this time. ${left > 0 ? `You still owe ${formatUsd(left)}.` : "It’s all paid."}`,
+        path: "/studio/payouts?tab=card#owed",
+      }).catch((err) => console.error(`[payouts] Couldn't tell artist ${expertId} their earnings paid what they owed.`, err));
+    }
     if (claimed.kind === "send" && (await send(claimed.payoutId))) made++;
   }
   return made;
@@ -245,17 +268,26 @@ async function send(payoutId: string) {
         body: same
           ? `Wise couldn’t send ${formatUsd(p.amount_cents)} to your ${inSentence(p.destination)}. Check its details on the Payouts page and save them again, or add another account, and we’ll send it then.`
           : `Wise couldn’t send ${formatUsd(p.amount_cents)} to your ${inSentence(p.destination)}. We’ll send it to the account you’ve saved since.`,
-        path: "/studio/payouts#account",
+        path: "/studio/payouts?tab=account",
       });
       return false;
     }
     await run("UPDATE payouts SET status = 'failed', error = ? WHERE id = ?", e.message.slice(0, 300), p.id);
-    // Our side (Blurbule's Wise balance is short, or Wise is down): tried again next hour; our team hears once.
-    if (p.attempts === 0) {
+    // Our side (Blurbule's Wise balance is short, or Wise is down): tried again next hour, at no cost. Our team hears at
+    // the 3rd failed try (this one counted: attempts went up as it was claimed), then daily (lib/team-reminders.ts).
+    if (p.attempts + 1 === PAYOUT_ALERT_TRIES) {
+      const name = (await one<{ name: string }>("SELECT name FROM users WHERE id = ?", p.expert_id))?.name ?? "an artist";
       await mailTeamAlert(
-        e.code === "balance.insufficient-funds" ? "Top up Wise: an artist’s payout is waiting" : "An artist’s payout couldn’t be sent",
-        [`Wise didn’t send a payout of ${formatUsd(p.amount_cents)}: ${e.message}`, "It’s tried again every hour. The admin page lists it under Payouts."],
-        "/admin/payments#payouts",
+        e.code === "balance.insufficient-funds"
+          ? `Top up Wise: a payout to ${name} has failed ${PAYOUT_ALERT_TRIES} times`
+          : `A payout to ${name} has failed ${PAYOUT_ALERT_TRIES} times`,
+        [
+          `Wise didn’t send ${formatUsd(p.amount_cents)} to ${name}: ${e.message}`,
+          e.code === "balance.insufficient-funds"
+            ? "Top up Blurbule’s Wise balance and it goes with the next try. It’s tried again every hour, which costs nothing until it goes."
+            : "It’s tried again every hour, which costs nothing until it goes. If it keeps failing, check it on the Payouts tab.",
+        ],
+        "/admin/payments?show=attention#payouts",
         "orders",
       ).catch(() => {});
     }
@@ -285,9 +317,11 @@ async function retryFailed() {
         AND id IN (SELECT po.id FROM payouts po WHERE ${PAYOUT_HELD_SQL})`,
     HELD_WORDS, sendingSince(), HELD_WORDS,
   );
+  // Hourly, with no limit on tries (PAYOUT_ALERT_TRIES): a failed try costs nothing. The least tried first, so one that
+  // keeps failing doesn't hold up the rest.
   const failed = await all<{ id: string }>(
-    `SELECT po.id FROM payouts po WHERE po.status IN ('failed','sending') AND po.settled_at IS NULL AND po.attempts < 72 AND po.created_at < ?
-        AND NOT ${PAYOUT_HELD_SQL} ORDER BY po.created_at LIMIT 20`,
+    `SELECT po.id FROM payouts po WHERE po.status IN ('failed','sending') AND po.settled_at IS NULL AND po.created_at < ?
+        AND NOT ${PAYOUT_HELD_SQL} ORDER BY po.attempts, po.created_at LIMIT 20`,
     new Date(Date.now() - 50 * 60_000).toISOString(),
   );
   for (const f of failed) {
@@ -371,7 +405,17 @@ async function followSent() {
       continue;
     }
     if (p.status === "sent" && isPaidOut(state)) await run("UPDATE payouts SET status = 'paid', settled_at = ? WHERE id = ? AND status = 'sent'", nowIso(), p.id);
-    else if (isReturned(state)) {
+    else if (state === "cancelled") {
+      // Wise cancelled it (not their bank): the money is back in Blurbule's balance and nothing is wrong with their
+      // account, so their shares go out again with the next run, and our team hears, to see why.
+      await undo(p, "Wise cancelled the transfer", "failed", "A payout was cancelled by Wise and will be sent again");
+      await mailTeamAlert(
+        "Wise cancelled a payout",
+        [`Wise cancelled a transfer of ${formatUsd(p.amount_cents)} to ${p.destination} (payout ${p.id}). It’s sent again with the next run; check Wise for why it was cancelled.`],
+        "/admin/payments?show=attention#payouts",
+        "orders",
+      ).catch(() => {});
+    } else if (isReturned(state)) {
       await undo(p, `Wise: ${state.replaceAll("_", " ")}`, "returned");
       // The account it went to, unless they've saved another since (that one is fine as far as we know).
       const same =
@@ -381,7 +425,7 @@ async function followSent() {
         body: same
           ? `${formatUsd(p.amount_cents)} we sent to your ${inSentence(p.destination)} came back. Check its details on the Payouts page and save them again, or add another account, and we’ll send it again.`
           : `${formatUsd(p.amount_cents)} we sent to your ${inSentence(p.destination)} came back. We’ll send it to the account you’ve saved since.`,
-        path: "/studio/payouts#account",
+        path: "/studio/payouts?tab=account",
       });
     }
   }
@@ -411,7 +455,9 @@ async function tellArtistSent(payoutId: string) {
     body:
       `We’ve sent ${formatUsd(p.amount_cents)} for ${what}${off > 0 ? `, after ${formatUsd(off)} came off for what you owed` : ""}. ` +
       `Wise’s fee is ${formatUsd(fee)}, so ${formatUsd(p.received_cents ?? p.amount_cents - fee)} reaches your ${inSentence(p.destination)}. ` +
-      "It can take a few working days to show in your account.",
+      "It can take a few working days to show in your account." +
+      // Without Wise's live keys nothing is really sent, as the Payouts page says (test copies only).
+      (WISE_LIVE && !WISE_SANDBOX ? "" : " Test mode: no real money moved."),
     path: "/studio/earnings",
   });
 }
@@ -434,13 +480,16 @@ export async function recentPayouts(limit = 50) {
 export type ShareState =
   | { kind: "session" }
   | { kind: "window"; until: string }
-  | { kind: "held"; why: "report" | "dispute" | "checklist" }
+  | { kind: "held"; why: "report" | "dispute" | "checklist" | "refund" }
   | { kind: "held"; why: "fix"; until: string }
-  | { kind: "account" }
-  | { kind: "tax" }
+  /** problem: they have one, but Wise refused a payout to it or their bank sent one back (accountProblem). */
+  | { kind: "account"; problem?: boolean }
+  /** Why their tax information holds it (tax.taxWait): none given, or only an old W-9 or W-8BEN. */
+  | { kind: "tax"; why?: "missing" | "old" }
   | { kind: "small"; fee: number }
   | { kind: "ready" }
-  | { kind: "sent"; at: string | null; received: number | null; status: Payout["status"] }
+  /** held: the payout waits on a learner's bank dispute of a sale in it; a 'failed' one otherwise failed on our side. */
+  | { kind: "sent"; at: string | null; received: number | null; status: Payout["status"]; held?: boolean }
   | { kind: "debt" }
   | { kind: "none" };
 
@@ -450,41 +499,54 @@ export async function saleStates(expertId: string, limit = 40, paymentId?: strin
     id: string; kind: "video" | "live"; ref_id: string; paid_at: string; status: string; transfer_ref: string | null; refunded_cents: number;
     total_cents: number; title: string | null; learner: string; available_at: string | null; on_hold_report: number; on_hold_dispute: number;
     payout_status: Payout["status"] | null; payout_sent_at: string | null; payout_received: number | null; payout_amount: number | null; deducted_cents: number;
-    fix_due_at: string | null; on_hold_checklist: number;
+    fix_due_at: string | null; on_hold_checklist: number; payout_error: string | null; refund_owed: number;
+    /** A live session's look and when it was (the Earnings page's table). */
+    live_title: string | null; session_at: string | null;
   }>(
     `SELECT p.id, p.kind, p.ref_id, p.paid_at, p.status, p.transfer_ref, p.refunded_cents, p.total_cents, p.deducted_cents,
-            l.title, u.display_name AS learner,
+            l.title, u.display_name AS learner, lb.title AS live_title, bk.starts_at AS session_at,
             (SELECT MAX(e.available_at) FROM ledger e WHERE e.payment_id = p.id AND e.type = 'earning') AS available_at,
             EXISTS (SELECT 1 FROM problem_reports r WHERE r.payment_id = p.id AND r.status = 'open') AS on_hold_report,
             (SELECT f.due_at FROM fix_requests f JOIN problem_reports r ON r.id = f.report_id
               WHERE r.payment_id = p.id AND r.status = 'open' AND f.ready_at IS NULL AND f.closed_at IS NULL) AS fix_due_at,
             EXISTS (SELECT 1 FROM disputes d WHERE d.payment_id = p.id AND ${DISPUTE_OPEN_SQL}) AS on_hold_dispute,
             (p.kind = 'live' AND EXISTS (SELECT 1 FROM bookings b WHERE b.id = p.ref_id AND ${AFTER_FORM_MISSING_SQL("b")})) AS on_hold_checklist,
-            po.status AS payout_status, po.sent_at AS payout_sent_at, po.received_cents AS payout_received, po.amount_cents AS payout_amount
+            EXISTS (SELECT 1 FROM refund_retries rr WHERE rr.payment_id = p.id AND rr.done_at IS NULL) AS refund_owed,
+            po.status AS payout_status, po.sent_at AS payout_sent_at, po.received_cents AS payout_received, po.amount_cents AS payout_amount,
+            po.error AS payout_error
        FROM payments p JOIN users u ON u.id = p.user_id
        LEFT JOIN looks l ON p.kind = 'video' AND l.id = p.ref_id
+       LEFT JOIN bookings bk ON p.kind = 'live' AND bk.id = p.ref_id
+       LEFT JOIN looks lb ON lb.id = bk.look_id
        LEFT JOIN payouts po ON po.id = p.payout_id
       WHERE p.expert_id = ? AND p.kind IN ('video','live') AND p.paid_at IS NOT NULL${paymentId ? " AND p.id = ?" : ""}
       ORDER BY p.paid_at DESC LIMIT ?`,
     ...(paymentId ? [expertId, paymentId, limit] : [expertId, limit]),
   );
-  const hasAccount = !!await payoutAccount(expertId);
-  const hasTax = await taxReady(expertId);
+  const account = await payoutAccount(expertId);
+  const problem = account ? !!accountProblem(account) : false;
+  const tax = await taxWait(expertId);
   const now = nowIso();
   return Promise.all(rows.map(async (r) => {
     const share = Math.max(0, await shareLeft(r.id));
     let state: ShareState;
-    if (r.transfer_ref?.startsWith("wise:")) state = { kind: "sent", at: r.payout_sent_at, received: r.payout_received, status: r.payout_status ?? "sending" };
-    else if (r.transfer_ref === "debt") state = { kind: "debt" };
+    if (r.transfer_ref?.startsWith("wise:")) {
+      const status = r.payout_status ?? "sending";
+      // Held: not sent yet, and waiting on a learner's bank dispute (send() won't pay for it meanwhile).
+      const held = (status === "failed" || status === "sending") && (r.payout_error === HELD_WORDS || !!r.on_hold_dispute);
+      state = { kind: "sent", at: r.payout_sent_at, received: r.payout_received, status, held };
+    } else if (r.transfer_ref === "debt") state = { kind: "debt" };
     else if (r.transfer_ref) state = share > 0 ? { kind: "sent", at: null, received: null, status: "paid" } : { kind: "none" };
     else if (share <= 0) state = { kind: "none" };
+    else if (r.refund_owed) state = { kind: "held", why: "refund" };
     else if (r.on_hold_report) state = r.fix_due_at ? { kind: "held", why: "fix", until: r.fix_due_at } : { kind: "held", why: "report" };
     else if (r.on_hold_dispute) state = { kind: "held", why: "dispute" };
     else if (r.on_hold_checklist) state = { kind: "held", why: "checklist" };
     else if (!r.available_at || r.available_at.startsWith("9999")) state = { kind: "session" };
     else if (r.available_at > now) state = { kind: "window", until: r.available_at };
-    else if (!hasAccount) state = { kind: "account" };
-    else if (!hasTax) state = { kind: "tax" };
+    else if (!account) state = { kind: "account" };
+    else if (problem) state = { kind: "account", problem: true };
+    else if (tax) state = { kind: "tax", why: tax };
     else if (share <= WISE_FEE_FLOOR_CENTS) state = { kind: "small", fee: WISE_FEE_FLOOR_CENTS };
     else state = { kind: "ready" };
     return { ...r, share, state };

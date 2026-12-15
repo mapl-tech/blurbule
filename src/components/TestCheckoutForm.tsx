@@ -1,11 +1,14 @@
 "use client";
 
 import { useActionForm } from "./useActionForm";
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { payWithTestCard, type CheckoutState } from "@/app/actions/commerce";
 
-/** `hold`: a live session, reserved on the card until the artist confirms, so the button says Reserve, not Pay. */
-export function TestCheckoutForm({ paymentId, totalLabel, hold = false }: { paymentId: string; totalLabel: string; hold?: boolean }) {
+/**
+ * `hold`: a live session, reserved on the card until the artist confirms, so the button says Reserve, not Pay. `extra`
+ * goes under the card details, just above the button: the newsletter box (CheckoutNewsletter).
+ */
+export function TestCheckoutForm({ paymentId, totalLabel, hold = false, extra }: { paymentId: string; totalLabel: string; hold?: boolean; extra?: ReactNode }) {
   const action = useMemo(() => payWithTestCard.bind(null, paymentId), [paymentId]);
   const [state, formAction, pending] = useActionForm<CheckoutState, FormData>(action, undefined);
   return (
@@ -25,6 +28,7 @@ export function TestCheckoutForm({ paymentId, totalLabel, hold = false }: { paym
           <input id="cvc" className="input" defaultValue="123" inputMode="numeric" autoComplete="off" />
         </div>
       </div>
+      {extra}
       {state?.error && <p className="notice notice-error" role="alert">{state.error}</p>}
       <button className="btn btn-primary w-full" disabled={pending}>
         {pending ? (hold ? "Reserving…" : "Processing…") : hold ? `Reserve for ${totalLabel}` : `Pay ${totalLabel}`}

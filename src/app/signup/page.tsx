@@ -28,7 +28,11 @@ async function SignupColumn({ searchParams }: { searchParams: PageProps<"/signup
   return (
     <>
       <h1 className="display display-2 mb-3 text-ink">Create your account</h1>
-      <p className="mb-8 text-body text-ink-2">Free to join. You only pay when you unlock a tutorial or book a live session.</p>
+      <p className="mb-8 text-body text-ink-2">
+        {role === "expert"
+          ? "Free to join, and you set your own prices."
+          : "Free to join. You only pay when you unlock a tutorial or book a live session."}
+      </p>
       {problem && (
         <p className="notice notice-error mb-6" role="alert">
           {problem}

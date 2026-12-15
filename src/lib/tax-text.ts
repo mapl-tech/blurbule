@@ -1,75 +1,98 @@
-// The tax forms artists sign on the Payouts page before their first payout (the user, 2026-12-12: artists "provide
-// accurate tax identification information"), as substitute forms: a W-9 for US persons, a W-8BEN for everyone else (an
-// individual; companies outside the US contact us). The certifications are the IRS's own words, copied from the official
-// forms (Form W-9, Rev. March 2024; Form W-8BEN, Rev. October 2021) and kept exactly as written. No imports, so the
-// form and the server share them.
+// The Seller Tax Information artists give on the Payouts page (the user, 2026-12-15: "Instead of a W-9 or W-8BEN, include
+// a 'Seller Tax Information' form ... 1. Legal First & Last Name 2. Date of Birth 3. Country of Tax Residence & Residential
+// Street Address 4. Personal Tax ID Number (SIN for Canada, SSN/ITIN for U.S., or local personal tax number) 5. Canadian
+// GST/HST Registration Number"). Blurbule is run by MAPL TECH Inc., a Canadian corporation: US IRS forms don't apply,
+// and Canada's rules for digital platforms (Income Tax Act Part XX) ask for these. No imports, so the form and the server
+// share them.
 
-export const W9_VERSION = "Form W-9 (Rev. March 2024)";
-export const W8BEN_VERSION = "Form W-8BEN (Rev. October 2021)";
+/** Which version of the form someone filled in, kept with their answers. */
+export const SELLER_TAX_VERSION = "Seller Tax Information (December 2026)";
 
-/** Line 3a of the W-9, as the form lists it. */
-export const W9_CLASSIFICATIONS: [code: string, label: string][] = [
-  ["individual", "Individual/sole proprietor"],
-  ["c_corp", "C corporation"],
-  ["s_corp", "S corporation"],
-  ["partnership", "Partnership"],
-  ["trust", "Trust/estate"],
-  ["llc", "LLC"],
-  ["other", "Other"],
-];
+/** What they tick to send it. */
+export const SELLER_TAX_CERTIFICATION =
+  "I confirm this information is true, correct and complete, and that the tax number is mine. I’ll update it here within 30 days if anything changes.";
 
-/** The LLC's tax classification on line 3a (C = C corporation, S = S corporation, P = Partnership). */
-export const W9_LLC_CODES: [code: string, label: string][] = [
-  ["C", "C = C corporation"],
-  ["S", "S = S corporation"],
-  ["P", "P = Partnership"],
-];
-
-export const W9_LLC_NOTE =
-  "Note: Check the “LLC” box above and, in the entry space, enter the appropriate code (C, S, or P) for the tax classification of the LLC, unless it is a disregarded entity. A disregarded entity should instead check the appropriate box for the tax classification of its owner.";
-
-/** Part II of the W-9, word for word. */
-export const W9_CERTIFICATION = {
-  intro: "Under penalties of perjury, I certify that:",
-  items: [
-    "1. The number shown on this form is my correct taxpayer identification number (or I am waiting for a number to be issued to me); and",
-    "2. I am not subject to backup withholding because (a) I am exempt from backup withholding, or (b) I have not been notified by the Internal Revenue Service (IRS) that I am subject to backup withholding as a result of a failure to report all interest or dividends, or (c) the IRS has notified me that I am no longer subject to backup withholding; and",
-    "3. I am a U.S. citizen or other U.S. person (defined below); and",
-    "4. The FATCA code(s) entered on this form (if any) indicating that I am exempt from FATCA reporting is correct.",
-  ],
-  instructions:
-    "Certification instructions. You must cross out item 2 above if you have been notified by the IRS that you are currently subject to backup withholding because you have failed to report all interest and dividends on your tax return. For real estate transactions, item 2 does not apply. For mortgage interest paid, acquisition or abandonment of secured property, cancellation of debt, contributions to an individual retirement arrangement (IRA), and, generally, payments other than interest and dividends, you are not required to sign the certification, but you must provide your correct TIN. See the instructions for Part II, later.",
+/** Canada's provinces and territories, by their postal abbreviations, as the form lists them. */
+export const CA_PROVINCES: Record<string, string> = {
+  AB: "Alberta",
+  BC: "British Columbia",
+  MB: "Manitoba",
+  NB: "New Brunswick",
+  NL: "Newfoundland and Labrador",
+  NS: "Nova Scotia",
+  NT: "Northwest Territories",
+  NU: "Nunavut",
+  ON: "Ontario",
+  PE: "Prince Edward Island",
+  QC: "Quebec",
+  SK: "Saskatchewan",
+  YT: "Yukon",
 };
+export const isCaProvince = (code: string) => Object.hasOwn(CA_PROVINCES, code);
 
-/** The IRS's definition behind item 3 ("defined below" on its form), word for word. */
-export const W9_US_PERSON = {
-  intro: "Definition of a U.S. person. For federal tax purposes, you are considered a U.S. person if you are:",
-  items: [
-    "An individual who is a U.S. citizen or U.S. resident alien;",
-    "A partnership, corporation, company, or association created or organized in the United States or under the laws of the United States;",
-    "An estate (other than a foreign estate); or",
-    "A domestic trust (as defined in Regulations section 301.7701-7).",
-  ],
+/**
+ * The provinces a Canadian postal code can be in, from its first letter (Canada Post's forward sortation areas): X is
+ * the Northwest Territories or Nunavut. Used to check the province chosen, as GST/HST follows it (lib/sales-tax.ts).
+ */
+const POSTAL_FIRST: Record<string, string[]> = {
+  A: ["NL"], B: ["NS"], C: ["PE"], E: ["NB"], G: ["QC"], H: ["QC"], J: ["QC"], K: ["ON"], L: ["ON"], M: ["ON"], N: ["ON"],
+  P: ["ON"], R: ["MB"], S: ["SK"], T: ["AB"], V: ["BC"], X: ["NT", "NU"], Y: ["YT"],
 };
+/** A Canadian postal code written the usual way ("K1A 0B1"), or null when it isn't one. */
+export function caPostalCode(text: string) {
+  const t = text.replace(/\s+/g, "").toUpperCase();
+  return /^[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z]\d[ABCEGHJ-NPRSTV-Z]\d$/.test(t) ? `${t.slice(0, 3)} ${t.slice(3)}` : null;
+}
+/** The provinces a Canadian postal code belongs to (lib/tax.ts checks the one chosen is among them). */
+export const provincesForPostalCode = (code: string) => POSTAL_FIRST[code.charAt(0).toUpperCase()] ?? [];
 
-/** What the IRS asks a substitute W-9 to say just above its signature. */
-export const IRS_CONSENT_LINE =
-  "The IRS does not require your consent to any provision of this document other than the certifications required to avoid backup withholding.";
+/** What a country calls a person's tax number, for the form's label: SIN, SSN or ITIN, and the like. */
+export function tinLabel(country: string) {
+  switch (country) {
+    case "CA":
+      return "Social Insurance Number (SIN)";
+    case "US":
+      return "Social Security number (SSN) or ITIN";
+    case "GB":
+      return "National Insurance number";
+    case "IE":
+      return "PPS number";
+    case "IN":
+      return "PAN";
+    case "AU":
+      return "Tax file number (TFN)";
+    case "NZ":
+      return "IRD number";
+    default:
+      return "Personal tax number";
+  }
+}
 
-/** Part III of the W-8BEN, word for word. */
-export const W8BEN_CERTIFICATION = {
-  intro:
-    "Under penalties of perjury, I declare that I have examined the information on this form and to the best of my knowledge and belief it is true, correct, and complete. I further certify under penalties of perjury that:",
-  items: [
-    "I am the individual that is the beneficial owner (or am authorized to sign for the individual that is the beneficial owner) of all the income or proceeds to which this form relates or am using this form to document myself for chapter 4 purposes;",
-    "The person named on line 1 of this form is not a U.S. person;",
-    "This form relates to: (a) income not effectively connected with the conduct of a trade or business in the United States; (b) income effectively connected with the conduct of a trade or business in the United States but is not subject to tax under an applicable income tax treaty; (c) the partner’s share of a partnership’s effectively connected taxable income; or (d) the partner’s amount realized from the transfer of a partnership interest subject to withholding under section 1446(f);",
-    "The person named on line 1 of this form is a resident of the treaty country listed on line 9 of the form (if any) within the meaning of the income tax treaty between the United States and that country; and",
-    "For broker transactions or barter exchanges, the beneficial owner is an exempt foreign person as defined in the instructions.",
-  ],
-  after: [
-    "Furthermore, I authorize this form to be provided to any withholding agent that has control, receipt, or custody of the income of which I am the beneficial owner or any withholding agent that can disburse or make payments of the income of which I am the beneficial owner.",
-    "I agree that I will submit a new form within 30 days if any certification made on this form becomes incorrect.",
-  ],
-  capacity: "I certify that I have the capacity to sign for the person identified on line 1 of this form.",
-};
+/** Countries that always issue their residents a personal tax number, so "my country doesn't issue one" isn't offered. */
+export const ALWAYS_ISSUES_TIN = new Set(["CA", "US"]);
+
+/** Written like a GST/HST number: 9 digits, RT and 4 more, spaces and dashes aside. */
+export const looksLikeGstNumber = (text: string) => /^\d{9}RT\d{4}$/.test(text.replace(/[\s-]+/g, "").toUpperCase());
+
+/** A business number's last digit checks the 8 before it (the Luhn formula, as for a SIN), so a mistyped digit shows. */
+function businessNumberOk(bn: string) {
+  let sum = 0;
+  for (let i = 0; i < 9; i++) {
+    let d = Number(bn[i]);
+    if (i % 2 === 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+
+/**
+ * A GST/HST registration number written the usual way ("123456789 RT 0001"), or null when it isn't one: the 9-digit
+ * business number, which must pass its check digit, "RT" for the GST/HST account, and its 4-digit reference.
+ */
+export function gstNumber(text: string) {
+  const t = text.replace(/[\s-]+/g, "").toUpperCase();
+  return looksLikeGstNumber(t) && businessNumberOk(t.slice(0, 9)) ? `${t.slice(0, 9)} RT ${t.slice(11)}` : null;
+}

@@ -17,7 +17,7 @@ import { ShadePicker, UndertonePicker } from "./SkinTonePicker";
 import { noFaceNote, SkinSpotPhoto, SPOT_NOTE_TONE, spotNote, wholeFaceNote, type Spot, type SpotNote } from "./SkinSpotPhoto";
 import { SkinTypePicker, type SkinTypeChoice } from "./SkinTypePicker";
 import type { SkinType } from "@/lib/skin-types";
-import { AgreementNote, Field, NameFields, NewPasswordField, useBrowserTimezone } from "./AuthForms";
+import { AgreementNote, Field, NameFields, NewPasswordField, NewsletterTick, useBrowserTimezone } from "./AuthForms";
 import { BeforeAfter } from "./ui";
 import { signupInline, type AuthState } from "@/app/actions/auth";
 import { faceConsentText } from "@/lib/legal";
@@ -116,7 +116,7 @@ export function FaceProfileWizard({
     try {
       prepared = await prepareImage(file);
     } catch {
-      if (latest()) setPhoto({ blob: null, url: null, status: { tone: "error", message: "We couldn't open that image. Try a JPG or PNG." } });
+      if (latest()) setPhoto({ blob: null, url: null, status: { tone: "error", message: "We couldn’t open that image. Try a JPG or PNG." } });
       return;
     }
     if (!latest()) return URL.revokeObjectURL(prepared.url);
@@ -133,7 +133,7 @@ export function FaceProfileWizard({
           message:
             scan.reason === "multiple_faces"
               ? "We see more than one face. Use a photo with only you in it."
-              : "We couldn't find a face. Use a clear, well-lit photo, facing the camera.",
+              : "We couldn’t find a face. Use a clear, well-lit photo, facing the camera.",
         },
       });
       return;
@@ -204,7 +204,7 @@ export function FaceProfileWizard({
         !consent
           ? "Tick the box to agree to how your photo is used, then add it."
           : photo.url && !photo.blob
-            ? "This photo can't be used. Take or upload another, facing the camera straight on."
+            ? "This photo can’t be used. Take or upload another, facing the camera straight on."
             : "Add your photo to continue.",
       );
       return;
@@ -243,7 +243,7 @@ export function FaceProfileWizard({
     const res = await fetch("/api/face-profile", { method: "POST", body: fd });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      setError(body.error ?? "Your profile wasn't saved. Try again in a moment.");
+      setError(body.error ?? "Your profile wasn’t saved. Try again in a moment.");
       setSaving(false);
       return;
     }
@@ -267,7 +267,7 @@ export function FaceProfileWizard({
   const titles: Record<Step, string> = {
     photos: mode === "expert" ? "Start with a bare canvas" : "One selfie, zero makeup",
     features: "Did we get you right?",
-    tone: "Let's talk skin",
+    tone: "Let’s talk skin",
     preview: "Your Blurbule matches are in",
   };
   const intros: Record<Step, string> = {
@@ -277,11 +277,11 @@ export function FaceProfileWizard({
         : "Just your bare face, straight on, in natural light. That’s all we need to find your matches.",
     features:
       mode === "expert"
-        ? "We measured these from your photo, but you know your face better than we do. Change anything that's off: your answers help decide which learners you match."
-        : "We measured these from your photo. Change anything that doesn't feel right: we match on what you choose.",
+        ? "We measured most of these from your photo, but you know your face better than we do. Change anything that’s off: your answers help decide which learners you match."
+        : "We measured most of these from your photo. Change anything that doesn’t feel right: we match on what you choose.",
     tone:
       mode === "expert"
-        ? "Skin tone counts most in matching: it's how learners who share your shade find you. Your skin type tells them whether your formulas will behave on skin like theirs."
+        ? "Skin tone counts most in matching: it’s how learners who share your shade find you. Your skin type tells them whether your formulas will behave on skin like theirs."
         : "Skin tone counts most in matching: it decides whose shade picks will work on you. Your skin type helps us show which formulas suit you.",
     preview: "Create a free account to save your face profile and swipe through every match.",
   };
@@ -497,6 +497,7 @@ function PreviewStep({ preview, onSignedUp, saving }: { preview: Preview | null;
           <NameFields role="learner" errors={fe} />
           <Field label="Email" name="email" type="email" autoComplete="email" inputMode="email" error={fe.email} />
           <NewPasswordField error={fe.password} />
+          <NewsletterTick />
           <AgreementNote />
           <button className="btn btn-primary w-full" disabled={pending || saving}>
             {pending || saving ? "Saving your profile…" : "Create account and see matches"}

@@ -4,7 +4,7 @@
 //   -10% service fee deducted from what the expert receives.
 // Payment processing, the card processor's fee on each payment, is shared by both too (the user, 2026-12-11): half is
 // built into the learner's price and half comes off what the expert receives, so the platform keeps its full 20%.
-// Example: a $20.00 video → learner pays $22.48, expert receives $17.52, Stripe takes about $0.95, platform keeps $4.00.
+// Example: a $20.00 video → learner pays $22.57, expert receives $17.43, Stripe takes about $1.14, platform keeps $4.00.
 
 export const LEARNER_FEE_RATE = 0.1;
 export const EXPERT_FEE_RATE = 0.1;
@@ -13,13 +13,13 @@ export const EXPERT_FEE_RATE = 0.1;
 export type Processor = { name: string; percent: number; fixedCents: number };
 
 /**
- * What payment processing costs depends on the processor, and the processor can depend on the country: Stripe, or
- * PayPal where it's used (the user, 2026-12-11). Each sale is worked out with the rate of the processor it goes
- * through, set per sale; nothing shows the amount in advance. Add a processor's rate here when it's connected. Stripe's
- * is its standard rate for US cards: cards from other countries cost it more, and the platform covers that difference.
+ * What payment processing costs: the processor's rate, a percentage plus a fixed amount, set per sale. Blurbule's Stripe
+ * account is Canadian, paid out in US dollars to a Wise US account, so there's no currency conversion. Stripe Canada
+ * charges 2.9% + 30¢, and 0.8% more for a card from outside Canada: prices count 3.7% + 30¢ for every card, as nearly all
+ * learners' cards are (the user, 2026-12-15: half and half, as before). Add a processor's rate here when it's connected.
  */
 export const PROCESSORS = {
-  stripe: { name: "Stripe", percent: 0.029, fixedCents: 30 },
+  stripe: { name: "Stripe", percent: 0.037, fixedCents: 30 },
 } satisfies Record<string, Processor>;
 /** The processor payments go through now. */
 export const PROCESSOR: Processor = PROCESSORS.stripe;
@@ -64,7 +64,7 @@ export function splitFees(priceCents: number, processor: Processor = PROCESSOR):
 
 /**
  * What the processor charges on a payment of `totalCents`: its percentage, to the nearest cent, plus its fixed amount
- * ($1.92 on $55.97 with Stripe). It isn't given back when the payment is refunded, so whoever causes a refund (the user,
+ * ($2.38 on $56.19 with Stripe). It isn't given back when the payment is refunded, so whoever causes a refund (the user,
  * 2026-12-12: "anything that is the artist's fault") or cancels a live session pays it.
  */
 export const processingFee = (totalCents: number, processor: Processor = PROCESSOR) =>
@@ -75,6 +75,12 @@ export const processingFee = (totalCents: number, processor: Processor = PROCESS
  * 2026). Answering costs $15 more, given back only on a win. Whoever our team rules was at fault owes what was lost.
  */
 export const DISPUTE_FEE_CENTS = 1500;
+
+/**
+ * What paying `owedCents` by card costs, with Stripe's fee added on top so Blurbule receives all of it (the user,
+ * 2026-12-12): what an artist's saved card is charged for what they owe (payments.settleTotal). $13.17 for $12.38.
+ */
+export const withCardFee = (owedCents: number) => Math.ceil((owedCents + PROCESSORS.stripe.fixedCents) / (1 - PROCESSORS.stripe.percent));
 
 export function formatUsd(cents: number): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);

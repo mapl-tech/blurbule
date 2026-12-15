@@ -7,7 +7,7 @@ export type PickedItem = { id: string; name: string; card: ReactNode };
 
 /**
  * The artists on the Saved page, each with what can be done about them: a saved artist can be removed (they go to
- * Passed, so they're never lost); a passed one can be saved, or put back in the matches deck. The card leaves at once,
+ * Passed, so they're never lost); a passed one can be saved, or put back in the deck. The card leaves at once,
  * focus moves to the next card's buttons, and a message says where it went. Once none is left, `empty` shows instead.
  */
 export function PickedList({ items, view, empty }: { items: PickedItem[]; view: "saved" | "passed"; empty: ReactNode }) {
@@ -22,10 +22,10 @@ export function PickedList({ items, view, empty }: { items: PickedItem[]; view: 
     setGone((g) => new Set(g).add(item.id));
     setStatus(
       to === "passed"
-        ? `Removed ${item.name} from your saved artists. They're on your Passed list.`
+        ? `Removed ${item.name} from your saved artists. They’re on your Passed list.`
         : to === "saved"
           ? `Saved ${item.name}.`
-          : `${item.name} is back in your matches deck.`,
+          : `${item.name} is back in your deck.`,
     );
     requestAnimationFrame(() => {
       const rows = listRef.current?.querySelectorAll<HTMLElement>("li[data-item]");
@@ -46,9 +46,9 @@ export function PickedList({ items, view, empty }: { items: PickedItem[]; view: 
     };
     changePick(form)
       .then((r) => {
-        if ("error" in r) restore(`${item.name} hasn't moved. ${r.error}`);
+        if ("error" in r) restore(`${item.name} hasn’t moved. ${r.error}`);
       })
-      .catch(() => restore(`We couldn't reach Blurbule, so ${item.name} hasn't moved. Check your connection and try again.`));
+      .catch(() => restore(`We couldn’t reach Blurbule, so ${item.name} hasn’t moved. Check your connection and try again.`));
   }
 
   return (
@@ -78,7 +78,7 @@ export function PickedList({ items, view, empty }: { items: PickedItem[]; view: 
                       Save<span className="sr-only"> {item.name}</span>
                     </button>
                     <button type="button" onClick={() => move(item, "deck", i)} className="btn btn-ghost btn-sm">
-                      Put back in my matches<span className="sr-only">: {item.name}</span>
+                      Put back in my deck<span className="sr-only">: {item.name}</span>
                     </button>
                   </>
                 )}

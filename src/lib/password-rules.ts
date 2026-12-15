@@ -22,7 +22,7 @@ export const PASSWORD_MANAGER_RULES = `minlength: ${PASSWORD_MIN}; required: low
 /** What the password still needs, as one sentence ("Your password needs a number and a symbol."), or null if none. */
 export function passwordProblem(password: string): string | null {
   if (!password) return "Choose a password.";
-  if (password.length > PASSWORD_MAX) return `Keep it under ${PASSWORD_MAX} characters.`;
+  if (password.length > PASSWORD_MAX) return `Keep it to ${PASSWORD_MAX} characters.`;
   const needs = PASSWORD_RULES.filter((r) => !r.test(password)).map((r) => r.need);
   if (!needs.length) return null;
   const list = needs.length === 1 ? needs[0] : `${needs.slice(0, -1).join(", ")} and ${needs[needs.length - 1]}`;

@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { one, run, tx, nowIso } from "./db";
+import { accountEmailChanged, accountEmailConfirmed } from "./newsletter";
 import { sendEmail } from "./email";
 import { CONTACT_EMAIL } from "./contact";
 
@@ -55,18 +56,22 @@ type Person = { id: string; display_name: string; role: string; learns?: boolean
 /** Sends the link that confirms an address: the account's own, or a new one it's moving to. */
 export async function sendVerification(user: Person, email: string, origin: string, opts: { change?: boolean } = {}) {
   const token = await issueToken(user.id, "verify", email, VERIFY_DAYS * 86_400_000);
+  // They ticked the newsletter box when signing up: it starts once this is confirmed (lib/newsletter.ts).
+  const newsletter =
+    !opts.change &&
+    !!(await one("SELECT 1 FROM newsletter_subscribers WHERE lower(email) = lower(?) AND status = 'pending' AND source IN ('signup','checkout')", email));
   const why =
     (user.learns ?? user.role === "learner")
-      ? "Confirm your email address so we know it's yours. You'll need to before you unlock a tutorial or book a live session."
-      : "Confirm your email address so we know it's yours. It's where we send your bookings and anything about your payouts.";
+      ? "Confirm your email address so we know it’s yours. You’ll need to before you unlock a tutorial or book a live session."
+      : "Confirm your email address so we know it’s yours. It’s where we send your bookings and anything about your payouts.";
   return sendEmail({
     to: email,
     subject: opts.change ? "Confirm your new email address" : "Confirm your email for Blurbule",
     paragraphs: opts.change
-      ? [`Hi ${user.display_name},`, "Follow the link below to start using this address for Blurbule. Until you do, we'll keep using your old one."]
-      : [`Hi ${user.display_name},`, `Welcome to Blurbule. ${why}`],
+      ? [`Hi ${user.display_name},`, "Follow the link below to start using this address for Blurbule. Until you do, we’ll keep using your old one."]
+      : [`Hi ${user.display_name},`, `Welcome to Blurbule. ${why}${newsletter ? " Confirming also starts the newsletter you asked for." : ""}`],
     action: { label: opts.change ? "Use this email address" : "Confirm my email", url: `${origin}/verify-email/${token}` },
-    footnote: `The link works for ${VERIFY_DAYS} days. If you didn't ${opts.change ? "ask for this" : "sign up for Blurbule"}, you can ignore this email.`,
+    footnote: `The link works for ${VERIFY_DAYS} days. If you didn’t ${opts.change ? "ask for this" : "sign up for Blurbule"}, you can ignore this email.`,
   });
 }
 
@@ -90,6 +95,13 @@ export async function confirmEmail(token: string): Promise<ConfirmResult> {
     return true;
   });
   if (!done) return { ok: false, reason: "expired" };
+  // Their newsletter moves with the address, and one asked for when signing up starts now it's confirmed.
+  try {
+    if (change) await accountEmailChanged(user.email, t.email);
+    await accountEmailConfirmed(t.user_id);
+  } catch (err) {
+    console.error(`[account] Couldn't bring the newsletter up to date for account ${t.user_id}.`, err);
+  }
   return { ok: true, userId: t.user_id, changedFrom: change ? user.email : undefined };
 }
 
@@ -100,8 +112,8 @@ export function sendEmailChangedNotice(oldEmail: string, newEmail: string, name:
     subject: "Your Blurbule email address was changed",
     paragraphs: [
       `Hi ${name},`,
-      `Your Blurbule account now uses ${newEmail}, and we'll send everything there from now on.`,
-      `If you didn't make this change, write to us at ${CONTACT_EMAIL} straight away.`,
+      `Your Blurbule account now uses ${newEmail}, and we’ll send everything there from now on.`,
+      `If you didn’t make this change, write to us at ${CONTACT_EMAIL} straight away.`,
     ],
     replyTo: CONTACT_EMAIL,
   });
@@ -123,7 +135,7 @@ export async function sendPasswordReset(user: Person & { email: string }, origin
         "You log in to Blurbule with Google. To log in with your email address and a password too, choose one with the link below.",
       ],
       action: { label: "Choose a password", url: `${origin}/reset-password/${token}` },
-      footnote: "The link works once, for 1 hour. If you didn't ask for this, you can ignore this email: nothing has changed.",
+      footnote: "The link works once, for 1 hour. If you didn’t ask for this, you can ignore this email: nothing has changed.",
     });
   }
   return sendEmail({
@@ -131,7 +143,7 @@ export async function sendPasswordReset(user: Person & { email: string }, origin
     subject: "Reset your Blurbule password",
     paragraphs: [`Hi ${user.display_name},`, "We got a request to reset the password for your Blurbule account. If it was you, choose a new password with the link below."],
     action: { label: "Choose a new password", url: `${origin}/reset-password/${token}` },
-    footnote: "The link works once, for 1 hour. If you didn't ask for this, you can ignore this email: your password hasn't changed.",
+    footnote: "The link works once, for 1 hour. If you didn’t ask for this, you can ignore this email: your password hasn’t changed.",
   });
 }
 
@@ -139,7 +151,7 @@ export async function sendPasswordReset(user: Person & { email: string }, origin
 export async function spendResetToken(token: string, passwordHash: string): Promise<{ userId: string } | null> {
   const t = await liveToken(token, "reset");
   if (!t) return null;
-  return await tx(async () => {
+  const done = await tx(async () => {
     if (!await spendToken(t.token_hash)) return null;
     await run("UPDATE users SET password_hash = ? WHERE id = ?", passwordHash, t.user_id);
     // The link went to their inbox, so following it also confirms the address.
@@ -147,6 +159,8 @@ export async function spendResetToken(token: string, passwordHash: string): Prom
     await run("DELETE FROM sessions WHERE user_id = ?", t.user_id);
     return { userId: t.user_id };
   });
+  if (done) await accountEmailConfirmed(done.userId).catch((err) => console.error(`[account] Couldn't start the newsletter for account ${done.userId}.`, err));
+  return done;
 }
 
 /** Tells someone their password changed, with the way back in if it wasn't them. */
@@ -157,7 +171,7 @@ export function sendPasswordChangedNotice(user: { email: string; display_name: s
     paragraphs: [
       `Hi ${user.display_name},`,
       "The password for your Blurbule account was just changed, and every other device was logged out.",
-      `If this wasn't you, reset your password now and write to us at ${CONTACT_EMAIL}.`,
+      `If this wasn’t you, reset your password now and write to us at ${CONTACT_EMAIL}.`,
     ],
     action: { label: "Reset my password", url: `${origin}/forgot-password` },
     replyTo: CONTACT_EMAIL,

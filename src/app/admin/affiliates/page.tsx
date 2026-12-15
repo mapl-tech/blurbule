@@ -1,10 +1,13 @@
 import { Suspense } from "react";
 import type { ReactNode } from "react";
 import { requireUser } from "@/lib/auth";
+import { all } from "@/lib/db";
+import { LINK_TO_CHECK_SQL } from "@/lib/affiliate";
 import { STORE_NOTE_MAX, storeLabel, storeRecord, type StoreCode, type StoreRow } from "@/lib/affiliate-stores";
 import { adminZone, formatInZone } from "@/lib/zones";
 import { NextStep, PageIntro, Pager, Pills, SearchBox, Stats, pageOf, type PerPage } from "@/components/admin/Dash";
 import { StoreNote } from "@/components/admin/StoreNote";
+import { LinkCheck } from "@/components/admin/LinkCheck";
 import { PageSkeleton } from "@/components/ui";
 
 export const metadata = { title: "Admin: Affiliates" };
@@ -28,7 +31,7 @@ const Chip = ({ code }: { code: StoreCode }) => (
   <span className={`inline-block rounded-full px-2.5 py-0.5 text-tag font-semibold whitespace-nowrap ${CODE[code].tone}`}>{CODE[code].label}</span>
 );
 
-/** A setting's name, as it's typed into .env.local. */
+/** A setting's name, as it's typed into Netlify's environment variables. */
 const Env = ({ name }: { name: string }) => <code className="rounded-[6px] bg-paper-2 px-1.5 py-0.5 text-[13px] text-ink [overflow-wrap:anywhere]">{name}</code>;
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -118,6 +121,106 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 const th = "border-b border-line px-4 py-3 text-left text-label font-semibold whitespace-nowrap text-ink-2";
 const td = "border-b border-line px-4 py-3.5 align-top";
+
+/** A store link waiting for our team to open it (lib/affiliate.ts, LINK_TO_CHECK_SQL), once for each page and product. */
+type LinkToCheck = {
+  id: string; brand: string; name: string; shade: string | null; clean_url: string; retailer: string | null;
+  look_id: string; title: string; status: string; artist_id: string; artist: string; since: string | null;
+  /** How many links to this page for this product wait, in all looks: one answer settles them all. */
+  same: number;
+};
+
+const productOf = (r: LinkToCheck) => `${r.brand} ${r.name}${r.shade ? `, ${r.shade}` : ""}`;
+
+/** The link itself, to open in a new tab: the store, then the page's address on it. */
+function OpenLink({ r }: { r: LinkToCheck }) {
+  const u = new URL(r.clean_url);
+  return (
+    <a href={r.clean_url} target="_blank" rel="noopener noreferrer nofollow" className="link [overflow-wrap:anywhere]">
+      {r.retailer ?? u.hostname.replace(/^www\./, "")}
+      {u.pathname.length > 1 && <span className="font-normal text-ink-2">{u.pathname}</span>}
+      <span className="sr-only"> (opens in a new tab)</span>
+    </a>
+  );
+}
+
+/** The look it's in, with its artist: the look's page once it's published, the artist's file. */
+function InLook({ r }: { r: LinkToCheck }) {
+  const others = r.same - 1;
+  return (
+    <span className="flex flex-col gap-0.5">
+      <span className="text-ink">
+        {r.status === "published" ? (
+          <a href={`/looks/${r.look_id}`} className="link font-semibold">{r.title}</a>
+        ) : (
+          <span className="font-semibold">{r.title}</span>
+        )}
+        {r.status !== "published" && <span className="text-ink-2"> (draft)</span>}
+      </span>
+      <span className="text-tag text-ink-2">
+        by <a href={`/admin/people/${r.artist_id}`} className="link">{r.artist}</a>
+        {others > 0 && `, and in ${others} other look${others === 1 ? "" : "s"}`}
+      </span>
+    </span>
+  );
+}
+
+function LinksToCheck({ rows, tz }: { rows: LinkToCheck[]; tz: string }) {
+  return (
+    <>
+      {/* Phones and tablets: a card each. */}
+      <ul role="list" className="card mt-4 divide-y divide-line lg:hidden">
+        {rows.map((r) => (
+          <li key={r.id} className="flex flex-col gap-3 p-4 text-small">
+            <p className="font-semibold text-ink">{productOf(r)}</p>
+            <dl className="grid grid-cols-[minmax(6rem,8rem)_1fr] gap-x-4 gap-y-2.5">
+              <Field label="Link">
+                <OpenLink r={r} />
+              </Field>
+              <Field label="In">
+                <InLook r={r} />
+              </Field>
+              <Field label="Waiting since">{day(r.since, tz)}</Field>
+            </dl>
+            <LinkCheck productId={r.id} product={productOf(r)} />
+          </li>
+        ))}
+      </ul>
+
+      {/* Wider screens: the table. */}
+      <div role="region" aria-label="Table of store links to check, scrolls sideways" tabIndex={0} className="card mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
+        <table className="w-full min-w-[64rem] border-separate border-spacing-0 text-small">
+          <thead>
+            <tr>
+              <th scope="col" className={`${th} pl-5`}>Product</th>
+              <th scope="col" className={th}>Link</th>
+              <th scope="col" className={th}>In</th>
+              <th scope="col" className={th}>Waiting since</th>
+              <th scope="col" className={`${th} pr-5`}>Is it the product?</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <th scope="row" className={`${td} w-[14rem] pl-5 text-left font-semibold text-ink`}>{productOf(r)}</th>
+                <td className={`${td} w-[22rem]`}>
+                  <OpenLink r={r} />
+                </td>
+                <td className={`${td} w-[16rem]`}>
+                  <InLook r={r} />
+                </td>
+                <td className={`${td} whitespace-nowrap`}>{day(r.since, tz)}</td>
+                <td className={`${td} pr-5`}>
+                  <LinkCheck productId={r.id} product={productOf(r)} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
 
 function StoreTable({ rows, tz }: { rows: StoreRow[]; tz: string }) {
   return (
@@ -215,6 +318,27 @@ async function AdminAffiliates({ searchParams }: { searchParams: PageProps<"/adm
   const q = str("q").trim().slice(0, 100);
 
   const record = await storeRecord();
+  // Links a store turned the checker away from, whose words didn't name the product (the user, 2026-12-15): our team
+  // opens each by hand. Once for each page and product, as one answer settles every look linking to it. Published
+  // looks first, as learners are waiting for those; then the longest waiting.
+  const waitingLinks = await all<LinkToCheck>(
+    `SELECT p.id, p.brand, p.name, p.shade, p.clean_url, p.retailer, p.look_id, l.title, l.status, l.expert_id AS artist_id,
+            u.display_name AS artist, COALESCE(p.created_at, p.checked_at) AS since,
+            (SELECT COUNT(*) FROM look_products q JOIN looks ql ON ql.id = q.look_id
+              WHERE q.clean_url = p.clean_url AND lower(q.brand) = lower(p.brand) AND lower(q.name) = lower(p.name)
+                AND lower(COALESCE(q.shade, '')) = lower(COALESCE(p.shade, '')) AND q.verify_status = 'unreachable'
+                AND ql.removed_at IS NULL AND ql.left_at IS NULL) AS same
+       FROM look_products p JOIN looks l ON l.id = p.look_id JOIN users u ON u.id = l.expert_id
+      WHERE ${LINK_TO_CHECK_SQL}
+      ORDER BY CASE WHEN l.status = 'published' THEN 0 ELSE 1 END, COALESCE(p.created_at, p.checked_at), p.id`,
+  );
+  const linkKeys = new Set<string>();
+  const toCheck = waitingLinks.filter((r) => {
+    const k = [r.clean_url, r.brand.toLowerCase(), r.name.toLowerCase(), (r.shade ?? "").toLowerCase()].join("\n");
+    if (linkKeys.has(k)) return false;
+    linkKeys.add(k);
+    return true;
+  });
   const partners = record.filter((s) => s.partner).sort((a, b) => a.name.localeCompare(b.name));
   const working = partners.filter((s) => s.code === "set");
   // Links buyers can open now (checked, in published tutorials), and those carrying Blurbule's code.
@@ -304,7 +428,7 @@ async function AdminAffiliates({ searchParams }: { searchParams: PageProps<"/adm
             <>
               <p className="display mt-2 text-[24px] leading-tight sm:text-[26px]">Fix {best.name}’s code</p>
               <p className="mt-1 text-white/80 [overflow-wrap:anywhere]">
-                Its link template in .env.local, {best.partner!.env}, needs {"{url}"} where the product’s address goes. Fix it and restart the site, and{" "}
+                Its link template in Netlify’s environment variables, {best.partner!.env}, needs {"{url}"} where the product’s address goes. Fix it and redeploy the site, and{" "}
                 {plural(best.shown, "checked link")} will carry Blurbule’s code.
               </p>
             </>
@@ -312,12 +436,31 @@ async function AdminAffiliates({ searchParams }: { searchParams: PageProps<"/adm
             <>
               <p className="display mt-2 text-[24px] leading-tight sm:text-[26px]">Join {best.name}’s affiliate programme</p>
               <p className="mt-1 text-white/80 [overflow-wrap:anywhere]">
-                {plural(best.shown, "checked link")} would carry Blurbule’s code. Then put the code in .env.local as {best.partner!.env} and restart the site.
+                {plural(best.shown, "checked link")} would carry Blurbule’s code. Then add the code to Netlify’s environment variables as {best.partner!.env} and redeploy the site.
               </p>
             </>
           )}
         </div>
       )}
+
+      <section id="by-hand" aria-labelledby="by-hand-h" className="mt-10 scroll-mt-24">
+        <h3 id="by-hand-h" className="display display-4 text-ink">
+          Links to check by hand{toCheck.length > 0 && <span className="text-ink-2"> ({toCheck.length})</span>}
+        </h3>
+        <p className="mt-2 max-w-[48rem] text-small text-ink-2">
+          Some stores, like Sephora, don’t let our checker open their pages. When the words in a link name the product, it’s accepted on its own, with a
+          green tick for the artist. These didn’t, so learners don’t get a Buy button for them until you’ve checked. Open each link and say whether it’s
+          the product the artist named. One answer covers every look with the same link and product. Artists can publish while they wait.
+        </p>
+        {toCheck.length === 0 ? (
+          <p className="mt-4 border-y border-line py-5 text-small text-ink-2">Nothing to check: every link a store turned away named its product, or has been checked.</p>
+        ) : (
+          <LinksToCheck rows={toCheck} tz={tz} />
+        )}
+        <p className="mt-3 max-w-[60rem] text-tag text-ink-2">
+          It matches: learners get the link. Different product: the artist is told to paste the right page, and learners don’t get that link.
+        </p>
+      </section>
 
       <section id="stores" aria-labelledby="stores-h" className="mt-10 scroll-mt-24">
         <h3 id="stores-h" className="display display-4 text-ink">
@@ -349,8 +492,8 @@ async function AdminAffiliates({ searchParams }: { searchParams: PageProps<"/adm
           <StoreTable rows={rows} tz={tz} />
         )}
         <p className="mt-3 max-w-[60rem] text-tag text-ink-2">
-          Checked: the page matches the product, so buyers see the link (in a draft, once it’s published). Being checked: not checked yet, or the store
-          turned the check away and it’s tried again. Not working: the wrong product, no page, or a link that can’t be used.
+          Checked: the page matches the product, or its link names it, so buyers see the link (in a draft, once it’s published). Being checked: not
+          checked yet, or waiting for you to open it by hand (above). Not working: the wrong product, no page, or a link that can’t be used.
         </p>
 
         <Pager page={at.page} per={per} total={shown.length} href={(o) => href(o)} noun="stores" label="Pages of stores" />
@@ -362,8 +505,8 @@ async function AdminAffiliates({ searchParams }: { searchParams: PageProps<"/adm
             Setting up a code
           </h3>
           <p className="mt-2 max-w-[44rem] text-small text-ink-2">
-            The {partners.length} stores Blurbule can carry a code for. Join a store’s affiliate programme, put what it gives you in .env.local under the
-            name shown, then restart the site.
+            The {partners.length} stores Blurbule can carry a code for. Join a store’s affiliate programme, add what it gives you to Netlify’s environment
+            variables under the name shown, then redeploy the site.
           </p>
           <ul role="list" className="mt-4 grid border-t border-line md:grid-cols-2 md:gap-x-8">
             {partners.map((s) => (
@@ -385,7 +528,7 @@ async function AdminAffiliates({ searchParams }: { searchParams: PageProps<"/adm
             How codes work
           </h3>
           <ul role="list" className="mt-3 flex list-disc flex-col gap-2 pl-5 text-small text-ink-2 marker:text-rose-700">
-            <li>Codes go in .env.local, then restart the site. Nothing here shows a code itself.</li>
+            <li>Codes go in Netlify’s environment variables, then redeploy the site. Nothing here shows a code itself.</li>
             <li>Each code goes on links as they’re opened, so links checked before you added it carry it too.</li>
             <li>What you earn shows in each programme’s own dashboard: Blurbule doesn’t count clicks.</li>
             <li>The site doesn’t mention affiliate codes while no link carries one. Before you add a code, ask for the line telling buyers that store links may earn Blurbule a commission to go back on look pages, the FAQ, the terms and the privacy policy.</li>

@@ -1,4 +1,6 @@
 import "server-only";
+import { BADGE_SQL } from "./badge";
+import { CARD_WORKS, TAX_GIVEN } from "./card-sql";
 import type { LookKind } from "./look-kinds";
 import type { SkinType } from "./skin-types";
 import { all, nowIso, one, parseJson, run } from "./db";
@@ -117,7 +119,7 @@ export type ExpertCard = {
   name: string;
   bio: string;
   years_experience: number;
-  /** How many of their published videos our team has verified. Artists have no badge of their own. */
+  /** How many of their published tutorials have the Verified badge (lib/badge.ts). Artists have no badge of their own. */
   verified_looks: number;
   specialties: string[];
   /** Whether they can be booked live now: live sessions on, and at least one look on sale live. */
@@ -144,20 +146,22 @@ export type ExpertCard = {
   cover_after: string | null;
 };
 
-/** How an artist's looks are ordered wherever they're listed: verified videos first, then the newest. */
-export const VERIFIED_FIRST = "(l.review_status = 'verified') DESC, l.published_at DESC";
+/** How an artist's looks are ordered wherever they're listed: tutorials with the Verified badge first (lib/badge.ts), then the newest. */
+export const VERIFIED_FIRST = `${BADGE_SQL} DESC, l.published_at DESC`;
 
 /** A look on sale live: published, offered live with a length and price. */
 export const LIVE_LOOK = "l.status = 'published' AND l.sell_live = 1 AND l.live_minutes IS NOT NULL AND l.live_price_cents IS NOT NULL";
 
 const EXPERT_CARD_SQL = `
   SELECT u.id, u.display_name AS name, e.bio, e.years_experience, e.specialties,
-         (e.live_enabled = 1 AND EXISTS (SELECT 1 FROM looks l WHERE l.expert_id = u.id AND ${LIVE_LOOK})) AS live_enabled,
+         -- Taking live sessions: turned on, a look to book, a card that works (the user, 2026-12-15: expired or
+         -- removed, new bookings pause until they save a new one) and their tax information (also 2026-12-15).
+         (e.live_enabled = 1 AND EXISTS (SELECT 1 FROM looks l WHERE l.expert_id = u.id AND ${LIVE_LOOK}) AND ${CARD_WORKS("e")} AND ${TAX_GIVEN("e")}) AS live_enabled,
          (SELECT MIN(l.live_price_cents) FROM looks l WHERE l.expert_id = u.id AND ${LIVE_LOOK}) AS live_from_cents,
          e.hidden_at, e.hidden_note, f.skin_depth, f.skin_depth_2, f.undertone, f.skin_type, f.features, f.measurements,
          (SELECT COUNT(*) FROM looks l WHERE l.expert_id = u.id AND l.status = 'published') AS look_count,
          (SELECT COUNT(*) FROM looks l WHERE l.expert_id = u.id AND l.status = 'published' AND l.kind = 'full') AS full_count,
-         (SELECT COUNT(*) FROM looks l WHERE l.expert_id = u.id AND l.status = 'published' AND l.sell_tutorial = 1 AND l.review_status = 'verified') AS verified_looks,
+         (SELECT COUNT(*) FROM looks l WHERE l.expert_id = u.id AND l.status = 'published' AND ${BADGE_SQL}) AS verified_looks,
          (SELECT MIN(price_cents) FROM looks l WHERE l.expert_id = u.id AND l.status = 'published' AND l.sell_tutorial = 1) AS min_price,
          cl.id AS cover_look_id, cl.photo_before AS cover_before, cl.photo_front AS cover_after
     FROM users u
@@ -293,6 +297,9 @@ export type Look = {
   held_at: string | null;
   /** Its artist deleted their artist profile (lib/profile-delete.ts): off sale, kept for the learners who bought it. */
   left_at: string | null;
+  /** Hidden by our team until it shows it again (lib/admin-moderate.ts hideListing), and why. Buyers keep it. */
+  hidden_at: string | null;
+  hidden_note: string | null;
 };
 
 export type ReviewStatus = "waiting" | "verified" | "changes";

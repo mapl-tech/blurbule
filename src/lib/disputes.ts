@@ -4,12 +4,13 @@ import { all, one, run, tx, newId, nowIso } from "./db";
 import { DISPUTE_FEE_CENTS, formatUsd, processingFee } from "./money";
 import { notifyPayout } from "./notifications";
 import { mailTeamAlert } from "./mails";
-import { chargeArtist, chargeArtistCard, describePayment, getPayment, shareLeft, type CardCharge, type Payment } from "./payments";
+import { chargeArtist, chargeArtistCard, describePayment, getPayment, paymentWords, shareLeft, type CardCharge, type Payment } from "./payments";
 import { stopPayoutFor } from "./payouts";
 import { logAdmin } from "./admin-log";
 import { FIX_HOURS } from "./booking-rules";
 import { closeFix, fixForDispute, lapsedFixes, requestFix, tidyNote } from "./fixes";
 import { timeUp } from "./job-runs";
+import { TEAM_ZONE, formatInZone } from "./zones";
 
 // ---------------------------------------------------------------------------------------------
 // Bank disputes (chargebacks; the user, 2026-12-12). A learner's bank takes the money back through Stripe, with a $15
@@ -74,15 +75,17 @@ export async function recordStripeDispute(d: Stripe.Dispute) {
   const outcome = d.status === "won" ? "won" : d.status === "lost" ? "lost" : null;
   const due = d.evidence_details?.due_by ? new Date(d.evidence_details.due_by * 1000).toISOString() : null;
   const answered = (d.evidence_details?.submission_count ?? 0) > 0 ? 1 : 0;
-  const isNew = !await one("SELECT 1 FROM disputes WHERE id = ?", d.id);
-  await run(
+  // New or not is the insert's own answer (xmax is 0 for a row it added): when Stripe sends two messages about one
+  // dispute at once, only one of them finds it new, so our team is told once.
+  const isNew = !!(await one<{ inserted: boolean }>(
     `INSERT INTO disputes (id, provider, payment_id, amount_cents, reason, status, outcome, evidence_due_at, answered)
      VALUES (?, 'stripe', ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET status = excluded.status, outcome = COALESCE(excluded.outcome, disputes.outcome),
        evidence_due_at = COALESCE(excluded.evidence_due_at, disputes.evidence_due_at), amount_cents = excluded.amount_cents,
-       answered = GREATEST(disputes.answered, excluded.answered), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
+       answered = GREATEST(disputes.answered, excluded.answered), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+     RETURNING (xmax = 0) AS inserted`,
     d.id, payment?.id ?? null, d.amount, d.reason ?? null, d.status, outcome, due, answered,
-  );
+  ))?.inserted;
   if (!isNew) {
     // The bank's decision is in. The site doesn't rule whose it was, even when the artist didn't fix the tutorial in
     // time (the user, 2026-12-13: "the site should not make decisions by itself - anything urgent we should be sent
@@ -94,8 +97,10 @@ export async function recordStripeDispute(d: Stripe.Dispute) {
   await mailTeamAlert(
     "A learner’s bank disputed a payment",
     [
-      `${p ? await describePayment(p) : "A payment"}, ${formatUsd(d.amount)}: “${(d.reason ?? "no reason given").replaceAll("_", " ")}”.`,
-      due ? `Answer it with evidence in Stripe’s dashboard by ${new Date(due).toUTCString()}.` : "Answer it with evidence in Stripe’s dashboard.",
+      `${p ? await describePayment(p) : "A payment"}, ${formatUsd(d.amount)}: ${bankReasonWords(d.reason)}.`,
+      due
+        ? `Answer it with evidence in Stripe’s dashboard by ${formatInZone(due, TEAM_ZONE, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" })}.`
+        : "Answer it with evidence in Stripe’s dashboard.",
       "The artist’s payment for the sale waits until it’s decided, if it hasn’t been sent yet.",
     ],
     "/admin/cases#disputes",
@@ -103,10 +108,9 @@ export async function recordStripeDispute(d: Stripe.Dispute) {
   ).catch(() => {});
   if (p) await takeOverReport(p, d.id);
   if (p && !p.transfer_ref && await shareLeft(p.id) > 0) {
-    const what = await describePayment(p);
     await notifyPayout(p.expert_id, {
       title: "A payment is on hold: the learner’s bank disputed it",
-      body: `The learner’s bank disputed their payment for ${what.charAt(0).toLowerCase()}${what.slice(1)}. Your payment for it waits until the bank has decided; we’ll be in touch if we need anything from you.`,
+      body: `The learner’s bank disputed their payment for ${await paymentWords(p)}. Your payment for it waits until the bank has decided; we’ll be in touch if we need anything from you.`,
       path: "/studio/earnings",
       ref: p.id,
     });
@@ -204,17 +208,17 @@ export async function ruleDispute(disputeId: string, adminId: string | null, rul
   if (fix && !fix.closed_at) await closeFix(fix.id, fix.ready_at ? "fixed" : "missed");
   if (p) await settleReport(p.id, d.outcome, ruling, adminId);
   const what = p ? await describePayment(p) : "a payment";
-  const sale = `${what.charAt(0).toLowerCase()}${what.slice(1)}`;
   if (p && ruling === "learner") {
     const cents = rulingCost(d, p, "learner");
+    const sale = await paymentWords(p);
     await run(
       "INSERT OR IGNORE INTO learner_charges (id, user_id, payment_id, dispute_id, amount_cents, reason) VALUES (?, ?, ?, ?, ?, ?)",
       newId(), p.user_id, p.id, d.id, cents,
-      d.outcome === "won" ? `The $15 bank fee for a dispute of ${sale}` : `A dispute of ${sale}: what your bank took back, and the bank’s fees`,
+      d.outcome === "won" ? `The $15 bank fee for disputing the payment for ${sale}` : `What the bank took back when it disputed the payment for ${sale}, and the bank’s fees`,
     );
     await notifyPayout(p.user_id, {
       title: `You owe Blurbule ${formatUsd(cents)}`,
-      body: `Your bank disputed the payment for ${sale} made on your account, and we found it wasn’t the artist’s fault or ours, so ${formatUsd(cents)} of what it cost Blurbule is yours to pay. Please pay it on your Payments page; until then you can’t buy tutorials or book sessions. If your card was used without your permission, your bank can help you get the money back.`,
+      body: `Your bank disputed the payment made on your account for ${sale}, and we found it wasn’t the artist’s fault or ours, so ${formatUsd(cents)} of what it cost Blurbule is yours to pay. Please pay it on your Payments page; until then you can’t buy tutorials or book sessions. If your card was used without your permission, your bank can help you get the money back.`,
       path: "/payments",
       ref: p.id,
     });
@@ -267,7 +271,7 @@ async function recoverHeld(d: Dispute, p: Payment, why: string): Promise<boolean
     return false;
   }
   const what = await describePayment(p);
-  const sale = `${what.charAt(0).toLowerCase()}${what.slice(1)}`;
+  const sale = await paymentWords(p);
   const now = await getPayment(p.id) ?? p;
   // Sent: Wise has it, or it went to something they owed then. All of their share is theirs to pay back.
   const sent = stop === "sent";
@@ -297,7 +301,7 @@ async function recoverHeld(d: Dispute, p: Payment, why: string): Promise<boolean
         ? `Your pay for it had already been sent, so you owe what you were sent (${formatUsd(share)}), the card payment’s cost and the bank’s fees. `
         : `${stop === "stopped" ? "We stopped your payout for it before it was sent" : "It won’t be paid"}${share > 0 ? ` (${formatUsd(share)})` : ""}, and you owe the card payment’s cost and the bank’s fees (${formatUsd(fees)}). `) +
       cardWords(card, owes),
-    path: "/studio/payouts#owed",
+    path: "/studio/payouts?tab=card#owed",
     ref: p.id,
   });
   const recovery =
@@ -403,7 +407,7 @@ export async function checkDisputeFix(disputeId: string, adminId: string, fixed:
   await logAdmin(adminId, "dispute_fix_checked", `Dispute of ${await describePayment(p)}: the fix was ${fixed ? "right" : "not right"}`, { type: "payment", id: p.id });
   if (fixed) {
     await notifyPayout(p.user_id, { title: "The tutorial has been fixed", body: `“${title}” has been fixed, and we’ve checked it. Watch it again from your library.${words ? ` ${words}` : ""}`, path: `/looks/${p.ref_id}`, ref: p.id });
-    await notifyPayout(p.expert_id, { title: "Thanks for fixing it", body: `We’ve checked your fix to “${title}” and sent it to the learner’s bank.${words ? ` ${words}` : ""}`, path: `/studio/looks/${p.ref_id}`, ref: p.id });
+    await notifyPayout(p.expert_id, { title: "Thanks for fixing it", body: `We’ve checked your fix to “${title}”, and it’s right. We’ll send it to the learner’s bank as evidence.${words ? ` ${words}` : ""}`, path: `/studio/looks/${p.ref_id}`, ref: p.id });
   } else {
     await notifyPayout(p.expert_id, {
       title: `Your fix to “${title}” isn’t right yet`,
@@ -440,7 +444,7 @@ export async function expireDisputeFixes() {
       "A disputed tutorial wasn’t fixed in time",
       [
         `The artist didn’t fix “${title}” within ${FIX_HOURS} hours.`,
-        "If the bank takes the money back, rule the dispute the artist’s on its case file, and it’s charged to them. You can also accept the dispute in Stripe’s dashboard.",
+        "If the bank takes the money back, rule the dispute the artist’s on the Cases tab, under Bank disputes, and it’s charged to them. You can also accept the dispute in Stripe’s dashboard.",
       ],
       `/admin/cases/${p.id}`,
       "orders",

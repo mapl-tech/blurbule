@@ -16,5 +16,5 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     console.error(`[artist card] Finishing artist ${user.id}'s card failed.`, err);
   }
-  return NextResponse.redirect(new URL(`/studio/payouts?card=${saved ? "saved" : "failed"}#card`, req.url));
+  return NextResponse.redirect(new URL(`/studio/payouts?tab=card&card=${saved ? "saved" : "failed"}`, req.url));
 }

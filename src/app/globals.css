@@ -303,12 +303,15 @@ body {
   /* ---------- Admin (app/admin/layout.tsx) ----------
      One slim bar across the top in place of the site's header and footer, and the page edge to edge with narrow margins
      (the user, 2026-12-12: "little margin and tabs up top to give enough room without clutter"). */
-  body:has([data-admin-shell]) [data-site-header], body:has([data-admin-shell]) [data-site-footer] { display: none; }
+  /* Only while an admin page is showing. Next keeps a page you've just left on the page, hidden with an inline
+     display: none (cacheComponents uses React's <Activity>), so leaving the admin, or logging out of it, brings the
+     site's own header and footer back (the user, 2026-12-15). */
+  body:has([data-admin-shell]:not([style*="display: none"])) :is([data-site-header], [data-site-footer]) { display: none; }
   /* Nor a portal's tab bar on phones: admin has its own tabs at the top. */
-  body:has([data-admin-shell]) .app-tabs { display: none; }
-  :root:has([data-admin-shell]) { --tabs-h: 0px; --safe-b: env(safe-area-inset-bottom); }
-  html:has([data-admin-shell]) { scroll-padding-top: 124px; }
-  @media (min-width: 1100px) { html:has([data-admin-shell]) { scroll-padding-top: 76px; } }
+  body:has([data-admin-shell]:not([style*="display: none"])) .app-tabs { display: none; }
+  :root:has([data-admin-shell]:not([style*="display: none"])) { --tabs-h: 0px; --safe-b: env(safe-area-inset-bottom); }
+  html:has([data-admin-shell]:not([style*="display: none"])) { scroll-padding-top: 124px; }
+  @media (min-width: 1100px) { html:has([data-admin-shell]:not([style*="display: none"])) { scroll-padding-top: 76px; } }
   .admin-bar {
     position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: 12px;
     min-height: 60px; padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
@@ -356,11 +359,14 @@ body {
   }
   /* While a field has focus the keyboard is up: the bar steps down out of the way, and out of the tab order. */
   .app-tabs[data-typing] { translate: 0 100%; visibility: hidden; transition: translate 200ms var(--ease-silk), visibility 0s 200ms; }
+  /* Icons line up along the top, so a label that takes two lines ("Live sessions") doesn't push its icon out of line. */
   .app-tab {
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
+    padding-top: 9px;
+    text-align: center;
     gap: 2px;
     min-height: 64px;
     border-radius: 12px;
@@ -949,10 +955,11 @@ body {
 }
 
 /* On a page whose hero carries its own main button, the phone header holds back its copy until that button has
-   scrolled away (HeroCtaWatch adds .hero-cta-gone), so the first screen has one main action. */
+   scrolled away (HeroCtaWatch adds .hero-cta-gone), so the first screen has one main action. Only a hero that's
+   showing counts: a page you've left stays on the page, hidden (see the admin rules), and its button with it. */
 @media (max-width: 767.98px) {
   .header-cta { transition: opacity 200ms var(--ease-silk), visibility 200ms, background-color 140ms var(--ease-silk); }
-  html:has(#hero-cta):not(.hero-cta-gone) .header-cta { opacity: 0; visibility: hidden; }
+  html:has(#hero-cta:not([style*="display: none"] *)):not(.hero-cta-gone) .header-cta { opacity: 0; visibility: hidden; }
 }
 /* Under 360px the logo, the button and the menu don't fit in one row: the button steps aside, and the menu, which
    starts with "Find my matches", carries it. */
@@ -963,7 +970,7 @@ body {
    gone. The ring is an inset shadow, not a border, so the button keeps its size and nothing beside it moves. Hover
    and focus still show the filled button, so it never looks disabled. */
 @media (min-width: 768px) {
-  html:has(#hero-cta):not(.hero-cta-gone) .header-cta:not(:hover, :focus-visible, :active) {
+  html:has(#hero-cta:not([style*="display: none"] *)):not(.hero-cta-gone) .header-cta:not(:hover, :focus-visible, :active) {
     background: var(--card);
     color: var(--ink);
     box-shadow: inset 0 0 0 1.5px var(--line-strong);
@@ -995,8 +1002,9 @@ body {
   to { --split: 0.5; }
 }
 
-/* A page that ends on a closing panel runs straight into the footer. */
-main:has(> .sorbet-page:last-child) { padding-bottom: 0; }
+/* A page that ends on a closing panel runs straight into the footer. Each such page is that panel, start to end; one
+   you've left stays in main, hidden, so it's the panel that's showing that counts, not the last one in main. */
+main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
 
 @layer components {
   .sorbet-page { background: var(--cream); color: var(--cocoa); }

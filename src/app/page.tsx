@@ -33,7 +33,7 @@ import {
 const STEPS = [
   {
     title: "Snap a selfie",
-    body: "Just the one: bare face, straight on, natural light. Your device reads your face shape, eyes, lids, lips, brows and skin tone, and you get the final say.",
+    body: "Just the one: bare face, straight on, natural light. Your device reads your face shape, eyes, lips, brows and skin tone. You add your eyelids and undertone, and you get the final say.",
     icon: <Camera />,
     tint: "s-tint-peach",
     tile: "s-icon-peach",
@@ -47,7 +47,7 @@ const STEPS = [
   },
   {
     title: "Steal the look",
-    body: "Unlock a video tutorial with every product and shade listed, or book a live session: your pro does the whole look on their own face while you ask anything.",
+    body: "Unlock a video tutorial with every product and shade listed, or book a live session: watch the whole look done on your pro’s own face while you ask anything.",
     icon: <PlaySquare />,
     tint: "s-tint-olive",
     tile: "s-icon-olive",
@@ -93,8 +93,8 @@ const DECK_FEATURES = [
   { title: "Best matches first", body: "The deck starts with the artists whose skin tone and features are closest to yours.", icon: <CardStack /> },
   { title: "Swipe right to save", body: "Or tap Save. They’ll be waiting in your Saved list whenever you’re ready.", icon: <Bookmark /> },
   { title: "Swiped too fast?", body: "Undo brings back the last card, and everyone you passed stays in your Passed list.", icon: <UndoArrow /> },
-  { title: "Skip to the good part", body: "Video tutorials list every product and shade, with a timestamp for every step so you can jump straight to it.", icon: <PlaySquare /> },
-  { title: "Ask a pro, live", body: "Watch your artist do a full look on their own face, and ask anything as it happens.", icon: <Camera /> },
+  { title: "Skip to the good part", body: "Video tutorials list every product and shade, and when the artist adds timestamps, you can jump straight to any step.", icon: <PlaySquare /> },
+  { title: "Ask a pro, live", body: "Watch a full look done on your artist’s own face, and ask anything as it happens.", icon: <Camera /> },
   { title: "Ping! New match", body: "Turn on notifications and we’ll ping you every time a new artist matches you.", icon: <Bell /> },
 ] as const;
 
@@ -438,7 +438,7 @@ export default function Home() {
                 {[
                   "Set the price your work is worth, and earn every time someone unlocks your look.",
                   "Teach with tutorials, live sessions, or both.",
-                  "Our team checks each video shows the complete look. Verified videos are listed first.",
+                  "When a learner who bought your tutorial confirms it had everything, it earns the Verified badge and comes first on your page.",
                 ].map((t) => (
                   <li key={t} className="flex gap-3">
                     <Check className="mt-1.5 size-4" />

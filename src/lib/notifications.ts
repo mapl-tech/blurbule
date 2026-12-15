@@ -15,9 +15,14 @@ import {
   MOVE_ANSWER_HOURS,
   NO_SHOW_FEE_PERCENT,
   REPORT_HOURS,
+  CANCEL_PERCENT,
+  cancelFee,
+  noShowFee,
   freeTimesDeadline,
   pickDeadline,
+  lengthWords,
 } from "./booking-rules";
+import { formatUsd } from "./money";
 import { aPercent } from "./text";
 import { formatInZone } from "./zones";
 
@@ -119,13 +124,36 @@ const when = (iso: string, timezone: string) =>
   formatInZone(iso, timezone, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
 
 /**
+ * An artist's fee that's really owed (they cancelled, or didn't join), as their card is charged for it when the
+ * session's price is known: "the $28.75 no-show fee: 50% of the price, …". Else in percentages. A fee that only might
+ * be owed, in a notice explaining what would happen, is named by its percentage alone, never in dollars (the user,
+ * 2026-12-15: "keep this simple, it shouldnt have exact numbers, percentages and stuff are fine").
+ */
+function feeWords(name: "no-show" | "cancellation", b: { price_cents?: number | null; total_cents?: number | null }) {
+  const percent = name === "no-show" ? NO_SHOW_FEE_PERCENT : CANCEL_PERCENT;
+  if (!b.price_cents || !b.total_cents) return `the ${name} fee: ${percent}% of the price and the card payment’s cost`;
+  const fee = (name === "no-show" ? noShowFee : cancelFee)({ price_cents: b.price_cents, total_cents: b.total_cents });
+  return `the ${formatUsd(fee.charged)} ${name} fee: ${percent}% of the price, the card payment’s cost, and what charging your card costs`;
+}
+
+/**
  * The words for a booking notice, for whoever receives it. Used for the push message, the email and the Notifications
  * page, which reads the booking as it is now: so the move notices never name the time that was given up, and a new time
  * is named only while it waits for an answer.
  */
 export function bookingNoticeText(
   kind: BookingNotice,
-  b: { starts_at: string; minutes: number; status?: string; move_asked_at?: string | null; free_times_at?: string | null; proposed_starts_at?: string | null },
+  b: {
+    starts_at: string; minutes: number; status?: string; move_asked_at?: string | null; free_times_at?: string | null; proposed_starts_at?: string | null;
+    /** The look it's booked for, named in request notices; null for sessions booked before looks were taught live. */
+    look_title?: string | null;
+    /** Why a request was declined without the artist's answer (lib/off-sale.ts): the look or the artist left sale. */
+    declined_reason?: string | null;
+    /** The learner said they aren't free at another time (rather than not answering) when the artist asked to move it. */
+    said_not_free?: boolean | number | null;
+    /** The session's price and what the learner paid, when known: an artist's fee is then named in dollars. */
+    price_cents?: number | null; total_cents?: number | null;
+  },
   other: string,
   toArtist: boolean,
   timezone: string,
@@ -133,19 +161,38 @@ export function bookingNoticeText(
   sentAt?: string,
 ) {
   const at = when(b.starts_at, timezone);
+  const look = b.look_title ? `“${b.look_title}”` : null;
   // The real deadlines for a move (booking-rules): MOVE_ANSWER_HOURS, and never past the cutoff. Once the move is over
   // (the Notifications page reads the booking as it is now), the rule in hours instead.
   const timesBy = b.move_asked_at ? freeTimesDeadline({ starts_at: b.starts_at, move_asked_at: b.move_asked_at }) : null;
   const pickBy = b.move_asked_at && b.free_times_at ? pickDeadline({ starts_at: b.starts_at, free_times_at: b.free_times_at }) : null;
   switch (kind) {
     case "booking_requested":
-      return { title: `${other} asked for a session`, body: `${at}, ${b.minutes} minutes. Confirm it within ${CONFIRM_HOURS} hours, or it’s declined for you.` };
+      return { title: `${other} asked for a session`, body: `${look ? `${look}, ` : ""}${at}, ${lengthWords(b.minutes)}. Confirm it within ${CONFIRM_HOURS} hours, or it’s declined for you.` };
     case "booking_confirmed":
-      return { title: `${other} confirmed your session`, body: `${at}, ${b.minutes} minutes. Your card has been charged, and it’s under Sessions.` };
+      return { title: `${other} confirmed your session`, body: `${look ? `${look}, ` : ""}${at}, ${lengthWords(b.minutes)}. Your card has been charged, and it’s under Sessions.` };
     case "booking_not_confirmed":
+      // The artist is told only when it wasn't their answer: they didn't answer in time, or our team or the site took the
+      // look or the artist off sale (lib/off-sale.ts). A title true of every case, so a list of titles never misleads.
+      if (toArtist) {
+        return {
+          title: `${other}’s request was declined`,
+          body:
+            b.declined_reason === "look"
+              ? `${look ?? "The look"} can’t be booked right now, so the request for ${at} was declined for you. Nothing was charged.`
+              : b.declined_reason === "artist"
+                ? `Learners can’t book you right now, so the request for ${at} was declined for you. Nothing was charged.`
+                : `You didn’t answer the request for ${look ? `${look} on ` : ""}${at} within ${CONFIRM_HOURS} hours, so it was declined for you. Nothing was charged, and the time is open again.`,
+        };
+      }
       return {
-        title: `${other} didn’t confirm your session`,
-        body: `Your card wasn’t charged, and the amount reserved on it has been released. Choose another time from ${other}’s calendar.`,
+        title: `Your request to ${other} wasn’t confirmed`,
+        body:
+          b.declined_reason === "look"
+            ? `${look ?? "This look"} can’t be booked live right now. Your card wasn’t charged, and the amount reserved on it has been released.`
+            : b.declined_reason === "artist"
+              ? `${other} isn’t taking live sessions right now. Your card wasn’t charged, and the amount reserved on it has been released.`
+              : `${look ? `${look}, ${at}. ` : ""}Your card wasn’t charged, and the amount reserved on it has been released. Choose another time from ${other}’s calendar.`,
       };
     // The artist can't make it (the user, 2026-12-12): the learner sent the times they're free.
     case "move_requested":
@@ -156,16 +203,22 @@ export function bookingNoticeText(
     // The learner moved their session to one of the artist's free times.
     case "move_confirmed":
       return { title: "Your session has moved", body: `It’s now ${at}, and it can’t be moved again.` };
-    // No free times from the learner: the booked time stands.
-    case "move_not_confirmed":
+    // No free times from the learner, who said they aren't free or didn't answer in time: the booked time stands. The
+    // artist can cancel it for the fee only until CUTOFF_HOURS before, which the time to answer can run up to.
+    case "move_not_confirmed": {
+      const cancelBy = new Date(Date.parse(b.starts_at) - CUTOFF_HOURS * 3_600_000).toISOString();
       return toArtist
         ? {
-            title: `${other} isn’t free at another time`,
-            body: `Your session stays at ${at}. Keep it, or cancel it more than ${CUTOFF_HOURS} hours before, for the cancellation fee.`,
+            title: b.said_not_free ? `${other} isn’t free at another time` : `${other} didn’t send their free times`,
+            body:
+              Date.parse(cancelBy) > Date.now()
+                ? `Your session stays at ${at}. Keep it, or cancel it by ${when(cancelBy, timezone)}, for a cancellation fee of ${CANCEL_PERCENT}% of the session price, plus processing fees.`
+                : `Your session stays at ${at}. It’s too late to cancel it now, so join it as booked.`,
           }
         : { title: "No free times sent", body: `Your session with ${other} stays at ${at}.` };
+    }
     case "booking_new":
-      return { title: `New booking: ${other}`, body: `${at}, ${b.minutes} minutes. Paid, and held until the session.` };
+      return { title: `New booking: ${other}`, body: `${at}, ${lengthWords(b.minutes)}. Paid, and held until the session.` };
     case "booking_moved":
       return { title: `${other} moved their session`, body: `It’s now ${at}, and it can’t be moved again.` };
     case "booking_move_asked":
@@ -177,7 +230,7 @@ export function bookingNoticeText(
     case "learner_away":
       return {
         title: `${other} can’t make your session`,
-        body: `It goes ahead as a recording for them: join at ${at} and do the look as planned, and it’s recorded for ${other} to watch. You’re paid in full, as for any session.`,
+        body: `It goes ahead as a recording for them: join at ${at} and go ahead with the look as planned, and it’s recorded for ${other} to watch. You’re paid in full, as for any session.`,
       };
     case "booking_time_chosen":
       return { title: `${other} picked a new time`, body: `Your session is now ${at}, and it can’t be moved again.` };
@@ -211,7 +264,7 @@ export function bookingNoticeText(
       return toArtist
         ? {
             title: `You didn’t join your session with ${other}`,
-            body: `${other} gets everything back, so the session won’t be paid, and you owe the no-show fee: ${NO_SHOW_FEE_PERCENT}% of the price and the card payment’s cost, charged to your card. Your profile is hidden from learners until our team has looked into it.`,
+            body: `${other} gets everything back, so the session won’t be paid, and you owe ${feeWords("no-show", b)}, charged to your card. Your profile is hidden from learners until our team has looked into it.`,
           }
         : { title: `${other} didn’t join your session`, body: "We’re sorry. You’ll get a full refund of everything you paid." };
     case "session_reminder": {
@@ -220,17 +273,19 @@ export function bookingNoticeText(
         title: `Your session with ${other} is ${days <= 1 ? "tomorrow" : `in ${days} days`}`,
         // Either way it goes ahead (the user, 2026-12-13): a learner who isn't there in time gets it as a recording.
         body: toArtist
-          ? `${at}, ${b.minutes} minutes. The room opens ${JOIN_EARLY_MINUTES} minutes before, and you have ${JOIN_GRACE_MINUTES} minutes from the start to join. If ${other} doesn’t come, carry on: it’s recorded for them.`
-          : `${at}, ${b.minutes} minutes. The room opens ${JOIN_EARLY_MINUTES} minutes before. Join within ${JOIN_GRACE_MINUTES} minutes of the start, or it goes ahead as a recording for you.`,
+          ? `${at}, ${lengthWords(b.minutes)}. The room opens ${JOIN_EARLY_MINUTES} minutes before, and you have ${JOIN_GRACE_MINUTES} minutes from the start to join. If ${other} doesn’t come, carry on: it’s recorded for them.`
+          : `${at}, ${lengthWords(b.minutes)}. The room opens ${JOIN_EARLY_MINUTES} minutes before. Join within ${JOIN_GRACE_MINUTES} minutes of the start, or it goes ahead as a recording for you.`,
       };
     }
     case "booking_cancelled":
       // A request the learner took back before the artist answered.
-      if (b.status === "withdrawn") return { title: `${other} withdrew their request`, body: `The time on ${at} is open again.` };
+      if (b.status === "withdrawn") {
+        return { title: `${other} withdrew their request`, body: look ? `Their request for ${look} on ${at} is off, and the time is open again.` : `The time on ${at} is open again.` };
+      }
       // The artist couldn't make it and didn't pick one of the learner's times: it counts as the artist cancelling.
       if (b.status === "cancelled_by_expert" && b.move_asked_at) {
         return toArtist
-          ? { title: `Your session with ${other} is off`, body: `You didn’t pick one of ${other}’s times, so it counts as cancelling: it won’t be paid, and the cancellation fee is charged to your card.` }
+          ? { title: `Your session with ${other} is off`, body: `You didn’t pick one of ${other}’s times, so it counts as cancelling: it won’t be paid, and you owe ${feeWords("cancellation", b)}, charged to your card.` }
           : { title: `Your session with ${other} is off`, body: `${other} didn’t pick a new time, so you’ll get a full refund of everything you paid.` };
       }
       if (b.status === "cancelled_by_expert" || b.status === "cancelled_by_expert_late") {
@@ -242,6 +297,10 @@ export function bookingNoticeText(
   }
 }
 
+/** SQL, true for a booking (aliased `b`) whose learner said they aren't free at another time when the artist asked to move it. */
+export const SAID_NOT_FREE_SQL = (b = "b") =>
+  `EXISTS (SELECT 1 FROM events ev WHERE ev.subject = 'booking' AND ev.subject_id = ${b}.id AND ev.kind = 'learner_not_free')`;
+
 /**
  * Tells one side of a live session what happened: the artist about requests to answer, cancels, new times asked for and
  * a session they missed; the learner when the artist confirms a time or doesn't, asks to move a session, or when one is
@@ -249,8 +308,15 @@ export function bookingNoticeText(
  */
 /** `reminder`: the reminder it is (lib/reminders.ts), kept with its email's copy. */
 export async function notifyBooking(kind: BookingNotice, bookingId: string, toUserId: string, opts: { mail?: boolean; reminder?: string } = {}) {
-  const b = await one<{ starts_at: string; minutes: number; status: string; expert_id: string; user_id: string; move_asked_at: string | null; free_times_at: string | null; proposed_starts_at: string | null }>(
-    "SELECT starts_at, minutes, status, expert_id, user_id, move_asked_at, free_times_at, proposed_starts_at FROM bookings WHERE id = ?",
+  const b = await one<{
+    starts_at: string; minutes: number; status: string; expert_id: string; user_id: string; move_asked_at: string | null; free_times_at: string | null;
+    proposed_starts_at: string | null; look_title: string | null; declined_reason: string | null; said_not_free: number;
+    price_cents: number | null; total_cents: number | null;
+  }>(
+    `SELECT b.starts_at, b.minutes, b.status, b.expert_id, b.user_id, b.move_asked_at, b.free_times_at, b.proposed_starts_at, b.declined_reason,
+            COALESCE((SELECT s.title FROM look_snapshots s WHERE s.id = b.snapshot_id), (SELECT l.title FROM looks l WHERE l.id = b.look_id)) AS look_title, ${SAID_NOT_FREE_SQL("b")} AS said_not_free,
+            p.price_cents, p.total_cents
+       FROM bookings b LEFT JOIN payments p ON p.id = b.payment_id WHERE b.id = ?`,
     bookingId,
   );
   if (!b) return;
@@ -336,22 +402,13 @@ export async function notifyAccount(userId: string, notice: { title: string; bod
 
 export type LookNotice = "look_verified" | "look_changes";
 
-/** The words for our team's check of a video, for its artist. Used for the push message, the email and the Notifications page. */
+/**
+ * The words for a notice about one of an artist's videos: that it's Verified, or our team's note on it. Only notices from
+ * before the badge came from learners' checklists (lib/badge.ts) have these kinds; nothing sends new ones. Used on the
+ * Notifications page and the studio's overview.
+ */
 export function lookNoticeText(kind: LookNotice, title: string, note: string | null) {
   return kind === "look_verified"
-    ? { title: `“${title}” is Verified`, body: "Our team checked it shows the complete look with every product listed, so it now comes first on your page." }
+    ? { title: `“${title}” is Verified`, body: "It has the Verified badge now, so it comes first on your page." }
     : { title: `“${title}” needs a little more`, body: note ? `Our team says: ${note}` : "Our team left a note on the look." };
-}
-
-/** Tells an artist our team verified one of their videos, or sent it back: on the Notifications page, by push and by email. */
-export async function notifyLookReview(lookId: string, kind: LookNotice) {
-  const l = await one<{ expert_id: string; title: string; review_note: string | null }>(
-    "SELECT expert_id, title, review_note FROM looks WHERE id = ?",
-    lookId,
-  );
-  if (!l) return;
-  await run("INSERT INTO notifications (id, user_id, kind, look_id) VALUES (?, ?, ?, ?)", newId(), l.expert_id, kind, lookId);
-  const text = lookNoticeText(kind, l.title, l.review_note);
-  const path = `/studio/looks/${lookId}`;
-  await Promise.all([sendPush(l.expert_id, { ...text, url: path }), mailLookReview(l.expert_id, text, path)]);
 }

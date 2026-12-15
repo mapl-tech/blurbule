@@ -1,4 +1,5 @@
 import "server-only";
+import { BADGE_AT_SQL, BADGE_SQL } from "./badge";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cacheLife, cacheTag } from "next/cache";
@@ -112,8 +113,9 @@ export async function nextSlot(now = new Date()): Promise<string> {
 }
 
 /**
- * On or after the 1st of each month: a draft round-up of the tutorials our team verified last month, to be read and
- * approved like any post. Once a month, and only when there are at least three, so it's worth reading.
+ * On or after the 1st of each month: a draft round-up of the tutorials that earned the Verified badge last month
+ * (lib/badge.ts), to be read and approved like any post. Once a month, and only when there are at least three, so it's
+ * worth reading.
  */
 export async function draftMonthlyRoundup(now = new Date()): Promise<string | null> {
   const thisMonth = DateTime.fromJSDate(now, { zone: TEAM_ZONE }).startOf("month");
@@ -124,8 +126,8 @@ export async function draftMonthlyRoundup(now = new Date()): Promise<string | nu
   const looks = await all<{ id: string; title: string; kind: string; artist: string }>(
     `SELECT l.id, l.title, l.kind, u.display_name AS artist
        FROM looks l JOIN users u ON u.id = l.expert_id JOIN expert_profiles e ON e.user_id = l.expert_id
-      WHERE l.status = 'published' AND e.hidden_at IS NULL AND l.review_status = 'verified' AND l.reviewed_at >= ? AND l.reviewed_at < ?
-      ORDER BY l.reviewed_at`,
+      WHERE l.status = 'published' AND e.hidden_at IS NULL AND ${BADGE_SQL} AND ${BADGE_AT_SQL} >= ? AND ${BADGE_AT_SQL} < ?
+      ORDER BY ${BADGE_AT_SQL}`,
     last.toJSDate().toISOString(), thisMonth.toJSDate().toISOString(),
   );
   if (looks.length < 3) return null;

@@ -13,6 +13,7 @@ import { mailTeamAlert } from "./mails";
 import { notifyPayout } from "./notifications";
 import { claimReminder, forgetUnsent } from "./reminders";
 import { timeUp } from "./job-runs";
+import { after } from "next/server";
 
 // ---------------------------------------------------------------------------------------------
 // Artists' checklists (the user, 2026-12-12; the items are in checklist-items.ts).
@@ -88,6 +89,39 @@ export async function bindUploadTick(lookId: string, videoFile: string, uploaded
   );
 }
 
+// --- Changes to a tutorial on sale ---------------------------------------------------------------
+// The user, 2026-12-15: "whenever artists edit published tutorial, they should be given the checklist to verify before
+// submitting". Each change its artist saves, whatever it is (details, photos, timestamps, captions, a product added or
+// removed), waits for every item to be ticked, every time (components/EditChecklist.tsx asks). A new video has its own,
+// before the upload (tickForUpload). Our team's changes don't ask.
+
+export const EDIT_TICKS_MISSING = "Tick each item of the checklist before you save this change.";
+
+/**
+ * Whether a change to this look needs its artist's ticks: it's on sale as a tutorial, and they're the one changing it.
+ * `sellsTutorial`: whether it's sold as a tutorial once the change is saved (the details form can change that).
+ */
+export const editAsksTicks = (look: { status: string; sell_tutorial: number; expert_id: string }, userId: string, sellsTutorial = !!look.sell_tutorial) =>
+  look.status === "published" && sellsTutorial && look.expert_id === userId;
+
+/** Every item ticked, by the ids sent with the change. */
+export const allTicked = (ticked: readonly string[]) => {
+  const set = new Set(ticked);
+  return TUTORIAL_CHECKLIST.every((i) => set.has(i.id));
+};
+
+/**
+ * Keeps an artist's ticks for a change to their tutorial on sale, with what changed (`what`, for our team). They count
+ * for its video as it is now too, if that wasn't ticked yet (a look on sale since before checklists began).
+ */
+export async function keepEditTicks(look: { id: string; video_file: string | null }, userId: string, what: string) {
+  const items = asShown(TUTORIAL_CHECKLIST, new Set(TUTORIAL_CHECKLIST.map((i) => i.id)));
+  await insert({ kind: "tutorial_edit", userId, lookId: look.id, videoFile: look.video_file, items, note: what });
+  if (look.video_file && !await tutorialChecked(look.id, look.video_file)) {
+    await insert({ kind: "tutorial", userId, lookId: look.id, videoFile: look.video_file, items });
+  }
+}
+
 // --- Live sessions -------------------------------------------------------------------------------
 
 export type SentChecklist = { items: Ticked[]; note: string | null; created_at: string };
@@ -154,29 +188,70 @@ export async function sendAfterChecklist(bookingId: string, artistId: string, ti
       "orders",
     ).catch(() => {});
   }
-  // Paid with the next run of the payouts once its 72 hours are up; now, if they already are.
-  void import("./payouts").then((m) => m.releaseDuePayouts(artistId)).catch((err) => console.error("[checklists] Paying after a checklist failed.", err));
+  // Paid with the next run of the payouts once its 72 hours are up; now, if they already are: after the answer goes,
+  // where there's a request (the timer's next run pays it if that doesn't finish), else waited for.
+  const pay = () => import("./payouts").then((m) => m.releaseDuePayouts(artistId)).catch((err) => console.error("[checklists] Paying after a checklist failed.", err));
+  try {
+    after(pay);
+  } catch {
+    await pay();
+  }
   return { ok: true };
 }
 
 /**
- * Artists whose pay for a session is due but waits for their after-session checklist: asked once more (they were first
- * asked when the session ended, lib/bookings.ts). Run with the payouts.
+ * An artist who hasn't sent their after-session checklist is reminded 24 hours and 3 days after the session ended (the
+ * user, 2026-12-15). They were first asked as it ended (lib/bookings.ts), and they're paid for it only once it's in.
+ */
+export const AFTER_CHECKLIST_REMINDER_HOURS = [24, 72] as const;
+
+/** When the session really ended: its booked end, or later if it ran over (sessionEnd in lib/bookings.ts). */
+const SESSION_ENDED_SQL = (b = "b") => `GREATEST(${b}.ends_at, COALESCE(${b}.expert_seen_at, ''))`;
+
+/** Pay for the session still owed to the artist: what they earned from it, less anything taken back by a refund. */
+const PAY_OWED_SQL = (b = "b") =>
+  `(SELECT COALESCE(SUM(e.amount_cents), 0) FROM ledger e WHERE e.payment_id = ${b}.payment_id AND e.type IN ('earning','reversal')) > 0`;
+
+/**
+ * Reminds the artists who haven't sent a session's after-session checklist, AFTER_CHECKLIST_REMINDER_HOURS after it
+ * ended: their pay for it waits for it however long it takes (lib/payouts.ts). Run with the payouts.
  */
 export async function remindAfterChecklists() {
+  const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  const [first, last] = AFTER_CHECKLIST_REMINDER_HOURS;
   const due = await all<{ id: string; expert_id: string; learner: string }>(
     `SELECT b.id, b.expert_id, u.display_name AS learner FROM bookings b JOIN users u ON u.id = b.user_id
-      WHERE ${AFTER_FORM_MISSING_SQL("b")} AND b.checklist_reminded_at IS NULL
-        AND EXISTS (SELECT 1 FROM ledger e WHERE e.payment_id = b.payment_id AND e.type = 'earning' AND e.available_at <= ?)`,
-    nowIso(),
+      WHERE ${AFTER_FORM_MISSING_SQL("b")} AND ${PAY_OWED_SQL("b")} AND b.checklist_reminded_at IS NULL AND ${SESSION_ENDED_SQL("b")} <= ?`,
+    ago(first),
   );
   for (const b of due) {
     if (timeUp()) break;
     if (!Number((await run("UPDATE bookings SET checklist_reminded_at = ? WHERE id = ? AND checklist_reminded_at IS NULL", nowIso(), b.id)).changes)) continue;
     const reminder = await claimReminder({ kind: "after_checklist", refId: b.id, userId: b.expert_id, step: "once" });
     await notifyPayout(b.expert_id, {
+      title: "Your session checklist isn’t in yet",
+      body: `Tick what you did in your session with ${b.learner}, and send it. We can pay you for the session only once it’s in.`,
+      path: `/sessions/${b.id}#after-h`,
+      ref: b.id,
+      reminder: reminder ?? undefined,
+    });
+    await forgetUnsent(reminder);
+  }
+  // The second and last reminder, at least a day after the first: a session that ended days ago isn't asked twice at once.
+  const again = await all<{ id: string; expert_id: string; learner: string }>(
+    `SELECT b.id, b.expert_id, u.display_name AS learner FROM bookings b JOIN users u ON u.id = b.user_id
+      WHERE ${AFTER_FORM_MISSING_SQL("b")} AND ${PAY_OWED_SQL("b")} AND b.checklist_reminded_again_at IS NULL
+        AND b.checklist_reminded_at <= ? AND ${SESSION_ENDED_SQL("b")} <= ?`,
+    ago(first),
+    ago(last),
+  );
+  for (const b of again) {
+    if (timeUp()) break;
+    if (!Number((await run("UPDATE bookings SET checklist_reminded_again_at = ? WHERE id = ? AND checklist_reminded_again_at IS NULL", nowIso(), b.id)).changes)) continue;
+    const reminder = await claimReminder({ kind: "after_checklist", refId: b.id, userId: b.expert_id, step: "again" });
+    await notifyPayout(b.expert_id, {
       title: "Your pay for a session is waiting for your checklist",
-      body: `Tick what you did in your session with ${b.learner}, and send it. You’re paid for the session as soon as it’s in.`,
+      body: `You still haven’t sent the checklist for your session with ${b.learner}. Tick what you did in it, and send it: we can’t pay you for the session until it’s in.`,
       path: `/sessions/${b.id}#after-h`,
       ref: b.id,
       reminder: reminder ?? undefined,

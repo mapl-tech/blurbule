@@ -320,6 +320,7 @@ export function GoogleSignupForm({ email, first, last, side }: { email: string; 
         </p>
       </div>
       <input type="hidden" name="timezone" value={tz} />
+      <NewsletterTick />
       <AgreementNote />
       <button className="btn btn-primary w-full" disabled={pending}>
         {pending ? "Creating your account…" : sides.length === 1 && sides[0] === "artist" ? "Create my artist account" : "Create my account"}
@@ -354,6 +355,7 @@ export function SignupForm() {
       {params.getAll("depth").map((d) => (
         <input key={d} type="hidden" name="depth" value={d} />
       ))}
+      <NewsletterTick />
       <AgreementNote />
       <button className="btn btn-primary w-full" disabled={pending}>
         {pending ? "Creating your account…" : sides.length === 1 && sides[0] === "artist" ? "Create my artist account" : "Create my account"}
@@ -398,6 +400,35 @@ export function LoginForm() {
         </Link>
       </p>
     </form>
+  );
+}
+
+/**
+ * The newsletter, asked for with a box that starts unticked (the user, 2026-12-15: CASL counts only a clear yes). On the
+ * sign-up forms it goes with the form (name "newsletter"); at checkout it's saved as it's ticked (CheckoutNewsletter).
+ */
+export function NewsletterTick({ checked, onChange }: { checked?: boolean; onChange?: (on: boolean) => void }) {
+  const id = useId();
+  return (
+    <div className="flex items-start gap-3">
+      <input
+        id={id}
+        type="checkbox"
+        name="newsletter"
+        value="yes"
+        {...(onChange ? { checked: !!checked, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.checked) } : {})}
+        aria-describedby={`${id}-note`}
+        className="mt-0.5 size-5 shrink-0 cursor-pointer accent-[var(--berry)]"
+      />
+      <div>
+        <label htmlFor={id} className="cursor-pointer text-small font-semibold text-ink">
+          Send me Blurbule’s newsletter
+        </label>
+        <p id={`${id}-note`} className="text-label text-ink-2">
+          Once a month, with what’s new. Unsubscribe in one click, any time.
+        </p>
+      </div>
+    </div>
   );
 }
 

@@ -13,7 +13,7 @@ const isArtist = async (id: string) => !!await one("SELECT 1 FROM users WHERE id
 export async function pickArtist(expertId: string, choice: PickChoice): Promise<PickResult> {
   const user = await requireUser(["learner"], "/matches");
   // Never themselves: someone who learns and teaches isn't one of their own matches.
-  if (typeof expertId !== "string" || expertId === user.id || !await isArtist(expertId)) return { error: "We couldn't find that artist. Refresh the page and try again." };
+  if (typeof expertId !== "string" || expertId === user.id || !await isArtist(expertId)) return { error: "We couldn’t find that artist. Refresh the page and try again." };
   if (choice !== "saved" && choice !== "passed") return { error: "Choose save or pass." };
   await run(
     `INSERT INTO artist_picks (user_id, expert_id, choice) VALUES (?, ?, ?)
@@ -30,7 +30,7 @@ export async function pickArtist(expertId: string, choice: PickChoice): Promise<
 /** Undo on the deck, or "Put back in my matches" on the Saved page: the artist is back in the deck. */
 export async function unpickArtist(expertId: string): Promise<PickResult> {
   const user = await requireUser(["learner"], "/matches");
-  if (typeof expertId !== "string") return { error: "We couldn't find that artist. Refresh the page and try again." };
+  if (typeof expertId !== "string") return { error: "We couldn’t find that artist. Refresh the page and try again." };
   await run("DELETE FROM artist_picks WHERE user_id = ? AND expert_id = ?", user.id, expertId);
   refresh();
   return { ok: true };

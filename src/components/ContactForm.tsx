@@ -44,7 +44,7 @@ export function ContactForm({ name, email, topic }: { name: string; email: strin
   if (state?.sent) {
     return (
       <div className="notice notice-success" role="status">
-        {state.sent.name ? `Thanks, ${state.sent.name}. Message received, and we'll reply to ${state.sent.email}.` : "Thanks. Message received."}
+        {state.sent.name ? `Thanks, ${state.sent.name}. Message received, and we’ll reply to ${state.sent.email}.` : "Thanks. Message received."}
       </div>
     );
   }

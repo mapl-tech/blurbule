@@ -1,11 +1,12 @@
 import Link from "next/link";
+import { BADGE_SQL } from "@/lib/badge";
 import { Suspense, type ReactNode } from "react";
 import { firstName } from "@/lib/names";
 import { requireArtist } from "@/lib/artist-gate";
 import { all, nowIso, one } from "@/lib/db";
-import { artistCard, expertBalance } from "@/lib/payments";
+import { expertBalance, usableCard } from "@/lib/payments";
 import { payoutAccount } from "@/lib/payout-account";
-import { taxProfile } from "@/lib/tax";
+import { taxReady } from "@/lib/tax";
 import { bookingLabel, canJoin, openSlots, settleBookings, type Booking } from "@/lib/bookings";
 import { bookingNoticeText, lookNoticeText, type BookingNotice, type LookNotice } from "@/lib/notifications";
 import { hasArtistProfile } from "@/lib/studio";
@@ -15,6 +16,7 @@ import { ARTIST_PORTAL, noticeSideSql } from "@/lib/portal";
 import { CheckCircle } from "@/components/icons";
 import { PageSkeleton, formatWhen } from "@/components/ui";
 import { LIVE_LOOK, type ReviewStatus } from "@/lib/queries";
+import { CARD_WORKS, TAX_GIVEN } from "@/lib/card-sql";
 
 export const metadata = { title: ARTIST_PORTAL };
 
@@ -26,6 +28,10 @@ type StudioLook = {
   after: string | null;
   price_cents: number;
   sales: number;
+  sell_tutorial: number;
+  sell_live: number;
+  /** The Verified badge (lib/badge.ts). */
+  badge: number;
 };
 type Upcoming = Booking & { name: string };
 type Money = { id: string; type: "earning" | "reversal" | "payout" | "charge"; amount_cents: number; memo: string; available_at: string; created_at: string };
@@ -34,12 +40,18 @@ type News = { id: string; read_at: string | null } & (
   | { kind: LookNotice; booking_id: null; starts_at: null; minutes: null; status: null; name: null; look_id: string; look_title: string; review_note: string | null }
 );
 
-/** What the overview says about a published look's check by our team. */
-const REVIEW_LINE: Record<ReviewStatus, string> = {
-  waiting: "waiting for our team to check it",
-  verified: "Verified",
-  changes: "needs a change before it can be Verified",
-};
+/** What the overview says about a published look: how it's taught, its tutorial sales, and its Verified badge. */
+function lookLine(l: StudioLook) {
+  if (l.status !== "published") return "Draft: learners can’t see it yet";
+  const parts = [
+    l.sell_tutorial ? `${l.sales} sold at ${formatUsd(l.price_cents)}` : null,
+    l.sell_live ? "taught live" : null,
+    l.badge ? "Verified" : null,
+    l.review_status === "changes" ? "needs a change" : null,
+  ].filter(Boolean) as string[];
+  const line = parts.join(", ");
+  return line.charAt(0).toUpperCase() + line.slice(1);
+}
 
 /**
  * The artist portal's overview: the set-up still to do, the money at a glance, then what's coming up, their looks, the
@@ -49,7 +61,15 @@ async function Studio() {
   const user = await requireArtist("/studio");
   await settleBookings();
   const now = nowIso();
-  const p = (await one<{ live_enabled: number; hidden_at: string | null }>("SELECT live_enabled, hidden_at FROM expert_profiles WHERE user_id = ?", user.id))!;
+  // card_ok: an expired or removed card pauses new bookings until a new one is saved (the user, 2026-12-15).
+  // hidden_missed: hidden after missing a session (bookings.hideArtist), not by our team after a report or a suspension.
+  // tax_ok: live sessions need their tax information (the user, 2026-12-15).
+  const p = (await one<{ live_enabled: number; hidden_at: string | null; hidden_missed: number; card_ok: number; tax_ok: number }>(
+    `SELECT live_enabled, hidden_at, hidden_booking_id IS NOT NULL AS hidden_missed, ${CARD_WORKS("e")} AS card_ok,
+            ${TAX_GIVEN("e")} AS tax_ok
+       FROM expert_profiles e WHERE user_id = ?`,
+    user.id,
+  ))!;
   // Looks taught live, each at its own length and price (the user, 2026-12-12); the shortest decides the open times shown.
   const liveLooks = (await one<{ n: number; shortest: number | null }>(
     `SELECT COUNT(*) AS n, MIN(l.live_minutes) AS shortest FROM looks l WHERE l.expert_id = ? AND ${LIVE_LOOK}`,
@@ -57,14 +77,14 @@ async function Studio() {
   ))!;
   const face = await one<{ ok: number }>("SELECT 1 AS ok FROM face_profiles WHERE user_id = ? AND side = 'artist'", user.id);
   const looks = await all<StudioLook>(
-    `SELECT l.id, l.title, l.status, l.review_status, l.photo_front AS after, l.price_cents,
-            (SELECT COUNT(*) FROM purchases pu WHERE pu.look_id = l.id) AS sales
+    `SELECT l.id, l.title, l.status, l.review_status, l.photo_front AS after, l.price_cents, l.sell_tutorial, l.sell_live,
+            ${BADGE_SQL} AS badge, (SELECT COUNT(*) FROM purchases pu WHERE pu.look_id = l.id) AS sales
        FROM looks l WHERE l.expert_id = ?
       ORDER BY l.status = 'published' DESC, l.review_status = 'changes' DESC, COALESCE(l.published_at, l.created_at) DESC`,
     user.id,
   );
   const published = looks.filter((l) => l.status === "published").length;
-  const verifiedCount = looks.filter((l) => l.status === "published" && l.review_status === "verified").length;
+  const verifiedCount = looks.filter((l) => l.status === "published" && l.badge).length;
   const toChange = looks.filter((l) => l.status === "published" && l.review_status === "changes").length;
   const sales = looks.reduce((n, l) => n + l.sales, 0);
   const balance = await expertBalance(user.id);
@@ -97,16 +117,18 @@ async function Studio() {
     { done: !!face, label: "Make your face profile, for matching", href: "/studio/onboarding" },
     { done: await hasArtistProfile(user.id), label: "Write your artist profile", href: "/studio/profile" },
     // A card first: it's needed to publish (the user, 2026-12-12: "artists must save a card").
-    { done: !!await artistCard(user.id), label: "Save a card for any fees", href: "/studio/payouts#card" },
+    { done: !!await usableCard(user.id), label: "Add a card on file", href: "/studio/payouts?tab=card" },
     { done: published > 0, label: "Publish your first look", href: "/studio/looks" },
-    { done: !!await payoutAccount(user.id) && !!await taxProfile(user.id), label: "Add where we pay you, and sign your tax form", href: "/studio/payouts" },
-    { done: !!p.live_enabled && liveLooks.n > 0, label: "Teach a look live (optional)", href: "/studio/live" },
+    { done: !!await payoutAccount(user.id) && await taxReady(user.id), label: "Add where we pay you, and your tax information", href: "/studio/payouts" },
+    { done: !!p.live_enabled && liveLooks.n > 0, label: "Teach a look live (optional)", href: "/studio/live", optional: true },
   ];
   const doneCount = checklist.filter((c) => c.done).length;
+  // Shown until every step that isn't optional is done (2026-12-15): an artist who doesn't teach live isn't kept on it.
+  const setUp = checklist.every((c) => c.done || c.optional);
   const stats: [string, string, string][] = [
     [formatUsd(balance.waiting), "Waiting to be sent", "/studio/earnings"],
     // What they owe, while they owe something (charged to their card, or off their future earnings); else what's been sent.
-    balance.owed > 0 ? [formatUsd(balance.owed), "You owe", "/studio/payouts#owed"] : [formatUsd(balance.sent), "Sent to you", "/studio/earnings"],
+    balance.owed > 0 ? [formatUsd(balance.owed), "You owe", "/studio/payouts?tab=card#owed"] : [formatUsd(balance.sent), "Sent to you", "/studio/earnings"],
     [String(published), `Published look${published === 1 ? "" : "s"}`, "/studio/looks"],
     [String(sales), `Tutorial${sales === 1 ? "" : "s"} sold`, "/studio/looks"],
   ];
@@ -120,19 +142,21 @@ async function Studio() {
         <p className="mt-3 max-w-[36rem] text-body text-ink-2 md:text-[18px]">Your looks, sessions and earnings, all in one place.</p>
       </header>
 
-      {/* Hidden from learners after missing a session (bookings.hideArtist), until our team shows them again. */}
-      {p.hidden_at && (
+      {/* Hidden from learners after missing a session (bookings.hideArtist), or by our team after a report or a suspension,
+          until our team shows them again. */}
+      {p.hidden_at ? (
         <p className="notice notice-warn" role="status">
-          Learners can’t see or book you right now, because you didn’t join a session. Your other booked sessions still go
-          ahead. Our team will be in touch, or{" "}
+          {p.hidden_missed
+            ? "Learners can’t see or book you right now, because you didn’t join a session. Your other booked sessions still go ahead. Our team will be in touch, or "
+            : "Our team has hidden your profile, so learners can’t see or book you right now. Your booked sessions still go ahead, and our team will be in touch. Questions? "}
           <Link href="/contact?topic=live" className="link font-semibold">
-            tell us what happened
+            {p.hidden_missed ? "tell us what happened" : "Contact us"}
           </Link>
-          .
+          {p.hidden_missed ? "." : null}
         </p>
-      )}
+      ) : null}
 
-      {doneCount < checklist.length && (
+      {!setUp && (
         <section className="card p-6 md:p-8" aria-labelledby="setup-h">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <h2 id="setup-h" className="display display-4 text-ink">
@@ -205,8 +229,9 @@ async function Studio() {
           ) : p.live_enabled ? (
             <Empty
               text={
-                // While hidden after a missed session, nobody can book them: the banner above says why.
-                p.hidden_at ? "Nothing booked yet." : "Nothing booked yet. Learners who share your features can book any of your open times."
+                // While hidden, with no usable card or with no look taught live, nobody can book them: the banner above and
+                // the Availability card say why. Any learner can book an open time, not only close matches (experts/[id]/book).
+                p.hidden_at || !p.card_ok || !p.tax_ok || !liveLooks.n ? "Nothing booked yet." : "Nothing booked yet. Learners can book any of your open times."
               }
               href="/studio/live"
               label="Check my availability"
@@ -223,8 +248,8 @@ async function Studio() {
         <Card id="looks" title="Your looks" more={{ href: "/studio/looks", label: "All looks" }}>
           {toChange > 0 && (
             <p className="notice notice-warn mb-4">
-              {toChange === 1 ? "One of your looks needs" : `${toChange} of your looks need`} a change before it can be Verified. Our
-              team left a note on {toChange === 1 ? "it" : "each"}.
+              {toChange === 1 ? "One of your looks needs" : `${toChange} of your looks need`} a change. Our team left a note on{" "}
+              {toChange === 1 ? "it" : "each"}.
             </p>
           )}
           {looks.length ? (
@@ -236,9 +261,7 @@ async function Studio() {
                     <span className="min-w-0">
                       <span className="block font-semibold text-ink group-hover:text-rose-700">{l.title}</span>
                       <span className="block text-small text-ink-2">
-                        {l.status === "published"
-                          ? `${l.sales} sold at ${formatUsd(l.price_cents)}, ${REVIEW_LINE[l.review_status]}`
-                          : "Draft: learners can’t see it yet"}
+                        {lookLine(l)}
                       </span>
                     </span>
                   </Link>
@@ -273,7 +296,7 @@ async function Studio() {
               ))}
             </ul>
           ) : (
-            <Empty text="No money in yet. It shows up here the moment a learner unlocks a look or books you." />
+            <Empty text="No money in yet. It shows up here the moment a learner unlocks one of your tutorials, or you confirm a session they’ve booked." />
           )}
         </Card>
 
@@ -282,8 +305,14 @@ async function Studio() {
             {p.live_enabled && liveLooks.n > 0
               ? `${liveLooks.n} look${liveLooks.n === 1 ? "" : "s"} taught live. ${
                   p.hidden_at
-                    ? "Learners can’t book you until our team has looked into the session you missed."
-                    : open === 0
+                    ? p.hidden_missed
+                      ? "Learners can’t book you until our team has looked into the session you missed."
+                      : "Learners can’t book you while our team has your profile hidden."
+                    : !p.card_ok
+                      ? "New bookings are paused until you save a new card on your Payouts page."
+                      : !p.tax_ok
+                        ? "New bookings are paused until you fill in your tax information on your Payouts page."
+                      : open === 0
                       ? "No open times right now, so nobody can book you."
                       : `${open} open time${open === 1 ? "" : "s"} learners can book.`
                 }`
@@ -311,7 +340,7 @@ async function Studio() {
               ))}
             </ul>
           ) : (
-            <Empty text="All quiet for now. We’ll ping you when someone books a session or our team checks one of your videos." />
+            <Empty text="All quiet for now. We’ll ping you when a learner books a session, and when there’s news about one of your looks." />
           )}
         </Card>
 
@@ -320,8 +349,8 @@ async function Studio() {
             {published === 0
               ? "Learners see your story, your styles and your looks here once you publish your first look."
               : verifiedCount === 0
-                ? "Learners see your story, your styles and your looks. Once our team checks a video and marks it Verified, it moves to the top of your page."
-                : `Learners see your story, your styles and your looks, with your ${verifiedCount === 1 ? "Verified video" : `${verifiedCount} Verified videos`} first.`}{" "}
+                ? "Learners see your story, your styles and your looks. A tutorial that earns the Verified badge moves to the top of your page."
+                : `Learners see your story, your styles and your looks, with your ${verifiedCount === 1 ? "Verified tutorial" : `${verifiedCount} Verified tutorials`} first.`}{" "}
             {published > 0 && (
               <Link href={`/experts/${user.id}`} className="link font-semibold">
                 See your page

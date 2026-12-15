@@ -104,6 +104,7 @@ CREATE INDEX IF NOT EXISTS idx_checklists_look ON checklists(look_id, video_file
 CREATE UNIQUE INDEX IF NOT EXISTS idx_checklists_session ON checklists(kind, booking_id) WHERE booking_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_confirmations_user ON confirmations(user_id, kind);
 CREATE INDEX IF NOT EXISTS idx_deliveries_status ON newsletter_deliveries(status, sent_at);
+CREATE UNIQUE INDEX IF NOT EXISTS newsletter_issues_month_audience ON newsletter_issues (month, audience);
 CREATE INDEX IF NOT EXISTS idx_disputes_payment ON disputes(payment_id);
 CREATE INDEX IF NOT EXISTS idx_email_log_ref ON email_log(ref_id);
 CREATE INDEX IF NOT EXISTS idx_email_log_reminder ON email_log(reminder_id);
@@ -123,6 +124,10 @@ CREATE INDEX IF NOT EXISTS idx_payouts_expert ON payouts(expert_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_payouts_status ON payouts(status);
 CREATE INDEX IF NOT EXISTS idx_problem_reports_status ON problem_reports(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_products_look ON look_products(look_id);
+CREATE INDEX IF NOT EXISTS idx_refund_retries_open ON refund_retries (next_at) WHERE done_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_look_snapshots_look ON look_snapshots (look_id, hash);
+CREATE INDEX IF NOT EXISTS idx_look_snapshots_before ON look_snapshots (photo_before);
+CREATE INDEX IF NOT EXISTS idx_look_snapshots_front ON look_snapshots (photo_front);
 CREATE INDEX IF NOT EXISTS idx_refunds_payment ON refunds(payment_id);
 CREATE INDEX IF NOT EXISTS idx_refunds_time ON refunds(created_at);
 CREATE INDEX IF NOT EXISTS idx_reminders_ref ON reminders(ref_id, created_at);

@@ -9,7 +9,7 @@ import type { Side } from "@/lib/sides";
  * photo, however many profiles they have (the user, 2026-12-14: "only one picture will be taken whether they have 1 or 2
  * profiles"). They agree to how it's used for the new profile and carry on; a new photo instead replaces it on both.
  */
-export function ShareFace({ to, photo }: { to: Side; photo: string | null }) {
+export function ShareFace({ to, photo, next = null }: { to: Side; photo: string | null; next?: string | null }) {
   const from = to === "artist" ? "learner" : "artist";
   const src = mediaUrl(photo);
   return (
@@ -29,6 +29,8 @@ export function ShareFace({ to, photo }: { to: Side; photo: string | null }) {
           </figure>
         )}
         <form action={shareFacePhoto.bind(null, to)} className="mt-8">
+          {/* Sent from a page that needs a face photo first (components/FaceGate.tsx): back there after. */}
+          {next ? <input type="hidden" name="next" value={next} /> : null}
           <div className="card p-4 md:p-5">
             <label className="flex cursor-pointer items-start gap-3">
               <input type="checkbox" name="consent" value="yes" required className="mt-1 size-5 shrink-0 accent-[var(--berry)]" />
@@ -41,8 +43,11 @@ export function ShareFace({ to, photo }: { to: Side; photo: string | null }) {
             </p>
           </div>
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
-            <button className="btn btn-primary">{to === "artist" ? "Use my photo and continue" : "Use my photo and see my matches"}</button>
-            <Link href={to === "artist" ? "/studio/onboarding?retake=1" : "/start?retake=1"} className="btn btn-secondary">
+            <button className="btn btn-primary">{to === "artist" || next ? "Use my photo and continue" : "Use my photo and see my matches"}</button>
+            <Link
+              href={to === "artist" ? "/studio/onboarding?retake=1" : `/start?retake=1${next ? `&next=${encodeURIComponent(next)}` : ""}`}
+              className="btn btn-secondary"
+            >
               Take a new photo instead
             </Link>
           </div>

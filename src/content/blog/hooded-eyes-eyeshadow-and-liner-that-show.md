@@ -39,7 +39,7 @@ Instead, sit at a mirror at eye level, relax your face and look straight ahead. 
 
 ## Build a new crease, slightly higher than the real one
 
-Here's the core move. With your eyes open, find where the fold sits. Then place a slightly deeper matte shade just above it, so the colour stays visible when your eyes are open. New York makeup artist Laura Geller describes it as creating a new crease that sits slightly higher than your natural fold, then blending upwards for lift [2].
+Here's the core move. With your eyes open, find where the fold sits. Then place a slightly deeper matte shade just above it, so the colour stays visible when your eyes are open. New York makeup artist Laura Geller suggests the same: a slightly deeper shadow just above your natural crease, blended upwards for lift [2].
 
 Then close your eye and fill the lid below with a lighter shade, so the lid looks fresh whenever it peeks out.
 
@@ -53,7 +53,7 @@ Matte shades do the structural work, and Geller rates them for shape and definit
 
 ### Keep it close
 
-A tight line along the upper lashes that follows the natural shape of your eye is Geller's go-to, and she prefers a soft brown pencil to thick, graphic flicks, which she says can draw the eye down [2]. Tightlining, pushing liner into the roots of the upper lashes, adds definition without using up the little lid space you have. Hammer says it gives the illusion of thicker, fuller lashes [9].
+A tight line along the upper lashes that follows the natural shape of your eye is Geller's go-to, and she prefers a soft brown pencil to thick, heavy liner, which she says can make the eyes look smaller [2]. Tightlining, pushing liner into the roots of the upper lashes, adds definition without using up the little lid space you have. Hammer says it gives the illusion of thicker, fuller lashes [9].
 
 Where you put the line matters as much as how thick it is. Makeup educator Jessica Kohn suggests keeping liner off the inner corners, concentrating it on the outer two-thirds of the eye and extending it outwards rather than inwards [9]. If precision isn't your thing, Hammer rates a pencil smudged into a soft wing as very forgiving around the fold [9].
 
@@ -71,7 +71,7 @@ Prep helps too. Russell always applies a long-wearing, water-resistant primer or
 
 ## Finish with lashes
 
-Curl first. One of the experts Woman & Home spoke to says curling makes a huge difference on hooded eyes, and that people skip it all the time [7]. Then add mascara, which Geller says will open everything up [2]. For a final lift, Geller also likes a beige liner on the lower waterline, which she says brightens the eyes and makes them look bigger and fresher [9]. Eye doctors are more cautious about the waterline, though. An ophthalmologist at the Ohio State University Wexner Medical Center warns that makeup there is more likely to clog the glands that make the oily layer of your tears, and recommends keeping liner on the outer side of the lashes, away from the eye [10]. If your eyes are dry or sensitive, that's a step to skip.
+Curl first. One of the experts Woman & Home spoke to says curling makes a huge difference on hooded eyes, and that people skip it all the time [7]. Then add mascara, which Geller says will open everything up [2]. For a final lift, Geller also likes a beige liner on the lower waterline, which she says brightens the eyes and makes them look bigger and more refreshed [9]. Eye doctors are more cautious about the waterline, though. An ophthalmologist at the Ohio State University Wexner Medical Center warns that makeup there is more likely to clog the glands that make the oily layer of your tears, and recommends keeping liner on the outer side of the lashes, away from the eye [10]. If your eyes are dry or sensitive, that's a step to skip.
 
 ## Monolids, or a bit of both?
 
@@ -87,7 +87,7 @@ If your crease is hidden most of the time, or you don't have one, the same eyes-
 
 ## Where Blurbule fits in
 
-On Blurbule, you're matched with makeup artists who share your eye shape, lids and other features, and you can book a recorded one-to-one live session where the artist does a full look on their own face while you ask questions. It's a lot easier to copy a fold you share.
+On Blurbule, you're matched with makeup artists who share your eye shape, lids and other features, and you can book a recorded one-to-one live session where the look is done on the artist's own face while you ask questions. It's a lot easier to copy a fold you share.
 
 ## References
 

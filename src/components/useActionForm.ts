@@ -11,12 +11,22 @@ import { startTransition, useActionState, type FormEvent } from "react";
 export function useActionForm<S, P extends FormData = FormData>(
   action: (state: Awaited<S>, payload: P) => S | Promise<S>,
   initial: Awaited<S>,
+  /**
+   * Asked first, when given: what's ticked on a checklist, sent along as "checklist", or null to send nothing (a change
+   * to a tutorial on sale, EditChecklist.tsx).
+   */
+  ask?: (() => Promise<readonly string[] | null>) | null,
 ) {
   const [state, dispatch, pending] = useActionState<S, P>(action, initial);
   const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const fd = new FormData(e.currentTarget, (e.nativeEvent as SubmitEvent).submitter) as P;
-    startTransition(() => dispatch(fd));
+    if (!ask) return startTransition(() => dispatch(fd));
+    void ask().then((ticked) => {
+      if (!ticked) return;
+      for (const id of ticked) fd.append("checklist", id);
+      startTransition(() => dispatch(fd));
+    });
   };
   return [state, onSubmit, pending] as const;
 }

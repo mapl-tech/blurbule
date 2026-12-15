@@ -104,6 +104,11 @@
   {
    "name": "end_min",
    "type": "bigint"
+  },
+  {
+   "name": "timezone",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "blog_posts": [
@@ -210,6 +215,11 @@
    "type": "text"
   },
   {
+   "name": "declined_reason",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
    "name": "created_at",
    "type": "text"
   },
@@ -248,6 +258,11 @@
   {
    "name": "checklist_reminded_at",
    "type": "text"
+  },
+  {
+   "name": "checklist_reminded_again_at",
+   "type": "text",
+   "new_in_postgres": true
   },
   {
    "name": "pay_released_at",
@@ -300,6 +315,26 @@
   {
    "name": "learner_away_at",
    "type": "text"
+  },
+  {
+   "name": "expert_seen_at",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "user_seen_at",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "confirming_at",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "snapshot_id",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "checklists": [
@@ -774,6 +809,11 @@
   {
    "name": "debt_reminded_at",
    "type": "text"
+  },
+  {
+   "name": "card_keep_until",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "face_profiles": [
@@ -1362,6 +1402,16 @@
   {
    "name": "approved_by",
    "type": "text"
+  },
+  {
+   "name": "audience",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "send_to",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "newsletter_subscribers": [
@@ -1392,6 +1442,11 @@
   {
    "name": "unsubscribed_at",
    "type": "text"
+  },
+  {
+   "name": "source",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "notifications": [
@@ -1648,6 +1703,61 @@
   {
    "name": "livemode",
    "type": "bigint"
+  },
+  {
+   "name": "newsletter",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "release_retry_at",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "snapshot_id",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "tax_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "tax_base_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "tax_province",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "tax_rate_bp",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "buyer_country",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "tax_artist_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "expert_tax_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "expert_tax_province",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "payout_accounts": [
@@ -1919,6 +2029,63 @@
    "new_in_postgres": true
   }
  ],
+ "refund_retries": [
+  {
+   "name": "payment_id",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "amount_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "reason",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "memo",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "fault",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "mail",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "attempts",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "last_error",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "next_at",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "created_at",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "done_at",
+   "type": "text",
+   "new_in_postgres": true
+  }
+ ],
  "refunds": [
   {
    "name": "id",
@@ -1955,6 +2122,11 @@
   {
    "name": "fault",
    "type": "text"
+  },
+  {
+   "name": "tax_cents",
+   "type": "bigint",
+   "new_in_postgres": true
   }
  ],
  "reminders": [
@@ -2240,6 +2412,36 @@
   {
    "name": "updated_at",
    "type": "text"
+  },
+  {
+   "name": "backup_cleared_at",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "backup_cleared_by",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "first_name",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "last_name",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "tin_country",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "gst_number",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "traffic_daily": [
@@ -2410,6 +2612,21 @@
   {
    "name": "suspend_hid",
    "type": "bigint"
+  },
+  {
+   "name": "tax_country",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "tax_postal_code",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "tax_province",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "video_jobs": [
@@ -2492,6 +2709,83 @@
   {
    "name": "out_seconds",
    "type": "bigint",
+   "new_in_postgres": true
+  }
+ ],
+ "look_snapshots": [
+  {
+   "name": "id",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "look_id",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "hash",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "title",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "kind",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "difficulty",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "style_tags",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "photo_before",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "photo_front",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "video_file",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "price_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "live_minutes",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "live_price_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "products",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "created_at",
+   "type": "text",
    "new_in_postgres": true
   }
  ]

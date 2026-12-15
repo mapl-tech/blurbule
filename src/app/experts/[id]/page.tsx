@@ -2,8 +2,10 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
+import { canSeeArtistPage } from "@/lib/face-gate";
 import { all, one } from "@/lib/db";
 import { getExpertCard, getFaceProfile, toMatchProfile, VERIFIED_FIRST, type Look } from "@/lib/queries";
+import { BADGE_SQL } from "@/lib/badge";
 import { compareFeatures, matchScore, type FeatureComparison } from "@/lib/face";
 import { formatUsd, splitFees } from "@/lib/money";
 import { aPercent, cap } from "@/lib/text";
@@ -13,8 +15,10 @@ import { isFullLook, lookKindLabel } from "@/lib/look-kinds";
 import { MatchRing } from "@/components/MatchRing";
 import { SaveArtist } from "@/components/SaveArtist";
 import { StickyAction } from "@/components/StickyAction";
+import { FaceGate } from "@/components/FaceGate";
 import { CheckCircle, ChevronRight } from "@/components/icons";
 import { BackLink, BeforeAfter, PageSkeleton, VerifiedBadge, formatAllIn } from "@/components/ui";
+import { lengthWords } from "@/lib/booking-rules";
 
 
 /** "soft glam, bold lip and bridal" */
@@ -23,9 +27,17 @@ const listOf = (items: string[]) => (items.length > 1 ? `${items.slice(0, -1).jo
 /** "9 years doing makeup", "1 year doing makeup", "Under a year doing makeup" */
 const yearsDoingMakeup = (n: number) => (n < 1 ? "Under a year doing makeup" : `${n} year${n === 1 ? "" : "s"} doing makeup`);
 
+/**
+ * Search engines and link previews never have a face photo, so they get what the gate shows (lib/face-gate.ts): the
+ * name, and nothing about the artist. The page is kept out of search results and the sitemap.
+ */
 export async function generateMetadata({ params }: PageProps<"/experts/[id]">) {
   const { id } = await params;
-  return { title: (await getExpertCard(id))?.name ?? "Artist" };
+  return {
+    title: (await getExpertCard(id))?.name ?? "Artist",
+    description: "A makeup artist teaching on Blurbule. Add your face photo to see their looks and how well you match.",
+    robots: { index: false },
+  };
 }
 
 async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["params"] }) {
@@ -36,6 +48,8 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
   // A hidden artist's page is only for themselves and our team.
   const expert = await getExpertCard(id, { includeHidden: self || viewer?.role === "admin" });
   if (!expert) notFound();
+  // Photo-first (lib/face-gate.ts): without a face photo, only the artist's name and the way to add one.
+  if (!(await canSeeArtistPage(viewer, id))) return <FaceGate kind="artist" heading={expert.name} path={`/experts/${id}`} signedIn={!!viewer} />;
   const face = (await getFaceProfile(id, "artist"))!;
   const first = expert.name;
 
@@ -48,8 +62,8 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
   const sameCount = known.filter((r) => r.likeness === "same").length;
   const tips = learner ? rows.flatMap((row) => (featureTip(row) ? [{ row, tip: featureTip(row)! }] : [])) : [];
 
-  const published = await all<Look & { owned: number; chapters: number }>(
-    `SELECT l.*, EXISTS(SELECT 1 FROM purchases p WHERE p.look_id = l.id AND p.user_id = ?) AS owned,
+  const published = await all<Look & { owned: number; chapters: number; badge: number }>(
+    `SELECT l.*, EXISTS(SELECT 1 FROM purchases p WHERE p.look_id = l.id AND p.user_id = ?) AS owned, ${BADGE_SQL} AS badge,
             (SELECT COUNT(*) FROM look_chapters c WHERE c.look_id = l.id) AS chapters
        FROM looks l WHERE l.expert_id = ? AND l.status = 'published' ORDER BY ${VERIFIED_FIRST}`,
     viewer?.id ?? "", id,
@@ -119,7 +133,7 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
       <h2 id="match-h" className="text-title font-semibold leading-snug text-ink">
         Your page, as learners see it
       </h2>
-      <p className="mt-2 text-small text-ink-2">Learners who match you see their score here, and how their features compare with yours.</p>
+      <p className="mt-2 text-small text-ink-2">Learners see their Blurbule match with you here, and how their features compare with yours.</p>
       <Link href="/studio/profile" className="btn btn-secondary mt-5 w-full">
         Edit your profile
       </Link>
@@ -167,13 +181,18 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
           <div className="flex flex-col gap-6 lg:col-start-1 lg:row-start-2">
             {expert.hidden_at && (
               <p className="notice notice-warn">
-                {expert.hidden_note
+                {/* Hidden by a suspension (lib/admin-moderate.ts suspendAccount, bookings.showArtistAgain): lifting it shows them. */}
+                {expert.hidden_note?.startsWith("Account suspended:")
                   ? self
-                    ? "Learners can’t see this page right now, while our team looks into a report. We’ve emailed you about it."
-                    : `Hidden from learners after a report: ${expert.hidden_note} Show them again from the admin page.`
-                  : self
-                    ? "Learners can’t see this page right now, because you didn’t join a session. Our team will be in touch."
-                    : "Hidden from learners after a missed session. Show them again from the admin page."}
+                    ? "Learners can’t see this page right now, because your account is suspended. We’ve emailed you about it."
+                    : "Hidden from learners while their account is suspended. Lift the suspension from the admin page to show them again."
+                  : expert.hidden_note
+                    ? self
+                      ? "Learners can’t see this page right now, while our team looks into a report. We’ve emailed you about it."
+                      : `Hidden from learners after a report: ${expert.hidden_note} Show them again from the admin page.`
+                    : self
+                      ? "Learners can’t see this page right now, because you didn’t join a session. Our team will be in touch."
+                      : "Hidden from learners after a missed session. Show them again from the admin page."}
               </p>
             )}
             {expert.bio && <p className="lede whitespace-pre-line">{expert.bio}</p>}
@@ -199,12 +218,12 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
                 >
                   <BeforeAfter before={l.photo_before} after={l.photo_front} name={first} size={wide ? "md" : "sm"} />
                   <div className={`mt-5 flex flex-1 flex-col gap-1 ${wide ? "md:mt-0" : ""}`}>
-                    {/* Verified videos come first, and say so. */}
-                    {l.review_status === "verified" && (
+                    {/* Tutorials with the Verified badge come first (lib/badge.ts), and say so. */}
+                    {l.badge ? (
                       <span className="mb-1">
                         <VerifiedBadge />
                       </span>
-                    )}
+                    ) : null}
                     <h3 className={`look-title display leading-tight text-ink ${wide ? "text-[23px] md:text-[30px]" : "text-[23px]"}`}>{l.title}</h3>
                     <p className="text-small text-ink-2">
                       {isFullLook(l.kind) ? "" : `${lookKindLabel(l.kind)}, `}
@@ -260,7 +279,7 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
             Learn a look live with {first}
           </h2>
           <p className="lede mt-3 max-w-[46rem]">
-            One to one on video. Watch {first} do the look on their own face, step by step, and ask questions as it happens.
+            One to one on video. Watch the look done on {first}’s own face, step by step, and ask questions as it happens.
             Recorded, so the replay stays in your library.
           </p>
           <ul role="list" className="mt-8 grid gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
@@ -272,7 +291,7 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
                     <h3 className="look-title display text-[23px] leading-tight text-ink">{l.title}</h3>
                     <p className="text-small text-ink-2">
                       {isFullLook(l.kind) ? "" : `${lookKindLabel(l.kind)}, `}
-                      {l.live_minutes}-minute live session
+                      Live session, {lengthWords(l.live_minutes!)}
                     </p>
                     <div className="mt-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-3 pt-4">
                       <span className="text-title font-semibold text-ink tabular-nums">{formatAllIn(l.live_price_cents!)}</span>
@@ -287,7 +306,19 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
             ))}
           </ul>
           {!canBook && viewer && !self && (
-            <p className="notice notice-info mt-8 max-w-[46rem]">Artist accounts can&apos;t book sessions. Log in with a learner account to book.</p>
+            <p className="notice notice-info mt-8 max-w-[46rem]">
+              {viewer.role === "admin" ? (
+                "Team accounts can’t book sessions."
+              ) : (
+                <>
+                  To book {first},{" "}
+                  <Link href={`/learn?next=${encodeURIComponent(`/experts/${id}`)}`} className="link font-semibold">
+                    start learning with this account
+                  </Link>
+                  .
+                </>
+              )}
+            </p>
           )}
           <p className="mt-6 flex gap-2 text-small text-ink-2">
             <CheckCircle className="size-5 shrink-0 text-rose-700" />
@@ -303,7 +334,7 @@ async function ExpertProfile({ params }: { params: PageProps<"/experts/[id]">["p
             that differs (the user's choice, 2026-12-11). */}
         <div className="lg:sticky lg:top-28 lg:self-start">
           <h2 id="compare-h" className="display display-3 text-ink">
-            {learner ? `You and ${first}, feature by feature` : `${first}'s features`}
+            {learner ? `You and ${first}, feature by feature` : `${first}’s features`}
           </h2>
           {learner && <p className="lede mt-3">Skin tone counts most in your match.</p>}
           {match && known.length > 0 && (
@@ -380,7 +411,7 @@ function FaceTable({ rows, first, withYou }: { rows: FeatureComparison[]; first:
   return (
     <div>
       <table className="w-full text-left text-small">
-        <caption className="sr-only">{withYou ? `${first}'s features next to yours` : `${first}'s features`}</caption>
+        <caption className="sr-only">{withYou ? `${first}’s features next to yours` : `${first}’s features`}</caption>
         <thead className="border-b border-line text-label text-ink-2">
           <tr>
             <th scope="col" className="py-3 pr-4 font-semibold">

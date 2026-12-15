@@ -514,7 +514,7 @@ CREATE TABLE IF NOT EXISTS newsletter_issues (
   subject    TEXT NOT NULL,
   intro      TEXT NOT NULL,
   items      TEXT NOT NULL DEFAULT '[]',
-  status     TEXT NOT NULL DEFAULT 'ready' CHECK (status IN ('ready','paused','sending','sent')),
+  status     TEXT NOT NULL DEFAULT 'ready' CHECK (status IN ('ready','paused','sending','sent','skipped')),
   send_at    TEXT NOT NULL,          -- when it goes out once approved (first suggested a day after it's made)
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   sent_at    TEXT,
@@ -582,11 +582,12 @@ CREATE TABLE IF NOT EXISTS reports (
 
 -- Settings our team changes on the admin page, such as what hosting costs (lib/storage-report.ts).
 -- What artists ticked off (lib/checklists.ts; the user, 2026-12-12): a tutorial's video before it's published or put on
--- sale ('tutorial', bound to that video once it's ready), being ready before joining a live session ('session_before')
+-- sale ('tutorial', bound to that video once it's ready), each change to a tutorial on sale ('tutorial_edit', with what
+-- changed in its note), being ready before joining a live session ('session_before')
 -- and what was done in it ('session_after': their pay for it waits for this). The items are kept as they were shown.
 CREATE TABLE IF NOT EXISTS checklists (
   id         TEXT PRIMARY KEY,
-  kind       TEXT NOT NULL CHECK (kind IN ('tutorial','session_before','session_after')),
+  kind       TEXT NOT NULL CHECK (kind IN ('tutorial','tutorial_edit','session_before','session_after')),
   user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   look_id    TEXT REFERENCES looks(id) ON DELETE CASCADE,
   video_file TEXT,
@@ -722,12 +723,14 @@ CREATE TABLE IF NOT EXISTS payout_accounts (
   updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
--- An artist's tax form (lib/tax.ts), signed online before their first payout: a substitute W-9 for a US person, a
--- W-8BEN for an individual who isn't one. Tax numbers and the date of birth are sealed (lib/sealed.ts), with the last
--- four characters kept to show which number it is. Kept as long as tax law requires, even after their profile is deleted.
+-- An artist's tax information (lib/tax.ts), given online before their first payout and before they offer live sessions:
+-- the Seller Tax Information form ('seller', since 2026-12-15) that Canada's rules for platforms ask for. Rows from the
+-- old W-9 ('w9') and W-8BEN ('w8ben') stay as a record but no longer count. Tax numbers and the date of birth are sealed
+-- (lib/sealed.ts), with the last four characters kept to show which number it is. Kept as long as tax law requires, even
+-- after their profile is deleted.
 CREATE TABLE IF NOT EXISTS tax_profiles (
   expert_id          TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  form               TEXT NOT NULL CHECK (form IN ('w9','w8ben')),
+  form               TEXT NOT NULL CHECK (form IN ('w9','w8ben','seller')),
   form_version       TEXT NOT NULL,
   legal_name         TEXT NOT NULL,
   business_name      TEXT,
@@ -741,7 +744,7 @@ CREATE TABLE IF NOT EXISTS tax_profiles (
   region             TEXT,
   post_code          TEXT NOT NULL,
   mailing            TEXT,
-  tin_type           TEXT CHECK (tin_type IN ('ssn','ein','ftin')),
+  tin_type           TEXT CHECK (tin_type IN ('ssn','ein','ftin','sin')),
   tin_sealed         TEXT,
   tin_last4          TEXT,
   us_tin_sealed      TEXT,
@@ -752,7 +755,11 @@ CREATE TABLE IF NOT EXISTS tax_profiles (
   signed_at          TEXT NOT NULL,
   signed_ip          TEXT,
   created_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  updated_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  updated_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  first_name         TEXT,
+  last_name          TEXT,
+  tin_country        TEXT,
+  gst_number         TEXT
 );
 
 -- Money sent to artists by Wise from Blurbule's balance (lib/payouts.ts): one transfer for each sale or session, 72

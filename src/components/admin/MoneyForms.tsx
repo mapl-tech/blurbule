@@ -47,7 +47,7 @@ export function ActionForm({
 }
 
 const usd = (cents: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
-/** "55.97" or "$55.97" in cents, or null. */
+/** "56.19" or "$56.19" in cents, or null. */
 const centsOf = (raw: string) => {
   const m = raw.trim().replace(/^\$/, "").match(/^(\d+)(?:\.(\d{1,2}))?$/);
   return m ? Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0")) : null;

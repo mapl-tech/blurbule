@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { hasSide, requireUser } from "@/lib/auth";
 import { nowIso, run, tx } from "@/lib/db";
 import { shareFace } from "@/lib/queries";
+import { sitePathOrNull } from "@/lib/paths";
 import { SIDE_COOKIE, type Side } from "@/lib/sides";
 
 /** The portal they're joining opens from now on, as if they'd used it last. */
@@ -25,9 +26,9 @@ export async function startTeaching() {
       await run("UPDATE users SET artist_since = ? WHERE id = ? AND artist_since IS NULL", nowIso(), user.id);
       await run("INSERT OR IGNORE INTO expert_profiles (user_id) VALUES (?)", user.id);
       // Back after deleting their artist profile (lib/profile-delete.ts): shown again unless our team had hidden them, and
-      // the tutorials learners kept are theirs again, as drafts.
+      // the tutorials learners kept are theirs again, as drafts. A card kept since is theirs again too, not removed.
       await run(
-        `UPDATE expert_profiles SET left_at = NULL,
+        `UPDATE expert_profiles SET left_at = NULL, card_keep_until = NULL,
                 hidden_at = CASE WHEN hidden_booking_id IS NULL AND hidden_note IS NULL THEN NULL ELSE hidden_at END
           WHERE user_id = ? AND left_at IS NOT NULL`,
         user.id,
@@ -41,13 +42,15 @@ export async function startTeaching() {
 
 /**
  * An artist starts learning with the same account. Their face photo comes next (/start): the one they took as an artist,
- * once they agree to how it's used for learning, else a new one for both profiles.
+ * once they agree to how it's used for learning, else a new one for both profiles. Sent from a page that needs a face
+ * photo first (components/FaceGate.tsx), `next` (bound on /learn, so checked again here) takes them back to it after.
  */
-export async function startLearning() {
-  const user = await requireUser(undefined, "/learn");
+export async function startLearning(next?: unknown) {
+  const back = sitePathOrNull(next);
+  const user = await requireUser(undefined, back ? `/learn?next=${encodeURIComponent(back)}` : "/learn");
   if (!user.learns) await run("UPDATE users SET learner_since = ? WHERE id = ? AND learner_since IS NULL", nowIso(), user.id);
   await remember("learner");
-  redirect("/start");
+  redirect(back ? `/start?next=${encodeURIComponent(back)}` : "/start");
 }
 
 /**
@@ -61,5 +64,7 @@ export async function shareFacePhoto(to: Side, formData: FormData) {
   if (!hasSide(user, to)) redirect(to === "artist" ? "/teach" : "/learn");
   if (formData.get("consent") !== "yes") redirect(page);
   await shareFace(user.id, to);
-  redirect(to === "artist" ? "/studio/profile?welcome=1" : "/matches");
+  // Learning to open a page that needs a face photo first (components/FaceGate.tsx): back to it.
+  const back = to === "learner" ? sitePathOrNull(formData.get("next")) : null;
+  redirect(to === "artist" ? "/studio/profile?welcome=1" : (back ?? "/matches"));
 }

@@ -18,18 +18,22 @@ export type LearnerPayment = {
   created_at: string;
   refunded_at: string | null;
   artist: string;
+  /** The look's title as it was at checkout (lib/snapshots.ts), else as it is now. */
   look_title: string | null;
+  /** The look as it was at checkout (lib/snapshots.ts): null for payments from before versions were kept. */
+  snapshot_id: string | null;
   session_starts: string | null;
   session_minutes: number | null;
 };
 
 const SQL = `SELECT p.id, p.kind, p.ref_id, p.price_cents, p.user_fee_cents, p.total_cents, p.refunded_cents, p.status,
                     p.provider, p.paid_at, p.created_at, p.refunded_at, u.display_name AS artist,
-                    l.title AS look_title, b.starts_at AS session_starts, b.minutes AS session_minutes
+                    COALESCE(s.title, l.title) AS look_title, p.snapshot_id, b.starts_at AS session_starts, b.minutes AS session_minutes
                FROM payments p
                JOIN users u ON u.id = p.expert_id
                LEFT JOIN looks l ON p.kind = 'video' AND l.id = p.ref_id
                LEFT JOIN bookings b ON p.kind = 'live' AND b.id = p.ref_id
+               LEFT JOIN look_snapshots s ON s.id = p.snapshot_id
               WHERE p.user_id = ? AND p.kind IN ('video', 'live') AND p.status IN ('paid', 'refunded')`;
 
 export async function learnerPayments(userId: string, limit = 500): Promise<LearnerPayment[]> {

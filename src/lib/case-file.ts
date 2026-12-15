@@ -9,6 +9,25 @@ import { boughtVideo, saleTutorialTick, type BoughtVideo } from "./admin-checkli
 import { reminderWords } from "./reminders";
 import { LIVE_BOOKED_STATUSES, LIVE_HELD_STATUSES } from "./admin-people";
 import { LIVE_LOOK } from "./queries";
+import { lengthWords } from "./booking-rules";
+import { bankReasonWords } from "./disputes";
+
+/** A payment's status, as the rest of the admin pages say it. */
+const PAYMENT_WORDS: Record<string, string> = {
+  pending: "Not paid",
+  authorized: "Card reserved, not charged yet",
+  paid: "Paid",
+  released: "Card reservation released, not charged",
+  refunded: "Refunded in full",
+  failed: "Payment failed",
+  expired: "Not paid: checkout expired",
+};
+
+/** A payout's status, as the Payouts tab says it. */
+const PAYOUT_WORDS: Record<string, string> = { sending: "being sent", sent: "on the way", paid: "arrived", failed: "not sent yet", returned: "sent back by their bank" };
+
+/** Whose fault a refund was, as the refund form names it. */
+const FAULT_WORDS: Record<string, string> = { artist: "the artist’s fault", blurbule: "our mistake", nobody: "nobody’s fault" };
 
 /**
  * Everything about one sale or session, for our team to decide a refund, a complaint or a bank dispute from one page
@@ -94,15 +113,16 @@ export async function party(id: string, side: "learner" | "artist", exceptPaymen
     if (owes > 0) history.push(`Owes Blurbule ${formatUsd(owes)}`);
   } else {
     // What they offer now, and what was bought (the user, 2026-12-13): a tutorial on sale, and a look on sale live while
-    // their live sessions are on (as the People > Artists list counts them); every tutorial bought, as the Tutorials tab
-    // counts its sales, with those refunded in full; every live session booked and charged, cancelled or missed later
-    // included, and those held (recorded for a learner who wasn't there counts), as the Learners list counts them.
+    // their live sessions are on (as the People > Artists list counts them); every tutorial bought and not refunded in
+    // full, as the Tutorials tab counts its sales, with those refunded in full said apart; every live session booked and
+    // charged, cancelled or missed later included, and those held (recorded for a learner who wasn't there counts), as
+    // the Learners list counts them.
     const inList = (s: readonly string[]) => s.map((x) => `'${x}'`).join(",");
     const h = (await one<{ tutorials: number; lives: number; bought: number; refunded: number; booked: number; held: number; noshow: number; cancels: number; reports: number; against: number; hidden: string | null }>(
       `SELECT (SELECT COUNT(*) FROM looks l WHERE l.expert_id = ?1 AND l.status = 'published' AND l.sell_tutorial = 1) AS tutorials,
               COALESCE((SELECT CASE WHEN e.live_enabled = 1 THEN (SELECT COUNT(*) FROM looks l WHERE l.expert_id = ?1 AND ${LIVE_LOOK}) ELSE 0 END
                           FROM expert_profiles e WHERE e.user_id = ?1), 0) AS lives,
-              (SELECT COUNT(*) FROM payments WHERE expert_id = ?1 AND kind = 'video' AND status IN ('paid','refunded')) AS bought,
+              (SELECT COUNT(*) FROM payments WHERE expert_id = ?1 AND kind = 'video' AND status = 'paid') AS bought,
               (SELECT COUNT(*) FROM payments WHERE expert_id = ?1 AND kind = 'video' AND status = 'refunded') AS refunded,
               (SELECT COUNT(*) FROM bookings WHERE expert_id = ?1 AND status IN (${inList(LIVE_BOOKED_STATUSES)})) AS booked,
               (SELECT COUNT(*) FROM bookings WHERE expert_id = ?1 AND status IN (${inList(LIVE_HELD_STATUSES)})) AS held,
@@ -114,7 +134,7 @@ export async function party(id: string, side: "learner" | "artist", exceptPaymen
       id,
     ))!;
     history.push(
-      `Tutorials: ${h.tutorials} offered, ${h.bought} bought${h.refunded ? ` (${h.refunded} refunded)` : ""}`,
+      `Tutorials: ${h.tutorials} offered, ${h.bought} bought${h.refunded ? ` (not counting ${h.refunded} refunded in full)` : ""}`,
       `Live sessions: ${h.lives} offered, ${h.booked} bought, ${h.held} held`,
       `${plural(h.cancels, "session cancelled", "sessions cancelled")}, ${plural(h.noshow, "missed", "missed")}`,
       `${plural(h.reports, "problem report", "problem reports")} on their sales, ${plural(h.against, "report", "reports")} about them`,
@@ -247,7 +267,7 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
       ["Artist’s share", formatUsd(payment.expert_net_cents)],
       ["Artist keeps now", kept === null || kept === undefined ? "Nothing yet" : formatUsd(kept)],
       ["Refunded", payment.refunded_cents ? formatUsd(payment.refunded_cents) : "Nothing"],
-      ["Payment status", `${payment.status}${payment.provider === "test" ? " (test mode)" : ""}`],
+      ["Payment status", `${PAYMENT_WORDS[payment.status] ?? payment.status}${payment.provider === "test" ? " (test mode)" : ""}`],
     );
     if (payment.provider_ref) money.push(["Stripe reference", payment.provider_ref]);
     const charges = await all<{ amount_cents: number; memo: string }>("SELECT amount_cents, memo FROM ledger WHERE payment_id = ? AND type = 'charge'", payment.id);
@@ -257,7 +277,7 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
         "SELECT amount_cents, fee_cents, status, sent_at FROM payouts WHERE id = ?",
         payment.payout_id,
       );
-      if (po) money.push(["Paid out to the artist", `${formatUsd(po.amount_cents)} by Wise, ${po.status}${po.sent_at ? `, ${t(po.sent_at)}` : ""}`]);
+      if (po) money.push(["Paid out to the artist", `${formatUsd(po.amount_cents)} by Wise, ${PAYOUT_WORDS[po.status] ?? po.status}${po.sent_at ? `, ${t(po.sent_at)}` : ""}`]);
     }
   }
 
@@ -274,7 +294,7 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
       ["Learner’s time zone", booking.learner_timezone ? zoneLabel(booking.learner_timezone) : "Not recorded"],
       ["Artist’s time zone", booking.artist_timezone ? zoneLabel(booking.artist_timezone) : "Not recorded"],
       ["Booked from", booked?.ip ? `${booked.ip}${booked.user_agent ? `, ${booked.user_agent}` : ""}` : "Not recorded"],
-      ["Length", `${booking.minutes} minutes`],
+      ["Length", lengthWords(booking.minutes)],
       ["Learner joined", booking.user_joined_at ? t(booking.user_joined_at) : "No"],
       ["Artist joined", booking.expert_joined_at ? t(booking.expert_joined_at) : "No"],
     );
@@ -309,6 +329,16 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
             body: !bought && !lv?.video_file ? "Not completed: there’s no video yet." : "Not completed: the video was uploaded before checklists began, and its checklist hasn’t been completed since.",
           },
     );
+    // Each change the artist made to the tutorial after this learner paid, ticked off before it was saved (the user,
+    // 2026-12-15; lib/checklists.ts).
+    if (payment.paid_at) {
+      for (const c of await all<{ items: string; note: string | null; created_at: string }>(
+        "SELECT items, note, created_at FROM checklists WHERE kind = 'tutorial_edit' AND look_id = ? AND created_at > ? ORDER BY created_at LIMIT 20",
+        look.id, payment.paid_at,
+      )) {
+        evidence.push({ title: `Artist’s checklist for a change: ${c.note ?? "the tutorial"}`, body: itemsText(c.items, null), at: c.created_at });
+      }
+    }
   }
   if (payment) {
     const lc = await one<{ items: string; note: string | null; created_at: string }>("SELECT items, note, created_at FROM learner_checks WHERE payment_id = ?", payment.id);
@@ -320,7 +350,7 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
     if (pr) {
       evidence.push({
         title: `Problem report: ${problemReasonLabel(payment.kind === "live" ? "live" : "video", pr.reason)}`,
-        body: [pr.details, pr.status === "resolved" ? `Decided: ${pr.outcome === "refunded" ? "refunded" : "artist paid"}${pr.fault ? `, ${pr.fault}’s fault` : ""}${pr.note ? `. ${pr.note}` : ""}` : "Open"].filter(Boolean).join("\n"),
+        body: [pr.details, pr.status === "resolved" ? `Decided: ${pr.outcome === "refunded" ? "refunded" : "artist paid"}${pr.fault ? `, ${FAULT_WORDS[pr.fault] ?? `${pr.fault}’s fault`}` : ""}${pr.note ? `. ${pr.note}` : ""}` : "Open"].filter(Boolean).join("\n"),
         at: pr.created_at,
       });
     }
@@ -400,8 +430,8 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
       "SELECT reason, status, ruling, ruled_at, created_at, amount_cents FROM disputes WHERE payment_id = ? ORDER BY created_at",
       payment.id,
     )) {
-      tl.push({ at: d.created_at, who: "learner", title: `Bank dispute opened (${formatUsd(d.amount_cents)})`, detail: `${d.reason ?? "no reason given"}; now ${d.status.replaceAll("_", " ")}`, tone: "bad" });
-      if (d.ruled_at) tl.push({ at: d.ruled_at, who: "team", title: `Ruled on the dispute: ${d.ruling === "learner" ? "the learner’s fault" : d.ruling === "artist" ? "the artist’s fault" : "nobody’s fault"}` });
+      tl.push({ at: d.created_at, who: "learner", title: `Bank dispute opened (${formatUsd(d.amount_cents)})`, detail: `${bankReasonWords(d.reason)}; now ${d.status.replaceAll("_", " ")}`, tone: "bad" });
+      if (d.ruled_at) tl.push({ at: d.ruled_at, who: "team", title: `Ruled on the dispute: ${d.ruling === "learner" ? "the learner’s fault" : d.ruling === "artist" ? "the artist’s fault" : "our mistake (Blurbule pays)"}` });
     }
   }
   // What each was told: notifications, and the emails sent to either of them since it started.

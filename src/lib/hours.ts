@@ -2,7 +2,7 @@
 // browser) and the studio actions, so it imports nothing but the booking numbers. Dates are "YYYY-MM-DD" and times are
 // minutes after midnight, both in the artist's own time zone.
 
-import { BOOKING_WINDOW_DAYS, MIN_NOTICE_HOURS } from "./booking-rules";
+import { BOOKING_WINDOW_DAYS, GAP_MINUTES, MIN_NOTICE_HOURS } from "./booking-rules";
 
 export type Block = { start_min: number; end_min: number };
 
@@ -107,11 +107,13 @@ export function mergeBlocks(blocks: Block[]): Block[] {
 }
 
 /**
- * How many sessions of `length` minutes fit in a block, back to back from its start (how the booking page offers them).
- * `from`: count only the ones starting then or later, the ones learners can still book on the calendar's first date.
+ * How many sessions of `length` minutes fit in a block, one after another from its start with GAP_MINUTES between them
+ * (how the booking page offers them). `from`: count only the ones starting then or later, the ones learners can still
+ * book on the calendar's first date.
  */
 export const sessionsIn = (b: Block, length: number, from = 0) => {
-  const fits = Math.floor((b.end_min - b.start_min) / length);
-  const tooSoon = Math.max(0, Math.ceil((from - b.start_min) / length));
+  const step = length + GAP_MINUTES;
+  const fits = Math.floor((b.end_min - b.start_min + GAP_MINUTES) / step);
+  const tooSoon = Math.max(0, Math.ceil((from - b.start_min) / step));
   return Math.max(0, fits - tooSoon);
 };

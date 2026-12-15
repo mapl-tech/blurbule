@@ -1,6 +1,6 @@
 // The numbers behind the live-session rules (see the rules at the top of bookings.ts) and the payment rules. Kept free of
 // imports other than the fee rules, so emails and pages can quote them without pulling in the booking code.
-import { processingFee } from "./money";
+import { processingFee, withCardFee } from "./money";
 
 /** Anyone can move a booking only while it's more than this far off; after that it can only be cancelled. */
 export const CUTOFF_HOURS = 24;
@@ -29,31 +29,75 @@ export const CANCEL_PERCENT = 20;
  * a live session"). No refund and no cancellation fee; the artist is paid in full after the learner's REPORT_HOURS.
  */
 export const NO_SHOW_FEE_PERCENT = 50;
-type Priced = { price_cents: number; total_cents: number };
+/** A session's payment: its listed price and what the learner paid in all, with the GST/HST in that (none outside Canada). */
+type Priced = { price_cents: number; total_cents: number; tax_cents?: number };
+/**
+ * What goes back to a learner when `keepCents` of what they paid before tax is kept: the rest, and the GST/HST on it in
+ * proportion (lib/sales-tax.ts; the same share of the tax as of the payment, so the tax part of any refund is
+ * sales-tax.taxInRefund of it).
+ */
+const backWithTax = (p: Priced, keepCents: number) => {
+  const tax = p.tax_cents ?? 0;
+  const pre = p.total_cents - tax;
+  const back = Math.max(0, pre - keepCents);
+  return back + (pre > 0 && tax > 0 ? Math.round((tax * back) / pre) : 0);
+};
+/**
+ * A fee an artist owes: its share of the price and the card payment's cost (total), and what their saved card is really
+ * charged for it (charged: what charging a card costs added, money.withCardFee), which they're shown up front (the user,
+ * 2026-12-15: "Show the real amount up front"). Only `total` comes off their payouts when the card can't be charged.
+ */
 const feeOf = (p: Priced, percent: number) => {
   const share = Math.round((p.price_cents * percent) / 100);
   const card = processingFee(p.total_cents);
-  return { share, card, total: share + card };
+  return { share, card, total: share + card, charged: withCardFee(share + card) };
 };
-/** The cancellation fee on a session, in cents: its share of the price, and the card payment's cost. $11.92 on $50. */
+/** The cancellation fee on a session, in cents: its share of the price, and the card payment's cost. $12.38 on $50, charged as $13.17. */
 export const cancelFee = (p: Priced) => feeOf(p, CANCEL_PERCENT);
-/** The no-show fee an artist owes when they don't join, in cents. $26.92 on $50. */
+/** The no-show fee an artist owes when they don't join, in cents. $27.38 on $50, charged as $28.75. */
 export const noShowFee = (p: Priced) => feeOf(p, NO_SHOW_FEE_PERCENT);
-/** What a learner who cancels gets back: everything they paid, less the cancellation fee. $44.05 of $55.97. */
-export const learnerCancelRefund = (p: Priced) => Math.max(0, p.total_cents - cancelFee(p).total);
+/** What a learner who cancels gets back: everything they paid, less the cancellation fee. $43.81 of $56.19. */
+export const learnerCancelRefund = (p: Priced) => backWithTax(p, cancelFee(p).total);
 /**
  * What a learner gets back when neither of them joins (the user, 2026-12-13): what they paid, less the card payment's
  * cost ("the fee it takes to send the money back") and the service fee they paid. The artist isn't paid and owes
- * nothing. $49.05 of $55.97 on a $50 session.
+ * nothing. $48.81 of $56.19 on a $50 session.
  */
 export const missedByBothRefund = (p: Priced & { user_fee_cents: number }) =>
-  Math.max(0, p.total_cents - processingFee(p.total_cents) - p.user_fee_cents);
+  backWithTax(p, processingFee(p.total_cents) + p.user_fee_cents);
 /**
  * How long after a session starts both people have to join (the user, 2026-12-12: 15 minutes, was 10). An artist who
  * isn't there by then has missed it. A learner who isn't gets the session as a recording (the user, 2026-12-13): the
- * artist carries on until the booked end, and the learner can't come in after this.
+ * artist carries on until the look is finished, and the learner can't come in after this.
  */
 export const JOIN_GRACE_MINUTES = 15;
+/**
+ * A session goes on until the look is finished (the user, 2026-12-15: "artists are obligated to finish the look even if
+ * they run out of time they set for the session. and they wont be paid exra for extra time taken"): past its booked
+ * end the call stays open while the artist is in it, with no limit (the user's choice), and for this long after they
+ * leave, so a dropped call can come back. Then it's over. Nobody pays or is paid more for the extra time. The learner
+ * can stay, and come back, while it's open; a learner left in the room on their own doesn't keep it open.
+ */
+export const REJOIN_MINUTES = 15;
+/**
+ * Kept free after every live session (the user, 2026-12-15): no session can start within this long after another of
+ * the artist's ends, so one that runs over doesn't make them late for the next. Times are offered with it built in.
+ */
+export const GAP_MINUTES = 30;
+/** Session lengths in words: "30 minutes", "1 hour", "1 hour 30 minutes", "4 hours". */
+export function lengthWords(minutes: number) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  const hours = h ? `${h} hour${h > 1 ? "s" : ""}` : "";
+  const mins = m ? `${m} minute${m > 1 ? "s" : ""}` : "";
+  return [hours, mins].filter(Boolean).join(" ") || "0 minutes";
+}
+/** The same, short, for tables: "30 min", "1 h", "1 h 30 min". */
+export function lengthShort(minutes: number) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return [h ? `${h} h` : "", m ? `${m} min` : ""].filter(Boolean).join(" ") || "0 min";
+}
 /** Reminders before a session, in days (the user, 2026-12-12): one 3 days before, one 1 day before. */
 export const REMINDER_DAYS = [3, 1] as const;
 /**

@@ -2,10 +2,11 @@ import "server-only";
 import { one } from "./db";
 import { sendEmail } from "./email";
 import { formatUsd } from "./money";
+import { receiptTax, SELLER_NAME, gstHstNumber, taxLabel } from "./sales-tax";
 import { siteOrigin } from "./site";
 import { formatInZone } from "./zones";
 import { CONTACT_EMAIL, inboxFor, ORDERS_EMAIL, CONTACT_TOPICS, describeBrowser, type ContactTopic } from "./contact";
-import { CANCEL_PERCENT, CONFIRM_HOURS, CUTOFF_HOURS, JOIN_EARLY_MINUTES, JOIN_GRACE_MINUTES, REPORT_HOURS } from "./booking-rules";
+import { CANCEL_PERCENT, CONFIRM_HOURS, CUTOFF_HOURS, JOIN_EARLY_MINUTES, JOIN_GRACE_MINUTES, REPORT_HOURS, lengthWords } from "./booking-rules";
 
 // The emails that follow something happening: receipts, refunds, booking notices and Contact us messages. Each is
 // sent after the page has answered; a failure is logged and never stops what triggered it.
@@ -27,34 +28,85 @@ async function origin() {
 
 type Person = { email: string; display_name: string; timezone: string };
 const person = async (id: string) => await one<Person>("SELECT email, display_name, timezone FROM users WHERE id = ? AND password_hash != 'deleted'", id);
+/** The payment a booking was paid with. */
+const paymentOf = async (bookingId: string) => (await one<{ id: string | null }>("SELECT payment_id AS id FROM bookings WHERE id = ?", bookingId))?.id;
+/** Someone's first and last name, for a receipt or a credit note made out to them. */
+const fullName = async (id: string) => (await one<{ name: string }>("SELECT name FROM users WHERE id = ?", id))?.name || "you";
+
+/**
+ * A refund that gave GST/HST back is also a credit note (Excise Tax Act 232(3)): the email says so, with what a credit note
+ * has to show (who it's from and their GST/HST number, who it's to, the date, the amount and the tax). Nothing for a
+ * refund without GST/HST in it.
+ */
+async function creditNote(paymentId: string | null | undefined, timezone: string): Promise<string[]> {
+  if (!paymentId) return [];
+  const r = await one<{ amount_cents: number; tax_cents: number; created_at: string; tax_province: string | null; user_id: string }>(
+    `SELECT r.amount_cents, r.tax_cents, r.created_at, p.tax_province, p.user_id FROM refunds r JOIN payments p ON p.id = r.payment_id
+      WHERE r.payment_id = ? ORDER BY r.created_at DESC LIMIT 1`,
+    paymentId,
+  );
+  if (!r || !(r.tax_cents > 0)) return [];
+  const number = gstHstNumber();
+  return [
+    [
+      `Credit note for order ${paymentId.slice(0, 8).toUpperCase()}, from ${SELLER_NAME}${number ? `, GST/HST registration number ${number}` : ""}, to ${await fullName(r.user_id)}, on ${longDay(r.created_at, timezone)}`,
+      `Refunded: ${formatUsd(r.amount_cents)}, including ${formatUsd(r.tax_cents)} of ${r.tax_province ? taxLabel(r.tax_province) : "GST/HST"}`,
+    ].join("\n"),
+  ];
+}
 
 /** The learner's receipt once a payment goes through: for a tutorial, or for a live session they booked. */
 export async function mailReceipt(paymentId: string) {
-  const p = await one<{ user_id: string; expert_id: string; kind: "video" | "live" | "settle"; ref_id: string; total_cents: number; paid_at: string; instant_access_at: string | null; authorized_at: string | null }>(
-    "SELECT user_id, expert_id, kind, ref_id, total_cents, paid_at, instant_access_at, authorized_at FROM payments WHERE id = ? AND status = 'paid'",
+  const p = await one<{
+    user_id: string; expert_id: string; kind: "video" | "live" | "settle"; ref_id: string; total_cents: number; paid_at: string; instant_access_at: string | null;
+    authorized_at: string | null; settle_side: string | null; provider_ref: string | null; tax_cents: number; tax_province: string | null; tax_artist_cents: number;
+  }>(
+    `SELECT user_id, expert_id, kind, ref_id, total_cents, paid_at, instant_access_at, authorized_at, settle_side, provider_ref, tax_cents, tax_province,
+            tax_artist_cents FROM payments WHERE id = ? AND status = 'paid'`,
     paymentId,
   );
   const learner = p && await person(p.user_id);
   const artist = p && await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", p.expert_id);
   if (!p || !learner || !artist) return;
   const site = await origin();
+  // GST/HST, when any was charged (lib/sales-tax.ts): apart from the price, with who sold it and their number.
+  const tax = receiptTax(p);
+  const artistGst = tax?.artistTaxCents
+    ? (await one<{ gst_number: string | null }>("SELECT gst_number FROM tax_profiles WHERE expert_id = ?", p.expert_id))?.gst_number
+    : null;
   const lines = [
+    ...(tax ? [`Before tax: ${formatUsd(tax.beforeTaxCents)}`, ...(tax.taxCents > 0 ? [`${tax.label}: ${formatUsd(tax.taxCents)}`] : [])] : []),
     `Total paid: ${formatUsd(p.total_cents)}, on ${longDay(p.paid_at, learner.timezone)}`,
+    ...(tax?.artistTaxCents
+      ? [`${artist.name}’s price includes their own GST/HST: ${formatUsd(tax.artistTaxCents)}${artistGst ? ` (registration number ${artistGst})` : ""}`]
+      : []),
+    ...(tax ? [`Sold by ${tax.seller}, to ${await fullName(p.user_id)}`] : []),
     `Order number: ${paymentId.slice(0, 8).toUpperCase()}`,
   ].join("\n");
 
   if (p.kind === "settle") {
-    // An artist paid what they owed Blurbule (payments.createSettlement), to be able to delete their artist profile.
+    // What someone owed Blurbule, paid: a learner after a bank dispute, an artist to delete their artist profile
+    // (payments.createSettlement), or an artist's saved card charged for it (chargeArtistCard), which is no step to deleting.
+    const learnerSide = p.settle_side === "learner";
+    const cardOnFile = p.provider_ref === "card-on-file";
     await sendEmail({
       ref: paymentId,
       to: learner.email,
       subject: `Your receipt: ${formatUsd(p.total_cents)} paid to Blurbule`,
       paragraphs: [
         `Hi ${learner.display_name},`,
-        "Thanks. What you owed Blurbule is settled, so nothing more will come off your earnings for it.",
+        learnerSide
+          ? "Thanks. What you owed Blurbule is settled, so you can buy tutorials and book sessions again."
+          : cardOnFile
+            ? "Your saved card was charged for what you owed Blurbule, with the card fee added. It’s settled, so nothing more will come off your earnings for it."
+            : "Thanks. What you owed Blurbule is settled, so nothing more will come off your earnings for it.",
         lines,
       ],
-      action: { label: "Back to your account", url: `${site}/account#delete` },
+      action: learnerSide
+        ? { label: "See your payments", url: `${site}/payments` }
+        : cardOnFile
+          ? { label: "See your Payouts page", url: `${site}/studio/payouts?tab=card#owed` }
+          : { label: "Back to your account", url: `${site}/account#delete` },
       footnote: "Keep this email as your receipt.",
       orders: true,
       replyTo: ORDERS_EMAIL,
@@ -96,7 +148,7 @@ export async function mailReceipt(paymentId: string) {
     subject: `${confirmed ? "Confirmed" : "Booked"}: your live session with ${artist.name}`,
     paragraphs: [
       `Hi ${learner.display_name},`,
-      `${confirmed ? `${artist.name} confirmed it: you’re` : "You’re"} booked with ${artist.name} on ${sessionTime(b.starts_at, learner.timezone)}, for ${b.minutes} minutes. ${artist.name} does a complete look on their own face while you watch and ask questions.`,
+      `${confirmed ? `${artist.name} confirmed it: you’re` : "You’re"} booked with ${artist.name} on ${sessionTime(b.starts_at, learner.timezone)}, for ${lengthWords(b.minutes)}. The look you booked is done on ${artist.name}’s own face, by them or by someone they work with, while you watch and ask questions.`,
       `Join from your session page in Blurbule: the Join button appears ${JOIN_EARLY_MINUTES} minutes before the start.`,
       `Up to ${CUTOFF_HOURS} hours before, you can move it once, or cancel for a fee of ${CANCEL_PERCENT}% of the session price, plus processing fees and any applicable taxes, and get the rest back. After that it can’t be moved or cancelled: if you can’t make it, or don’t join within ${JOIN_GRACE_MINUTES} minutes of the start, ${artist.name} records the session for you to watch later, and there’s no refund.`,
       `Trouble joining on the day? Tell us from your session page, and our team will help.`,
@@ -128,7 +180,7 @@ export async function mailRequestSent(bookingId: string) {
     subject: `Requested: your live session with ${artist.name}`,
     paragraphs: [
       `Hi ${learner.display_name},`,
-      `You asked ${artist.name} for ${sessionTime(b.starts_at, learner.timezone)}, for ${b.minutes} minutes. ${artist.name} has ${CONFIRM_HOURS} hours to confirm it, and nobody else can book that time meanwhile.`,
+      `You asked ${artist.name} for ${sessionTime(b.starts_at, learner.timezone)}, for ${lengthWords(b.minutes)}. ${artist.name} has ${CONFIRM_HOURS} hours to confirm it, and nobody else can book that time meanwhile.`,
       `${formatUsd(b.total_cents)} is reserved on your card, not charged. It’s charged once ${artist.name} confirms. If they can’t make it, it’s released, nothing is charged, and you can choose another time.`,
     ],
     action: { label: "See your request", url: `${await origin()}/sessions/${bookingId}` },
@@ -217,8 +269,8 @@ export async function mailTeamAlert(
   inbox: "contact" | "orders" = "contact",
   /** A reminder for our team (lib/team-reminders.ts): the sale it's about and the reminder it is, kept with its copy. */
   keep: { ref?: string; reminder?: string; footnote?: string } = {},
-) {
-  await sendEmail({
+): Promise<boolean> {
+  return await sendEmail({
     to: inbox === "orders" ? ORDERS_EMAIL : CONTACT_EMAIL,
     subject,
     paragraphs,
@@ -241,6 +293,7 @@ export async function mailLearnerCancelled(bookingId: string) {
   const learner = b && await person(b.user_id);
   const artist = b && await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id);
   if (!b || !learner || !artist) return;
+  const note = b.refunded_cents > 0 ? await creditNote(await paymentOf(bookingId), learner.timezone) : [];
   await sendEmail({
     ref: bookingId,
     to: learner.email,
@@ -251,6 +304,7 @@ export async function mailLearnerCancelled(bookingId: string) {
       b.refunded_cents > 0
         ? `Your refund of ${formatUsd(b.refunded_cents)}${b.refunded_cents < b.total_cents ? `, what you paid less the cancellation fee (${CANCEL_PERCENT}% of the price and the card payment’s cost),` : ""} is on its way back to your card. It can take 5 to 10 working days to show.`
         : "There was nothing to refund.",
+      ...note,
     ],
     orders: true,
     replyTo: ORDERS_EMAIL,
@@ -274,6 +328,7 @@ export async function mailNoShowRefund(bookingId: string) {
       `Hi ${learner.display_name},`,
       `${artist.name} didn’t join your session on ${sessionTime(b.starts_at, learner.timezone)}. We’re sorry.`,
       `${formatUsd(b.refunded_cents)}, everything you paid, is on its way back to your card. It can take 5 to 10 working days to show.`,
+      ...(await creditNote(await paymentOf(bookingId), learner.timezone)),
     ],
     action: { label: "Find another session", url: `${await origin()}/matches` },
     orders: true,
@@ -304,6 +359,7 @@ export async function mailMissedByBoth(bookingId: string) {
       b.refunded_cents > 0
         ? `${formatUsd(b.refunded_cents)} of the ${formatUsd(b.total_cents)} you paid is on its way back to your card: everything except the card processing fee and the service fee. It can take 5 to 10 working days to show.`
         : "There was nothing to refund.",
+      ...(b.refunded_cents > 0 ? await creditNote(await paymentOf(bookingId), learner.timezone) : []),
     ],
     action: { label: "Book another time", url: `${await origin()}/sessions/${bookingId}` },
     orders: true,
@@ -337,6 +393,7 @@ export async function mailRefund(paymentId: string, cents: number) {
       `We’ve refunded ${formatUsd(cents)}${all && cents === p.total_cents ? ", everything you paid," : ""} for ${what}.`,
       `It’s on its way back to your ${p.provider === "paypal" ? "PayPal account" : "card"}. It can take 5 to 10 working days to show.`,
       `Order number: ${paymentId.slice(0, 8).toUpperCase()}`,
+      ...(await creditNote(paymentId, learner.timezone)),
     ],
     action: { label: "See your payments", url: `${await origin()}/payments/${paymentId}` },
     footnote: "Keep this email for your records.",

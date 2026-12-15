@@ -57,7 +57,7 @@ export async function remindArtistToPay(expertId: string, _prev: MoneyState): Pr
       `You owe Blurbule ${formatUsd(owed)}, and your Payouts page shows what it’s for. ` +
       `${card ? "If you update your card there" : "If you save a card there"}, we’ll charge it straight away; otherwise it comes off your next payouts. ` +
       "If something about it looks wrong, write to us from the Contact page.",
-    path: "/studio/payouts#owed",
+    path: "/studio/payouts?tab=card#owed",
   });
   await forgetUnsent(reminder);
   await logAdmin(me.id, "debt_reminded", `Reminded an artist they owe ${formatUsd(owed)}`, { type: "user", id: expertId });

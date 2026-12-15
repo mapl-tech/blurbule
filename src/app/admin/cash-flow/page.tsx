@@ -3,16 +3,23 @@ import { Suspense } from "react";
 import { DateTime } from "luxon";
 import { requireUser } from "@/lib/auth";
 import { all } from "@/lib/db";
-import { formatUsd } from "@/lib/money";
+import { PROCESSOR, formatUsd } from "@/lib/money";
 import { adminZone, formatInZone } from "@/lib/zones";
 import { PageIntro, Pills, Stats } from "@/components/admin/Dash";
 import { cashFigures as figures, signedUsd as signed } from "@/lib/cash-figures";
+import { chargesGstHst } from "@/lib/sales-tax";
 import { PageSkeleton } from "@/components/ui";
 
 export const metadata = { title: "Admin: Cash flow" };
 
 const PERIODS = { month: "This month", last: "Last month", "90d": "Last 90 days", all: "All time" } as const;
 type Period = keyof typeof PERIODS;
+
+/**
+ * Card processing here is the card fee charged on each payment (lib/money.ts: 3.7% + 30¢ of what was paid), not what
+ * Stripe took, which only Stripe's dashboard has: so it, and what Blurbule kept, are estimates.
+ */
+const CARD_RATE = `${+(PROCESSOR.percent * 100).toFixed(2)}% + ${PROCESSOR.fixedCents}¢`;
 
 /**
  * Where each dollar went, in a fixed order with fixed colours (the user, 2026-12-13): the reference palette, with card
@@ -23,16 +30,18 @@ const PARTS = [
   { key: "kept", label: "Blurbule kept", colour: "#00b894" },
   { key: "card", label: "Card processing", colour: "#d4561c" },
   { key: "refunded", label: "Refunded", colour: "#f2a600" },
+  // Owed to the Canada Revenue Agency (cash-figures.gstHst): shown once Blurbule charges it.
+  { key: "gstHst", label: "GST/HST", colour: "#7c8189" },
 ] as const;
 
 /** One payment in the table: what it was for, and where its money went. */
 type TxRow = {
   id: string; kind: string; ref_id: string; paid_at: string; total_cents: number; price_cents: number; user_fee_cents: number; expert_fee_cents: number; expert_net_cents: number;
-  refunded_cents: number; learner: string; artist: string; title: string | null; settle_side: string | null; share: number; card: number; kept: number;
+  refunded_cents: number; learner: string; artist: string; title: string | null; settle_side: string | null; share: number; card: number; kept: number; gstHst: number;
 };
 
 /** The table's money columns, in the same order and colours as the bar above it. */
-type TxPart = "share" | "kept" | "card" | "refunded";
+type TxPart = "share" | "kept" | "card" | "refunded" | "gstHst";
 const TX_PARTS: { key: TxPart; label: string; colour: string }[] = PARTS.map((p) => ({ key: p.key === "artists" ? "share" : p.key, label: p.label, colour: p.colour }));
 
 /** The table's filters. */
@@ -76,6 +85,7 @@ function TxCell({ r, part }: { r: TxRow; part: TxPart }) {
   if (part === "kept") return <span className={`font-semibold ${r.kept < 0 ? "text-danger" : "text-ink"}`}>{signed(r.kept)}</span>;
   if (part === "share") return <span className={r.share ? "text-ink" : "text-ink-2"}>{signed(r.share)}</span>;
   if (part === "card") return <span className={r.card ? "text-ink" : "text-ink-2"}>{formatUsd(r.card)}</span>;
+  if (part === "gstHst") return <span className={r.gstHst ? "text-ink" : "text-ink-2"}>{signed(r.gstHst)}</span>;
   if (!r.refunded_cents) return <span className="text-ink-2">None</span>;
   return (
     <span className="text-ink">
@@ -127,11 +137,13 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
 
   const rows: TxRow[] = (await all<{
     id: string; kind: string; ref_id: string; paid_at: string; total_cents: number; price_cents: number; user_fee_cents: number; expert_fee_cents: number; expert_net_cents: number;
-    refunded_cents: number; learner: string; artist: string; title: string | null; share: number | null; settle_side: string | null;
+    refunded_cents: number; learner: string; artist: string; title: string | null; share: number | null; settle_side: string | null; tax_cents: number; tax_back: number | null; fee_tax: number | null;
   }>(
     `SELECT p.id, p.kind, p.ref_id, p.paid_at, p.total_cents, p.price_cents, p.user_fee_cents, p.expert_fee_cents, p.expert_net_cents, p.refunded_cents, p.settle_side,
-            lu.name AS learner, au.name AS artist, l.title,
-            (SELECT SUM(amount_cents) FROM ledger WHERE payment_id = p.id AND type IN ('earning','reversal')) AS share
+            lu.name AS learner, au.name AS artist, l.title, p.tax_cents,
+            (SELECT SUM(amount_cents) FROM ledger WHERE payment_id = p.id AND type IN ('earning','reversal')) AS share,
+            (SELECT SUM(tax_cents) FROM refunds WHERE payment_id = p.id) AS tax_back,
+            (SELECT -SUM(amount_cents) FROM ledger WHERE payment_id = p.id AND charge_key LIKE 'gst-fee:%') AS fee_tax
        FROM payments p JOIN users lu ON lu.id = p.user_id LEFT JOIN users au ON au.id = p.expert_id
        LEFT JOIN looks l ON p.kind = 'video' AND l.id = p.ref_id
       WHERE p.status IN ('paid','refunded') AND p.paid_at >= ? AND p.paid_at < ?
@@ -139,9 +151,11 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
     iso(from),
     iso(to),
   )).map((r) => {
-    const card = r.kind === "settle" ? r.total_cents - r.price_cents : r.total_cents - r.user_fee_cents - r.expert_fee_cents - r.expert_net_cents;
+    const card = r.kind === "settle" ? r.total_cents - r.price_cents : r.total_cents - r.tax_cents - r.user_fee_cents - r.expert_fee_cents - r.expert_net_cents;
     const share = r.share ?? 0;
-    return { ...r, card, share, kept: r.total_cents - card - r.refunded_cents - share };
+    // GST/HST, as cash-figures counts it: the learner's less refunds, and on our fees while the sale stands.
+    const gstHst = Number(r.tax_cents) - Number(r.tax_back ?? 0) + (share > 0 ? Number(r.fee_tax ?? 0) : 0);
+    return { ...r, card, share, gstHst, kept: r.total_cents - card - r.refunded_cents - share - gstHst };
   });
   const txShow: TxShow = typeof sp.show === "string" && Object.hasOwn(TX_SHOWS, sp.show) ? (sp.show as TxShow) : "all";
   const txCounts = Object.fromEntries((Object.keys(TX_SHOWS) as TxShow[]).map((k) => [k, rows.filter(TX_SHOWS[k].test).length])) as Record<TxShow, number>;
@@ -153,16 +167,31 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
     const t = u.toString();
     return `/admin/cash-flow${t ? `?${t}` : ""}#payments`;
   };
-  const totals = shown.reduce((t, r) => ({ total: t.total + r.total_cents, card: t.card + r.card, share: t.share + r.share, refunded: t.refunded + r.refunded_cents, kept: t.kept + r.kept }), { total: 0, card: 0, share: 0, refunded: 0, kept: 0 });
+  const totals = shown.reduce(
+    (t, r) => ({ total: t.total + r.total_cents, card: t.card + r.card, share: t.share + r.share, refunded: t.refunded + r.refunded_cents, kept: t.kept + r.kept, gstHst: t.gstHst + r.gstHst }),
+    { total: 0, card: 0, share: 0, refunded: 0, kept: 0, gstHst: 0 },
+  );
 
-  const parts = { artists: Math.max(0, f.artists), card: f.card, refunded: f.refunded, kept: Math.max(0, f.kept) };
-  const whole = Math.max(1, parts.artists + parts.card + parts.refunded + parts.kept);
+  // GST/HST shows once Blurbule charges it, or once there's some in what's shown.
+  const taxShown = chargesGstHst() || f.gstHst !== 0 || byMonth.some((x) => x.f.gstHst !== 0) || rows.some((r) => r.gstHst !== 0);
+  const shownParts = PARTS.filter((p) => p.key !== "gstHst" || taxShown);
+  const txParts = TX_PARTS.filter((p) => p.key !== "gstHst" || taxShown);
+  const parts = { artists: Math.max(0, f.artists), card: f.card, refunded: f.refunded, kept: Math.max(0, f.kept), gstHst: Math.max(0, f.gstHst) };
+  const whole = Math.max(1, parts.artists + parts.card + parts.refunded + parts.kept + parts.gstHst);
   const day = (s: string) => formatInZone(s, tz, { month: "short", day: "numeric", year: "numeric" });
 
   return (
     <div className="container-page pt-10 pb-20">
-      <PageIntro title="Cash flow">
+      <PageIntro
+        title="Cash flow"
+        aside={
+          <Link href="/admin/cash-flow/tax" className="btn btn-secondary btn-sm">
+            Tax reports
+          </Link>
+        }
+      >
         What came in and where it went: artists’ shares, card processing, refunds, and what Blurbule kept. Each payment counts in the period it was paid, with its refunds; months are in your time zone.
+        Card processing is the {CARD_RATE} a payment we charge for it, an estimate of Stripe’s fees, so what Blurbule kept is an estimate too. Stripe’s dashboard has the fees it actually took.
       </PageIntro>
 
       <div className="mt-6">
@@ -170,7 +199,7 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
       </div>
 
       <section aria-label="Blurbule kept" className="mt-8">
-        <p className="text-label font-semibold text-ink-2">Blurbule kept, {PERIODS[period].toLowerCase()}</p>
+        <p className="text-label font-semibold text-ink-2">Blurbule kept, {PERIODS[period].toLowerCase()} (estimated)</p>
         <p className="display mt-1 text-[56px] leading-none tabular-nums text-ink">{signed(f.kept)}</p>
         {b && (
           <p className={`mt-2 text-small font-semibold ${diff < 0 ? "text-rose-700" : "text-sage"}`}>
@@ -183,10 +212,13 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
       <Stats
         label="Money in and out"
         items={[
-          { label: "Collected", value: formatUsd(f.collected), note: `${f.sales} sale${f.sales === 1 ? "" : "s"} and session${f.sales === 1 ? "" : "s"}${f.debts ? `, plus ${formatUsd(f.debts)} of debts paid back` : ""}` },
-          { label: "Card processing", value: formatUsd(f.card), note: "Stripe’s fees, kept by Stripe even on refunds" },
+          { label: "Collected", value: formatUsd(f.collected), note: `${f.sales === 1 ? "1 sale or session" : `${f.sales} sales and sessions`}${f.debts ? `, plus ${formatUsd(f.debts)} of debts paid back` : ""}` },
+          { label: "Card processing", value: formatUsd(f.card), note: `Estimated: ${CARD_RATE} a payment. Stripe keeps its fees even on refunds` },
           { label: "Artists’ share", value: signed(f.artists), note: `Earned, less what was taken back` },
           { label: "Paid out to artists", value: formatUsd(f.payouts), note: `${f.payoutsN} Wise transfer${f.payoutsN === 1 ? "" : "s"}, ${formatUsd(f.payoutFees)} in fees paid by artists` },
+          ...(taxShown
+            ? [{ label: "GST/HST", value: signed(f.gstHst), note: "Charged to learners in Canada and on our fees to artists there, less refunds. Owed to the Canada Revenue Agency" }]
+            : []),
         ]}
       />
 
@@ -198,13 +230,13 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
           <p className="mt-4 border-y border-line py-5 text-small text-ink-2">Nothing came in {PERIODS[period].toLowerCase()}.</p>
         ) : (
           <>
-            <div className="mt-4 flex h-6 w-full gap-[2px] overflow-hidden rounded-[6px]" role="img" aria-label={PARTS.map((p) => `${p.label} ${formatUsd(parts[p.key])}`).join(", ")}>
-              {PARTS.map((p) =>
+            <div className="mt-4 flex h-6 w-full gap-[2px] overflow-hidden rounded-[6px]" role="img" aria-label={shownParts.map((p) => `${p.label} ${formatUsd(parts[p.key])}`).join(", ")}>
+              {shownParts.map((p) =>
                 parts[p.key] > 0 ? <span key={p.key} className="h-full first:rounded-l-[4px] last:rounded-r-[4px]" style={{ width: `${(parts[p.key] / whole) * 100}%`, background: p.colour }} title={`${p.label}: ${formatUsd(parts[p.key])}`} /> : null,
               )}
             </div>
             <ul role="list" className="mt-4 grid gap-x-8 gap-y-2 text-small sm:grid-cols-2 lg:grid-cols-4">
-              {PARTS.map((p) => (
+              {shownParts.map((p) => (
                 <li key={p.key} className="flex items-center gap-2">
                   <span className="size-3 shrink-0 rounded-[3px]" style={{ background: p.colour }} aria-hidden />
                   <span className="text-ink-2">{p.label}</span>
@@ -250,8 +282,8 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
                 <tr>
                   <th scope="col" className="py-3 pr-4 pl-5 font-semibold">Month</th>
                   <th scope="col" className="px-4 py-3 text-right font-semibold">Collected</th>
-                  {PARTS.map((p, i) => (
-                    <th key={p.key} scope="col" className={`px-4 py-3 text-right font-semibold whitespace-nowrap ${i === PARTS.length - 1 ? "pr-5" : ""}`}>
+                  {shownParts.map((p, i) => (
+                    <th key={p.key} scope="col" className={`px-4 py-3 text-right font-semibold whitespace-nowrap ${i === shownParts.length - 1 ? "pr-5" : ""}`}>
                       <span className="inline-flex items-center gap-1.5">
                         <span aria-hidden className="size-2.5 shrink-0 rounded-[3px]" style={{ background: p.colour }} />
                         {p.label}
@@ -270,7 +302,8 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
                     <td className={`px-4 py-3 text-right ${mf.artists ? "text-ink" : "text-ink-2"}`}>{signed(mf.artists)}</td>
                     <td className={`px-4 py-3 text-right font-semibold ${mf.kept < 0 ? "text-danger" : "text-ink"}`}>{signed(mf.kept)}</td>
                     <td className={`px-4 py-3 text-right ${mf.card ? "text-ink" : "text-ink-2"}`}>{formatUsd(mf.card)}</td>
-                    <td className={`px-4 py-3 pr-5 text-right ${mf.refunded ? "text-ink" : "text-ink-2"}`}>{formatUsd(mf.refunded)}</td>
+                    <td className={`px-4 py-3 ${taxShown ? "" : "pr-5"} text-right ${mf.refunded ? "text-ink" : "text-ink-2"}`}>{formatUsd(mf.refunded)}</td>
+                    {taxShown && <td className={`px-4 py-3 pr-5 text-right ${mf.gstHst ? "text-ink" : "text-ink-2"}`}>{signed(mf.gstHst)}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -284,8 +317,8 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
           Every payment
         </h3>
         <p className="mt-1 max-w-[48rem] text-small text-ink-2">
-          {PERIODS[period]}, the latest first{rows.length === 300 ? " (the latest 300)" : ""}. What Blurbule kept on each is what’s left after the artist’s share, card
-          processing and refunds. Open one for its case file.
+          {PERIODS[period]}, the latest first{rows.length === 300 ? " (the latest 300)" : ""}. What Blurbule kept on each is what’s left after the artist’s share,
+          card processing (estimated) and refunds. Open one for its case file.
         </p>
         {rows.length > 0 && (
           <div className="mt-5">
@@ -313,7 +346,7 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
                     </span>
                   </div>
                   <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-4">
-                    {TX_PARTS.map((part) => (
+                    {txParts.map((part) => (
                       <div key={part.key} className="flex flex-col gap-0.5">
                         <dt className="flex items-center gap-1.5 text-tag text-ink-2">
                           <span aria-hidden className="size-2.5 shrink-0 rounded-[3px]" style={{ background: part.colour }} />
@@ -345,7 +378,7 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
                     <th scope="colgroup" colSpan={2} className="px-4 pt-3 pb-1 font-semibold text-ink">
                       Payment
                     </th>
-                    <th scope="colgroup" colSpan={TX_PARTS.length} className="border-l border-line px-4 pt-3 pb-1 font-semibold text-ink">
+                    <th scope="colgroup" colSpan={txParts.length} className="border-l border-line px-4 pt-3 pb-1 font-semibold text-ink">
                       Where it went
                     </th>
                   </tr>
@@ -356,8 +389,8 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
                     <th scope="col" className="px-4 pt-1 pb-3 text-right font-semibold whitespace-nowrap">
                       Total
                     </th>
-                    {TX_PARTS.map((part, i) => (
-                      <th key={part.key} scope="col" className={`px-4 pt-1 pb-3 text-right font-semibold whitespace-nowrap ${i === 0 ? "border-l border-line" : ""} ${i === TX_PARTS.length - 1 ? "pr-5" : ""}`}>
+                    {txParts.map((part, i) => (
+                      <th key={part.key} scope="col" className={`px-4 pt-1 pb-3 text-right font-semibold whitespace-nowrap ${i === 0 ? "border-l border-line" : ""} ${i === txParts.length - 1 ? "pr-5" : ""}`}>
                         <span className="inline-flex items-center gap-1.5">
                           <span aria-hidden className="size-2.5 shrink-0 rounded-[3px]" style={{ background: part.colour }} />
                           {part.label}
@@ -374,8 +407,8 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
                       </th>
                       <td className="px-4 py-3.5 whitespace-nowrap text-ink">{day(r.paid_at)}</td>
                       <td className="px-4 py-3.5 text-right font-semibold whitespace-nowrap text-ink">{formatUsd(r.total_cents)}</td>
-                      {TX_PARTS.map((part, i) => (
-                        <td key={part.key} className={`px-4 py-3.5 text-right whitespace-nowrap ${i === 0 ? "border-l border-line" : ""} ${i === TX_PARTS.length - 1 ? "pr-5" : ""}`}>
+                      {txParts.map((part, i) => (
+                        <td key={part.key} className={`px-4 py-3.5 text-right whitespace-nowrap ${i === 0 ? "border-l border-line" : ""} ${i === txParts.length - 1 ? "pr-5" : ""}`}>
                           <TxCell r={r} part={part.key} />
                         </td>
                       ))}
@@ -392,7 +425,8 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
                     <td className="border-l border-line px-4 py-3.5 text-right">{signed(totals.share)}</td>
                     <td className={`px-4 py-3.5 text-right ${totals.kept < 0 ? "text-danger" : ""}`}>{signed(totals.kept)}</td>
                     <td className="px-4 py-3.5 text-right">{formatUsd(totals.card)}</td>
-                    <td className="px-4 py-3.5 pr-5 text-right">{formatUsd(totals.refunded)}</td>
+                    <td className={`px-4 py-3.5 ${taxShown ? "" : "pr-5"} text-right`}>{formatUsd(totals.refunded)}</td>
+                    {taxShown && <td className="px-4 py-3.5 pr-5 text-right">{signed(totals.gstHst)}</td>}
                   </tr>
                 </tfoot>
               </table>

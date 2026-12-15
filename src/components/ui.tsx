@@ -109,13 +109,13 @@ export function ToneDot({ shades, undertone }: { shades: number[]; undertone?: s
   );
 }
 
-/** "3 looks", "3 verified looks" or "3 looks (2 verified)": an artist's published looks, and how many our team verified. */
+/** "3 looks", "3 verified looks" or "3 looks (2 verified)": an artist's published looks, and how many have the Verified badge. */
 export function looksCount(total: number, verified: number) {
   if (total > 0 && verified >= total) return `${total} verified look${total === 1 ? "" : "s"}`;
   return `${total} look${total === 1 ? "" : "s"}${verified > 0 ? ` (${verified} verified)` : ""}`;
 }
 
-/** On a video our team has checked: it shows the complete look, with every product listed. Never on an artist. */
+/** On a tutorial whose video a learner's checklist has confirmed (lib/badge.ts). Never on an artist. */
 export function VerifiedBadge() {
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-sage-soft px-2.5 py-0.5 text-tag font-semibold text-sage">
@@ -143,7 +143,9 @@ export function Receipt({ rows, label }: { rows: [string, string][]; label?: str
 }
 
 /** An empty list, said plainly, with the one thing to do next. Three swatches stand in for the missing content. */
-export function EmptyState({ title, body, action }: { title: string; body: string; action?: { href: string; label: string } }) {
+/** `heading`: the title as the page's own heading, when the empty state is the whole page. */
+export function EmptyState({ title, body, action, heading = false }: { title: string; body: string; action?: { href: string; label: string }; heading?: boolean }) {
+  const Title = heading ? "h1" : "p";
   return (
     <div className="flex flex-col items-center gap-3 rounded-[28px] border-2 border-card-edge bg-tint-soft px-6 py-14 text-center md:py-16">
       <span aria-hidden className="mb-3 flex items-center">
@@ -151,7 +153,7 @@ export function EmptyState({ title, body, action }: { title: string; body: strin
           <Swatch key={c} hex={c} className={`h-6 w-14 ${i > 0 ? "-ml-4" : ""}`} />
         ))}
       </span>
-      <p className="display display-4 text-ink">{title}</p>
+      <Title className="display display-4 text-ink">{title}</Title>
       <p className="max-w-[460px] text-ink-2">{body}</p>
       {action && (
         <Link href={action.href} className="btn btn-primary mt-4">

@@ -7,13 +7,14 @@ import { timeUp } from "./job-runs";
 import { sweepUploads } from "./uploads";
 import { pruneVideoJobs } from "./video-jobs";
 import { sweepStorage } from "./storage-sweep";
+import { pruneSnapshots } from "./snapshots";
 
 /**
  * Clears out what has served its purpose, every 6 hours (lib/scheduled.ts): expired log-ins, old email links, old
- * attempt records, newsletter sign-ups never confirmed, the connection details of live sessions that ended over a day
+ * attempt records, newsletter sign-ups never confirmed (from the form; or from a sign-up box whose account is gone), the connection details of live sessions that ended over a day
  * ago (they hold IP addresses), and the face data of anyone who hasn't been here for FACE_DATA_YEARS (their account
- * stays; matching starts again when they add new photos), video uploads nobody has carried on for a day, and old
- * entries from the video processing queue. Then a walk through storage removes what no file owns any more and adds up
+ * stays; matching starts again when they add new photos), video uploads nobody has carried on for a day, old
+ * entries from the video processing queue, and looks kept for checkouts that never went through (lib/snapshots.ts). Then a walk through storage removes what no file owns any more and adds up
  * what's kept, for the admin page (lib/storage-sweep.ts).
  */
 export async function cleanUp() {
@@ -24,7 +25,13 @@ export async function cleanUp() {
   // Changes nobody confirmed go once their link has expired (what they held with them); used ones after a week.
   await run("DELETE FROM confirmations WHERE (used_at IS NULL AND expires_at < ?) OR used_at < ?", now.toISOString(), ago(7 * 86_400_000));
   await run("DELETE FROM attempts WHERE created_at < ?", ago(86_400_000));
-  await run("DELETE FROM newsletter_subscribers WHERE status = 'pending' AND created_at < ?", ago(CONFIRM_DAYS * 86_400_000));
+  // A newsletter box ticked when signing up waits for the account's email to be confirmed, however long that takes; it
+  // goes like the rest once there's no account with that address.
+  await run(
+    `DELETE FROM newsletter_subscribers WHERE status = 'pending' AND created_at < ?
+        AND (source = 'form' OR NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(newsletter_subscribers.email) AND u.password_hash != 'deleted'))`,
+    ago(CONFIRM_DAYS * 86_400_000),
+  );
   await run("DELETE FROM signals WHERE booking_id IN (SELECT id FROM bookings WHERE ends_at < ?)", ago(86_400_000));
 
   const cutoff = new Date(now);
@@ -44,6 +51,7 @@ export async function cleanUp() {
   try {
     await sweepUploads();
     await pruneVideoJobs();
+    await pruneSnapshots();
   } catch (err) {
     console.error("[clean-up] Clearing old uploads failed.", err);
   }

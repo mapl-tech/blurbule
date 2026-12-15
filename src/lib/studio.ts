@@ -4,6 +4,7 @@ import { all, one, parseJson, run } from "./db";
 import { BIO_MIN } from "./profile-limits";
 import { tutorialChecked } from "./checklists";
 import { CHECKLIST_PROBLEM } from "./checklist-items";
+import { CARD_WORKS } from "./card-sql";
 export { BIO_MIN };
 
 /**
@@ -29,6 +30,49 @@ export async function reviewAgain(lookId: string) {
   );
 }
 
+/**
+ * A look learners have bought or booked: its tutorial paid for, or a live session for it booked past checkout. From then
+ * on it can be unpublished but not deleted. It can still be changed: each learner keeps the look as it was at their
+ * checkout, and the artist teaches that version (lib/snapshots.ts; the user, 2026-12-15, after Etsy). Refunds,
+ * cancellations and deleted accounts don't undo it.
+ * `look` is how the statement names the look's id, such as `looks.id`.
+ */
+export function lookTakenSql(look: string): string {
+  return `(EXISTS (SELECT 1 FROM payments tp WHERE tp.kind = 'video' AND tp.ref_id = ${look} AND tp.paid_at IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM purchases tu WHERE tu.look_id = ${look})
+    OR EXISTS (SELECT 1 FROM bookings tb WHERE tb.look_id = ${look} AND tb.status NOT IN ('pending_payment','expired')))`;
+}
+
+export async function lookTaken(lookId: string): Promise<boolean> {
+  return !!(await one(`SELECT 1 FROM looks WHERE looks.id = ? AND ${lookTakenSql("looks.id")}`, lookId));
+}
+
+/**
+ * SQL, true when learners have a look's tutorial (the user, 2026-12-15: "No new video once bought"): it's in someone's
+ * library, or paid for and not refunded in full. They keep the video they paid for, so it can't be replaced.
+ */
+export function tutorialBoughtSql(look: string): string {
+  return `(EXISTS (SELECT 1 FROM purchases vu WHERE vu.look_id = ${look})
+    OR EXISTS (SELECT 1 FROM payments vp WHERE vp.kind = 'video' AND vp.ref_id = ${look} AND vp.paid_at IS NOT NULL
+                  AND vp.refunded_cents < vp.total_cents))`;
+}
+
+/** Why a new video can't be uploaded for a look (api/uploads), shown to its artist. */
+export const VIDEO_LOCKED = "Learners have bought this tutorial, so its video can’t be replaced. If something in it needs fixing, contact us and our team will help.";
+
+/**
+ * Whether a look's video can't be replaced: learners have bought the tutorial (tutorialBoughtSql), and our team hasn't
+ * taken it off sale until it's fixed or asked the artist to fix it. A new video is how the artist fixes it then.
+ */
+export async function videoLocked(lookId: string): Promise<boolean> {
+  return !!(await one(
+    `SELECT 1 FROM looks WHERE looks.id = ? AND looks.held_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM fix_requests vf WHERE vf.look_id = looks.id AND vf.closed_at IS NULL)
+        AND ${tutorialBoughtSql("looks.id")}`,
+    lookId,
+  ));
+}
+
 /** What still stands between a draft and publishing. Empty means ready. */
 export async function publishProblems(lookId: string): Promise<string[]> {
   const look = await one<{
@@ -47,12 +91,21 @@ export async function publishProblems(lookId: string): Promise<string[]> {
   // Hidden by our team (lib/admin-moderate.ts): only our team can show it again.
   if (look.hidden_at) return ["Our team has hidden this look. It can go back on sale once our team shows it again: reply to our email if you have questions."];
   if (look.held_at) return ["Our team took this look off sale until it’s fixed. Upload a better video: it goes back on sale once our team has checked it."];
+  // Suspended accounts can't sell (the user, 2026-12-12): nothing goes on sale until the suspension is lifted.
+  if (await one("SELECT 1 FROM users WHERE id = ? AND suspended_at IS NOT NULL", look.expert_id)) {
+    return ["Your account is suspended, so you can’t publish for now. Reply to our email if you’d like to tell us your side."];
+  }
   const problems: string[] = [];
   if (!await one("SELECT 1 FROM face_profiles WHERE user_id = ? AND side = 'artist'", look.expert_id)) problems.push("Make your face profile first, so learners who share your features can find this look.");
-  if (!await hasArtistProfile(look.expert_id)) problems.push("Fill in your artist profile: your years doing makeup, the styles you're known for and a bit about you.");
-  // A card for anything they may owe, such as the card fee of a refund that was their fault (the user, 2026-12-12).
-  if (!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND card_pm_id IS NOT NULL", look.expert_id)) {
-    problems.push("Save a card on the Payouts page. It’s only charged if you owe Blurbule something, like the card fee of a refund that was your fault.");
+  if (!await hasArtistProfile(look.expert_id)) problems.push("Fill in your artist profile: your years doing makeup, the styles you’re known for and a bit about you.");
+  // A card for anything they may owe, such as the card fee of a refund that was their fault (the user, 2026-12-12), and
+  // one that still works: expired or removed, publishing waits for a new one (the user, 2026-12-15).
+  if (!await one(`SELECT 1 FROM expert_profiles e WHERE e.user_id = ? AND ${CARD_WORKS("e")}`, look.expert_id)) {
+    problems.push(
+      await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND card_pm_id IS NOT NULL", look.expert_id)
+        ? "Your saved card has expired. Save a new one on the Payouts page to publish."
+        : "Save a card on the Payouts page. It’s only charged if you owe Blurbule something, like the card fee of a refund that was your fault.",
+    );
   }
   if (look.title === "Untitled look") problems.push("Give the look a name.");
   // Taught as a video tutorial, live, or both (the user, 2026-12-12): each needs its own price.

@@ -59,11 +59,17 @@ export function CheckoutMethods({
   paymentId,
   stripeKey,
   children,
+  extra,
 }: {
   paymentId: string;
   /** Stripe's publishable key; null in test mode, when the test form (children) is shown instead. */
   stripeKey: string | null;
   children?: ReactNode;
+  /**
+   * Under Stripe's form, whose Pay button is inside it: the newsletter box (CheckoutNewsletter). The test form shows it
+   * above its own button instead, so it's left out here in test mode.
+   */
+  extra?: ReactNode;
 }) {
   const [error, setError] = useState<string | null>(null);
   const fetchSecret = useCallback(async () => {
@@ -80,6 +86,7 @@ export function CheckoutMethods({
         </p>
       )}
       {stripeKey ? <StripeEmbedded stripeKey={stripeKey} fetchSecret={fetchSecret} onError={setError} /> : children}
+      {stripeKey && extra}
       <CardSafety />
     </div>
   );

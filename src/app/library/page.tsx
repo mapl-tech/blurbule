@@ -33,11 +33,16 @@ function ago(iso: string) {
 async function Library() {
   const user = await requireUser(["learner"], "/library");
   await settleBookings();
+  // Each as it was when they bought it (lib/snapshots.ts; the user, 2026-12-15, after Etsy), even if its artist has
+  // changed it since.
   const looks = await all<Owned>(
-    `SELECT l.id, l.title, u.display_name AS name, l.photo_before AS before, l.photo_front AS after,
+    `SELECT l.id, COALESCE(s.title, l.title) AS title, u.display_name AS name,
+            COALESCE(s.photo_before, l.photo_before) AS before, COALESCE(s.photo_front, l.photo_front) AS after,
             (SELECT COUNT(*) FROM look_chapters c WHERE c.look_id = l.id) AS chapters,
             p.last_viewed_at, p.created_at, l.video_file, l.video_seconds
        FROM purchases p JOIN looks l ON l.id = p.look_id JOIN users u ON u.id = l.expert_id
+       LEFT JOIN payments pay ON pay.id = p.payment_id
+       LEFT JOIN look_snapshots s ON s.id = pay.snapshot_id
       WHERE p.user_id = ? ORDER BY COALESCE(p.last_viewed_at, p.created_at) DESC`,
     user.id,
   );
@@ -67,7 +72,7 @@ async function Library() {
         <div className="mt-10">
           <EmptyState
             title="Looking a little bare in here"
-            body="Unlock a tutorial from one of your matches and it stays here for good, with every product and shade listed."
+            body="Unlock a tutorial from one of your matches and it stays here, with every product and shade listed."
             action={{ href: "/matches", label: "See my matches" }}
           />
         </div>

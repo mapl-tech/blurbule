@@ -11,7 +11,7 @@ export const ORDERS_EMAIL = process.env.ORDERS_EMAIL || CONTACT_EMAIL;
 /** Every kind of question or problem someone might bring. The keys are stored with each message. */
 export const CONTACT_TOPICS = {
   bug: "Something isn’t working (a bug)",
-  account: "Signing in or my account",
+  account: "Logging in or my account",
   payment: "A payment, receipt or refund",
   tutorial: "A tutorial: video, captions or product links",
   live: "A live session or booking",
@@ -53,7 +53,7 @@ export const CONTACT_HINTS: Record<ContactTopic, { text: string; link?: { href: 
   live: { text: "Which session is it, and when is it, or when was it?" },
   matching: { text: "Tell us what doesn’t look right: a feature, your skin tone or type, or the artists you’re seeing." },
   learner: { text: "Finding a look, unlocking it, or getting it to work on you: ask away." },
-  artist: { text: "Publishing looks, getting a video Verified, live sessions or your profile: ask away." },
+  artist: { text: "Publishing looks, the Verified badge, live sessions or your profile: ask away." },
   payout: { text: "Tell us the country your payouts go to and what your Earnings page shows." },
   report: {
     text: "The quickest way is the Report it link on the look or the artist’s page. Or tell us here where it is (a link is best) and why it should come down. For a copyright complaint, include the details our Terms list.",

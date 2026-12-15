@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useSelectedLayoutSegment } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { BrandLogo } from "@/components/Logo";
-import { ChevronLeft } from "@/components/icons";
+import { LogOut } from "@/components/icons";
+import { logout } from "@/app/actions/auth";
 
 /** The admin pages, in the order the tabs show them: the segment under /admin each one is (none for Overview). */
 const TABS = [
@@ -83,11 +84,13 @@ function TabList({ current, counts = {} }: { current?: string | null; counts?: A
           })}
         </ul>
       </nav>
-      <Link href="/" className="admin-back flex shrink-0 items-center gap-1.5 rounded-full px-2 py-2 text-small font-medium text-ink-2 hover:text-ink">
-        <ChevronLeft className="size-4" />
-        <span className="hidden sm:inline">Back to website</span>
-        <span className="sm:hidden">Website</span>
-      </Link>
+      {/* Log out where "Back to website" was (the user, 2026-12-15); it ends on the home page. */}
+      <form action={logout} className="admin-back shrink-0">
+        <button type="submit" className="flex min-h-11 items-center gap-2 rounded-full px-3 text-small font-medium text-ink-2 transition-colors hover:bg-blush-100 hover:text-ink">
+          <LogOut className="size-[18px]" />
+          Log out
+        </button>
+      </form>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
 import { finishUpload, getUpload, partLinks, removeUpload, uploadProgress, type Upload } from "@/lib/uploads";
+import { videoLocked } from "@/lib/studio";
 
 const signedOut = () => Response.json({ error: "Please log in again, then choose the same video to carry on." }, { status: 401 });
 const gone = () => Response.json({ error: "That upload has expired. Choose the video again." }, { status: 404 });
@@ -44,6 +45,17 @@ export async function POST(req: Request, ctx: RouteContext<"/api/uploads/[id]">)
 export async function PATCH(_req: Request, ctx: RouteContext<"/api/uploads/[id]">) {
   const upload = await ownUpload(ctx);
   if (upload instanceof Response) return upload;
+  // A learner bought the tutorial while it was uploading: they keep the video they paid for (the user, 2026-12-15).
+  if (await videoLocked(upload.look_id)) {
+    await removeUpload(upload);
+    return Response.json(
+      {
+        error: "A learner bought this tutorial while your video was uploading, so its video can’t be replaced now. If something in it needs fixing, contact us and our team will help.",
+        locked: true,
+      },
+      { status: 409 },
+    );
+  }
   const result = await finishUpload(upload);
   if ("error" in result) return Response.json({ error: result.error }, { status: result.status });
   if ("missing" in result) return Response.json(result, { status: 409 });

@@ -131,7 +131,7 @@ async function Overview() {
             </ul>
           ) : (
             <Empty
-              text="No live sessions booked. Book one from an artist’s page and watch a pro do the whole look while you ask anything."
+              text="No live sessions booked. Book one from an artist’s page and watch the whole look done on their own face while you ask anything."
               href="/matches"
               label="Browse my matches"
             />

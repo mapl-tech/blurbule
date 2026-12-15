@@ -1,6 +1,6 @@
 import { getCurrentUser } from "@/lib/auth";
 import { one, run, newId } from "@/lib/db";
-import { getBooking } from "@/lib/bookings";
+import { getBooking, sessionEnd } from "@/lib/bookings";
 import { getFile } from "@/lib/files";
 import { putObject } from "@/lib/storage";
 import { chunkKey, isPlaylist } from "@/lib/storage-keys";
@@ -18,8 +18,9 @@ export async function POST(req: Request, ctx: RouteContext<"/api/rooms/[id]/reco
   const user = await getCurrentUser();
   const b = await getBooking(id);
   if (!user || !b || user.id !== b.expert_id || !b.recording_consent) return Response.json({ error: "Not allowed" }, { status: 403 });
-  // The last few seconds can arrive just after the session is settled at its booked end: taken for a minute after it.
-  const justEnded = (b.status === "completed" || b.status === "no_show_user") && Date.now() <= Date.parse(b.ends_at) + 60_000;
+  // The last few seconds can arrive just after the session is settled: taken for a minute after it really ended, which
+  // is later than booked when the look took longer (sessionEnd).
+  const justEnded = (b.status === "completed" || b.status === "no_show_user") && Date.now() <= Date.parse(sessionEnd(b)) + 60_000;
   if (b.status !== "confirmed" && !justEnded) return Response.json({ error: "Session is not active" }, { status: 409 });
 
   const mime = (req.headers.get("content-type") ?? "video/webm").split(";")[0];

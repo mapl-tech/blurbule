@@ -102,7 +102,7 @@ async function Account({ searchParams }: { searchParams: PageProps<"/account">["
               <>
                 <p className="text-small text-ink-2">
                   {user.learns
-                    ? "Follow the link we sent you to confirm it. You'll need to before you unlock a tutorial or book a live session."
+                    ? "Follow the link we sent you to confirm it. You’ll need to do this before you unlock a tutorial or book a live session."
                     : "Follow the link we sent you to confirm it."}
                 </p>
                 <ResendLinkForm />
@@ -177,7 +177,7 @@ async function Account({ searchParams }: { searchParams: PageProps<"/account">["
 
       <InstallApp
         opensTo={
-          user.role === "admin" ? "the admin page" : user.learns && user.teaches ? "the portal you used last" : user.teaches ? "your artist portal" : "your matches"
+          user.role === "admin" ? "the admin page" : user.learns && user.teaches ? "the portal you used last" : user.teaches ? "your Artist portal" : "your matches"
         }
       />
 

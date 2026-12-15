@@ -4,12 +4,14 @@ import { Suspense } from "react";
 import { findSubscriber } from "@/lib/newsletter";
 import { confirmNewsletter } from "@/app/actions/newsletter";
 import { NewsletterForm } from "@/components/NewsletterForm";
+import { SubmitOnOpen } from "@/components/SubmitOnOpen";
 
 export const metadata: Metadata = { title: "Confirm your newsletter", robots: { index: false } };
 
 /**
- * Where the confirmation email's link lands. It asks for one tap rather than confirming on opening, because mail
- * scanners open links by themselves, and only the person should be able to say yes.
+ * Where the confirmation email's link lands: following it is the yes (the user, 2026-12-15: "clicking the confirmation
+ * link should suffice as accepting, dont add too many steps"). The page confirms as it opens in the person's browser
+ * (SubmitOnOpen); mail scanners, which open links without running the page, don't confirm anyone.
  */
 export default function ConfirmPage(props: PageProps<"/newsletter/confirm">) {
   return (
@@ -33,7 +35,7 @@ async function Confirm({ searchParams }: { searchParams: PageProps<"/newsletter/
       <>
         <h1 className="display display-2 text-ink">This link has expired</h1>
         <p className="lede mt-4">
-          Confirmation links work for a week. Enter your email and we&apos;ll send you a new one.
+          Confirmation links work for a week. Enter your email and we’ll send you a new one.
         </p>
         <div className="mt-8">
           <NewsletterForm />
@@ -45,9 +47,16 @@ async function Confirm({ searchParams }: { searchParams: PageProps<"/newsletter/
   if (sub.status === "subscribed") {
     return (
       <>
-        <h1 className="display display-2 text-ink">You&apos;re subscribed</h1>
+        <h1 className="display display-2 text-ink">You’re subscribed</h1>
         <p className="lede mt-4">
           The newsletter will go to {sub.email}. Every one has an Unsubscribe button, if you change your mind.
+        </p>
+        <p className="mt-4 text-small text-ink-2">
+          Didn’t ask for it?{" "}
+          <Link href={`/newsletter/unsubscribe?token=${encodeURIComponent(t)}`} className="link font-semibold">
+            Unsubscribe
+          </Link>
+          , and you won’t hear from us.
         </p>
         <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3">
           <Link href="/blog" className="btn btn-primary">
@@ -63,14 +72,13 @@ async function Confirm({ searchParams }: { searchParams: PageProps<"/newsletter/
 
   return (
     <>
-      <h1 className="display display-2 text-ink">Confirm your newsletter</h1>
-      <p className="lede mt-4">
-        We’ll send it to {sub.email}, with new guides from the blog and the latest tutorials from our artists.
+      <h1 className="display display-2 text-ink">Confirming your newsletter</h1>
+      <p className="lede mt-4" role="status">
+        Adding {sub.email}, for new guides from the blog and the latest looks from our artists.
       </p>
       <form action={confirmNewsletter.bind(null, t)} className="mt-8">
-        <button className="btn btn-primary btn-lg w-full sm:w-auto">Yes, send me the newsletter</button>
+        <SubmitOnOpen />
       </form>
-      <p className="mt-4 text-small text-ink-2">Didn&apos;t ask for it? Close this page, and you won&apos;t hear from us.</p>
     </>
   );
 }

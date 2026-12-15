@@ -6,26 +6,21 @@ import { all } from "@/lib/db";
 import { formatUsd } from "@/lib/money";
 import { createLook } from "@/app/actions/studio";
 import { BeforeAfter, EmptyState, PageSkeleton } from "@/components/ui";
-import type { ReviewStatus } from "@/lib/queries";
+import { BADGE_SQL } from "@/lib/badge";
 import { isFullLook, lookKindLabel } from "@/lib/look-kinds";
+import { lengthWords } from "@/lib/booking-rules";
 
-/** Where a published look stands with our team's check, as a short line under it. */
-const REVIEW: Record<ReviewStatus, { label: string; cls: string }> = {
-  waiting: { label: "Waiting for our team’s check", cls: "text-ink-2" },
-  verified: { label: "Verified", cls: "font-semibold text-sage" },
-  changes: { label: "Needs a change: open it to see our team’s note", cls: "font-semibold text-rose-700" },
-};
 
 export const metadata = { title: "Your looks" };
 
 async function Looks() {
   const user = await requireArtist("/studio/looks");
   const looks = await all<{
-    id: string; title: string; status: string; kind: string; review_status: ReviewStatus; price_cents: number; photo_before: string | null;
+    id: string; title: string; status: string; kind: string; badge: number; price_cents: number; photo_before: string | null;
     photo_front: string | null; sales: number; removed_at: string | null; held_at: string | null; ticked: number;
     sell_tutorial: number; sell_live: number; live_minutes: number | null; live_price_cents: number | null;
   }>(
-    `SELECT l.id, l.title, l.status, l.kind, l.review_status, l.price_cents, l.photo_before, l.photo_front, l.removed_at, l.held_at,
+    `SELECT l.id, l.title, l.status, l.kind, ${BADGE_SQL} AS badge, l.price_cents, l.photo_before, l.photo_front, l.removed_at, l.held_at,
             l.sell_tutorial, l.sell_live, l.live_minutes, l.live_price_cents,
             (SELECT COUNT(*) FROM purchases p WHERE p.look_id = l.id) AS sales,
             EXISTS (SELECT 1 FROM checklists c WHERE c.kind = 'tutorial' AND c.look_id = l.id AND c.video_file = l.video_file) AS ticked
@@ -39,8 +34,9 @@ async function Looks() {
         <div className="max-w-[40rem]">
           <h1 className="display display-2 text-ink">Your looks</h1>
           <p className="lede mt-4">
-            No more gatekeeping. Do a look on your own face, list every product and shade you used, and teach it as a video
-            tutorial, live, or both. Save it as a draft any time: only you see it until you publish.
+            No more gatekeeping. Each look is done on your own face: you can apply the makeup yourself, or have someone else
+            apply it on you. List every product and shade used, and teach it as a video tutorial, live, or both. Save it as a
+            draft any time: only you see it until you publish.
           </p>
         </div>
         <form action={createLook} className="shrink-0">
@@ -51,7 +47,7 @@ async function Looks() {
         {looks.length === 0 ? (
           <EmptyState
             title="No looks yet"
-            body="Start with your signature look, the one people always ask you about. Add your before and finished photos and the products, choose to teach it as a video, live or both, then publish when it's ready."
+            body="Start with your signature look, the one people always ask you about. Add your before and finished photos and the products, choose to teach it as a video, live or both, then publish when it’s ready."
           />
         ) : (
           <ul role="list" className="grid gap-x-6 gap-y-12 sm:grid-cols-2 lg:grid-cols-3">
@@ -74,11 +70,12 @@ async function Looks() {
                   ) : null}
                   {l.sell_live ? (
                     <p className="mt-1 text-small text-ink-2">
-                      Live: {l.live_minutes && l.live_price_cents ? `${l.live_minutes} minutes, ${formatUsd(l.live_price_cents)}` : "no length and price yet"}
+                      Live: {l.live_minutes && l.live_price_cents ? `${lengthWords(l.live_minutes)}, ${formatUsd(l.live_price_cents)}` : "no length and price yet"}
                     </p>
                   ) : null}
                   {!l.sell_tutorial && !l.sell_live && <p className="mt-1.5 text-small text-ink-2">Not set up yet</p>}
-                  {l.status === "published" && l.sell_tutorial ? <p className={`mt-1 text-small ${REVIEW[l.review_status].cls}`}>{REVIEW[l.review_status].label}</p> : null}
+                  {/* The Verified badge, earned by a learner's checklist (lib/badge.ts). */}
+                  {l.status === "published" && l.badge ? <p className="mt-1 text-small font-semibold text-sage">Verified</p> : null}
                   {/* On sale since before checklists began (lib/checklists.ts): it stays on sale, and its artist is asked. */}
                   {l.status === "published" && l.sell_tutorial && !l.ticked ? <p className="mt-1 text-small font-semibold text-rose-700">Tick the checklist for your video</p> : null}
                 </Link>

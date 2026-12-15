@@ -132,7 +132,7 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
     if (choice === "saved" && !still) setBurst((n) => n + 1);
     setProgress(1);
     const next = queue[1];
-    const failure = `${item.name} wasn't ${choice === "saved" ? "saved" : "passed"}: we couldn't reach Blurbule. Check your connection and try again.`;
+    const failure = `${item.name} wasn’t ${choice === "saved" ? "saved" : "passed"}: we couldn’t reach Blurbule. Check your connection and try again.`;
     // If storing the answer fails, the card comes back on top: straight away if it has already gone, or once it has
     // finished leaving if the answer failed sooner than that.
     let gone = false;
@@ -169,7 +169,7 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
       setHistory((h) => [...h, { item, choice }]);
       setLeaving(null);
       setStatus(
-        `${choice === "saved" ? `Saved ${item.name}.` : `Passed on ${item.name}.`} ${next ? `Next: ${next.name}, ${next.score}% match.` : "That's everyone for now."}`,
+        `${choice === "saved" ? `Saved ${item.name}.` : `Passed on ${item.name}.`} ${next ? `Next: ${next.name}, ${next.score}% Blurbule match.` : "That’s everyone for now."}`,
       );
     }, wait);
   }
@@ -187,7 +187,7 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
       .then((r) => {
         if ("error" in r) throw new Error(r.error);
       })
-      .catch(() => setError(`${last.item.name} is back in your matches here, but we couldn't reach Blurbule to undo it. They're still listed on your Saved page.`));
+      .catch(() => setError(`${last.item.name} is back in your deck here, but we couldn’t reach Blurbule to undo it. They’re still listed on your Saved page.`));
   }
 
   // Arrow keys: left passes, right saves, while you're on the deck (or nowhere in particular), not while typing.

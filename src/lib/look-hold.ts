@@ -3,13 +3,15 @@ import { one, run, nowIso } from "./db";
 import { notifyModeration } from "./notifications";
 import { logAdmin } from "./admin-log";
 import { REVIEW_NOTE_MAX } from "./look-kinds";
+import { lookLeftSale } from "./off-sale";
 
 // ---------------------------------------------------------------------------------------------
 // Off sale until it's fixed (the user, 2026-12-12). A tutorial must be spoken in English, with clear sound and a sharp,
 // good-quality picture. When our team's check finds one that isn't, it comes off sale while its artist fixes it:
 // learners can't find or buy it, and those who bought it keep watching. The artist uploads a better video, which brings
-// it back to our team's check (studio.reviewAgain), and once our team verifies it, it's back on sale. Unlike a takedown
-// (lib/moderation.ts), the artist can put it right.
+// it back to our team's check (studio.reviewAgain), and once our team has checked it, it's back on sale. Unlike a
+// takedown (lib/moderation.ts), the artist can put it right. Putting it back doesn't give it the Verified badge: that is
+// earned by a learner's checklist for the new video (lib/badge.ts).
 // ---------------------------------------------------------------------------------------------
 
 type HeldLook = { expert_id: string; title: string; status: string; removed_at: string | null; held_at: string | null };
@@ -31,6 +33,8 @@ export async function holdLook(lookId: string, note: string, adminId: string): P
     )).changes,
   );
   if (!done) return false;
+  // Nobody can book it now: requests waiting for an answer are declined, and checkouts closed (lib/off-sale.ts).
+  await lookLeftSale(lookId, { tellArtist: true, actorId: adminId });
   await logAdmin(adminId, "look_held", `“${l.title}” taken off sale until it’s fixed: ${words}`, { type: "look", id: lookId });
   await notifyModeration(l.expert_id, {
     title: `“${l.title}” is off sale until it’s fixed`,
@@ -41,22 +45,22 @@ export async function holdLook(lookId: string, note: string, adminId: string): P
   return true;
 }
 
-/** A look that was off sale, its fix checked and verified by our team: back on sale, with the Verified badge. */
+/** A look that was off sale, its fix checked by our team: back on sale. */
 export async function putBackOnSale(lookId: string, adminId: string): Promise<boolean> {
   const l = await lookFor(lookId);
   if (!l?.held_at || l.removed_at) return false;
   const done = Number(
     (await run(
-      `UPDATE looks SET status = 'published', held_at = NULL, review_status = 'verified', review_note = NULL, reviewed_at = ?
+      `UPDATE looks SET status = 'published', held_at = NULL, review_status = 'waiting', review_note = NULL, reviewed_at = ?
         WHERE id = ? AND held_at IS NOT NULL`,
       nowIso(), lookId,
     )).changes,
   );
   if (!done) return false;
-  await logAdmin(adminId, "look_back_on_sale", `“${l.title}” fixed, Verified and back on sale`, { type: "look", id: lookId });
+  await logAdmin(adminId, "look_back_on_sale", `“${l.title}” fixed and back on sale`, { type: "look", id: lookId });
   await notifyModeration(l.expert_id, {
     title: `“${l.title}” is back on sale`,
-    body: "Our team checked your new video: it’s Verified, and learners can find and unlock the look again.",
+    body: "Our team checked your new video, and learners can find and unlock the look again.",
     path: `/studio/looks/${lookId}`,
     lookId,
   });

@@ -24,6 +24,8 @@ import { Segmented, Stats } from "@/components/admin/Dash";
 import { CheckChip, CheckList } from "@/components/admin/CheckChip";
 import { checklistsSince, sessionChecks, tutorialCheckState, tutorialSaleChecks, verifiedBadgeState, type CheckItem } from "@/lib/admin-checklists";
 import { badgeWords } from "@/components/admin/BadgeChip";
+import { lengthShort } from "@/lib/booking-rules";
+import { cardExpiry } from "@/lib/payment-issues";
 
 export const metadata = { title: "Admin: Person" };
 
@@ -175,9 +177,9 @@ function PersonLink({ id, name, deleted, side }: { id: string; name: string; del
 /** What happened to a payment, in words. */
 function payWords(p: { status: string; refunded_cents: number | null; total_cents: number | null }) {
   if (p.status === "refunded") return p.refunded_cents && p.total_cents && p.refunded_cents < p.total_cents ? `Part refunded (${formatUsd(p.refunded_cents)})` : "Refunded";
-  if (p.status === "authorized") return "Card held, not charged yet";
+  if (p.status === "authorized") return "Card reserved, not charged yet";
   // Only a live session's card hold is let go (payments.releasePayment): declined, not answered in time, or withdrawn.
-  if (p.status === "released") return "Card hold let go, not charged";
+  if (p.status === "released") return "Card reservation released, not charged";
   if (p.refunded_cents) return `Part refunded (${formatUsd(p.refunded_cents)})`;
   return "Paid";
 }
@@ -236,7 +238,7 @@ async function SessionsTable({ rows, tz, other }: { rows: SessionRow[]; tz: stri
         <tr key={b.id}>
           <td className={`${td} whitespace-nowrap`}>
             {when(b.starts_at, tz)}
-            <span className="block text-tag text-ink-2">{b.minutes} min</span>
+            <span className="block text-tag text-ink-2">{lengthShort(b.minutes)}</span>
           </td>
           <td className={td}>
             <PersonLink id={b.other_id} name={b.other} deleted={b.other_deleted} side={other} />
@@ -496,7 +498,9 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
       {pr?.hidden_at && !pr.left_at && onSide && (
         <section aria-labelledby="hidden-h" className="card mt-4 border-rose-400 p-5 md:p-6">
           <h3 id="hidden-h" className="text-title font-semibold text-ink">Hidden from learners since {day(pr.hidden_at, tz)}</h3>
-          {pr.hidden_note && <p className="mt-1 text-small text-ink">After a report: {pr.hidden_note}</p>}
+          {pr.hidden_note && (
+            <p className="mt-1 text-small text-ink">{pr.hidden_note.startsWith("Account suspended:") ? pr.hidden_note : `After a report: ${pr.hidden_note}`}</p>
+          )}
           {pr.hidden_booking_id && (
             <p className="mt-1 text-small text-ink">
               After missing{" "}
@@ -512,12 +516,16 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
             happened, and show them again when they should be. What they owe is charged to their saved card, or comes off their next payouts if it can’t be.
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            <form action={showArtist.bind(null, p.id)}>
-              <button className="btn btn-primary btn-sm">Show them to learners again</button>
-            </form>
+            {p.suspended_at ? (
+              <p className="text-small font-medium text-ink">Their account is suspended, so they stay hidden until the suspension is lifted.</p>
+            ) : (
+              <form action={showArtist.bind(null, p.id)}>
+                <button className="btn btn-primary btn-sm">Show them to learners again</button>
+              </form>
+            )}
             {!p.deleted && (
               <a
-                href={`mailto:${p.email}?subject=${encodeURIComponent(pr.hidden_note ? "A report about your Blurbule page" : "Your missed session on Blurbule")}`}
+                href={`mailto:${p.email}?subject=${encodeURIComponent(pr.hidden_note?.startsWith("Account suspended:") ? "Your Blurbule account" : pr.hidden_note ? "A report about your Blurbule page" : "Your missed session on Blurbule")}`}
                 className="btn btn-secondary btn-sm"
               >
                 Email them
@@ -543,8 +551,11 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
               ],
               ["Live sessions coming up", String(upcoming)],
               ["Paid to", account ? `${account.method === "wise" ? "Wise account" : "US bank account"} ending ${account.account_last4}` : "No payout account yet"],
-              ["Tax form", tax ? taxWords(tax) : "Not given yet"],
-              ["Card on file", pr.card_last4 ? `${pr.card_brand ?? "Card"} ending ${pr.card_last4}${pr.card_exp ? `, expires ${pr.card_exp}` : ""}` : "None saved"],
+              ["Tax information", tax ? taxWords(tax, tz) : "Not given yet: payouts and new live bookings wait for it"],
+              // Expired, new bookings and publishing pause until a new card is saved (the user, 2026-12-15).
+              ["Card on file", pr.card_last4
+                ? `${pr.card_brand ?? "Card"} ending ${pr.card_last4}${pr.card_exp ? `, expires ${pr.card_exp}` : ""}${cardExpiry(pr.card_exp) === "expired" ? ". Expired: new bookings and publishing are paused" : ""}`
+                : "None saved, so they can’t publish looks or be booked"],
               ["Videos uploaded", a.uploads ? `${a.uploads.n} (${(a.uploads.bytes / 1e9).toFixed(2)} GB)` : "0"],
               ["Bio", pr.bio || "Not written"],
             ]}
@@ -554,7 +565,7 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
         )}
       </Block>
 
-      <Block id="tutorials" title="Tutorials" note={a.looks.length ? "Prices are the artist’s; learners pay the price plus fees" : undefined}>
+      <Block id="tutorials" title="Looks" note={a.looks.length ? "Prices are the artist’s; learners pay the price plus fees" : undefined}>
         {a.looks.length ? (
           <ul role="list" className="flex flex-col divide-y divide-line">
             {a.looks.map((l) => (
@@ -562,7 +573,7 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
             ))}
           </ul>
         ) : (
-          <Empty>No tutorials uploaded.</Empty>
+          <Empty>No looks yet.</Empty>
         )}
       </Block>
 
@@ -579,13 +590,16 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
   );
 }
 
-/** What our team can do to a tutorial as it is now (the user, 2026-12-12). One a learner bought is never deleted. */
+/**
+ * What our team can do to a tutorial as it is now (the user, 2026-12-12). One a learner bought or booked is never
+ * deleted (lib/studio lookTakenSql): they keep watching it, or keep its name and products on their session page.
+ */
 function listingChoices(l: ArtistLook): ListingChoice[] {
   if (l.left_at) return [];
   if (l.removed_at) return [{ value: "putback", label: "Put it back on sale" }];
-  if (l.held_at) return [{ value: "unhold", label: "Back on sale (fix checked, Verified)" }, { value: "takedown", label: "Take it down" }];
-  if (l.hidden_at) return [{ value: "show", label: "Show it again" }, ...(l.sold ? [] : [{ value: "delete" as const, label: "Delete the listing" }])];
-  const del = l.sold ? [] : [{ value: "delete" as const, label: "Delete the listing" }];
+  if (l.held_at) return [{ value: "unhold", label: "Back on sale (fix checked)" }, { value: "takedown", label: "Take it down" }];
+  const del = l.taken ? [] : [{ value: "delete" as const, label: "Delete the listing" }];
+  if (l.hidden_at) return [{ value: "show", label: "Show it again" }, ...del];
   if (l.status === "published")
     return [
       { value: "hide", label: "Hide it (an unpaid listing, say)" },
@@ -619,7 +633,7 @@ async function TutorialRow({ l, tz }: { l: ArtistLook; tz: string }) {
               }`
             : ""}
           {l.sell_live && l.live_price_cents
-            ? `, live ${l.live_minutes} min for ${formatUsd(l.live_price_cents)} (learners pay ${formatUsd(allInCents(l.live_price_cents))})`
+            ? `, live ${l.live_minutes ? lengthShort(l.live_minutes) : "(no length set)"} for ${formatUsd(l.live_price_cents)} (learners pay ${formatUsd(allInCents(l.live_price_cents))})`
             : ""}
         </p>
         {why && <p className="mt-2 text-small text-ink">Our note: {why}</p>}
@@ -652,7 +666,11 @@ async function TutorialRow({ l, tz }: { l: ArtistLook; tz: string }) {
         ) : (
           <Empty>{l.left_at ? "The artist deleted their profile. It stays only for the learners who bought it." : "Nothing to do."}</Empty>
         )}
-        {l.sold > 0 && !l.left_at && <p className="mt-3 text-tag text-ink-2">Bought by {l.sold} learner{l.sold === 1 ? "" : "s"}, so it can’t be deleted: they keep watching it. Take it down instead.</p>}
+        {l.sold > 0 && !l.left_at ? (
+          <p className="mt-3 text-tag text-ink-2">Bought by {l.sold} learner{l.sold === 1 ? "" : "s"}, so it can’t be deleted: they keep watching it. Take it down instead.</p>
+        ) : l.taken && !l.left_at ? (
+          <p className="mt-3 text-tag text-ink-2">Booked for a live session, so it can’t be deleted: learners keep its name and products on their session pages. Take it down instead.</p>
+        ) : null}
         {l.sell_tutorial && badge.state !== "not" ? (
           <div className="mt-5 border-t border-line pt-4">
             <p className="mb-2 text-label font-semibold text-ink">{badge.state === "removed" ? "Verified badge, removed by our team" : "Verified badge"}</p>

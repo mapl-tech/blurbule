@@ -37,7 +37,7 @@ async function checkPassword(userId: string, password: string): Promise<string |
   const row = await one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", userId);
   if (row && verifyPassword(password, row.password_hash)) return null;
   await noteAttempt(key);
-  return "That isn't your current password.";
+  return "That isn’t your current password.";
 }
 
 /**
@@ -171,7 +171,7 @@ export async function changeEmail(_prev: AccountState, formData: FormData): Prom
   const parsed = emailSchema.safeParse(formData.get("email") ?? "");
   if (!parsed.success) return { fieldErrors: { email: parsed.error.issues[0].message } };
   const email = parsed.data;
-  if (email === user.email.toLowerCase()) return { fieldErrors: { email: "That's already your email address." } };
+  if (email === user.email.toLowerCase()) return { fieldErrors: { email: "That’s already your email address." } };
   if (isSampleEmail(email) && sampleAccountsLocked()) return { fieldErrors: { email: SAMPLE_EMAIL_ERROR } };
   const wrong = await checkIdentity(user.id, String(formData.get("password") ?? ""));
   if (wrong) return (await hasPassword(user.id)) ? { fieldErrors: { password: wrong } } : { error: wrong };
@@ -193,7 +193,7 @@ export async function changePassword(_prev: AccountState, formData: FormData): P
   await endOtherSessions(user.id);
   const origin = await siteOrigin();
   after(() => sendPasswordChangedNotice(user, origin));
-  return { ok: "Password changed. You're still logged in here, and logged out everywhere else." };
+  return { ok: "Password changed. You’re still logged in here, and logged out everywhere else." };
 }
 
 /**

@@ -49,8 +49,9 @@ export function accountProblem(a: Pick<PayoutAccount, "returned_at" | "refused_a
 export const accountWords = (a: Pick<PayoutAccount, "account_type" | "account_last4"> & { method?: string | null }) =>
   `${a.method === "wise" ? "Wise" : a.account_type === "savings" ? "Savings" : "Checking"} account ending ${a.account_last4}`;
 
-/** An account's name inside a sentence: "your checking account ending 6789", but always "Wise". */
-export const inSentence = (words: string) => (words.startsWith("Wise") ? words : words.charAt(0).toLowerCase() + words.slice(1));
+/** An account's name inside a sentence: "your checking account ending 6789", but always "Wise", and "US bank account" keeps its "US". */
+export const inSentence = (words: string) =>
+  words.startsWith("Wise") || /^[A-Z]{2}/.test(words) ? words : words.charAt(0).toLowerCase() + words.slice(1);
 
 /**
  * Whether a US routing number (ABA) is real-looking: nine digits whose weighted sum is a multiple of ten
@@ -80,6 +81,7 @@ export type AccountInput = {
 export type FieldErrors = Partial<Record<keyof AccountInput, string>>;
 
 const clean = (s: string) => s.replace(/\s+/g, " ").trim();
+const letters = (w: string) => w.replace(/[^\p{L}]/gu, "").length;
 
 /** Checks what was typed, field by field, in words for the form. The details to send to Wise when it's all right. */
 export function checkAccount(input: AccountInput): { account: UsAccount; method: "bank" | "wise" } | { errors: FieldErrors } {
@@ -90,7 +92,12 @@ export function checkAccount(input: AccountInput): { account: UsAccount; method:
   const words = holderName.split(" ");
   if (!holderName) errors.holderName = "Enter the name on the account.";
   else if (/\d/.test(holderName)) errors.holderName = "A name can’t have numbers in it.";
-  else if (words.length < 2 || words.some((w) => w.replace(/[^\p{L}]/gu, "").length < 2) || holderName.length > 70) {
+  // First and last names of 2 letters or more; a middle initial ("J" or "J.") is fine between them.
+  else if (
+    words.length < 2 ||
+    words.some((w, i) => letters(w) < 2 && (i === 0 || i === words.length - 1 || !/^\p{L}\.?$/u.test(w))) ||
+    holderName.length > 70
+  ) {
     errors.holderName = "Enter the account holder’s first and last name, as the bank has them.";
   }
   const routingNumber = input.routingNumber.replace(/[\s-]/g, "");

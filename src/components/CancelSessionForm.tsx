@@ -57,7 +57,8 @@ function ActNow({ action, label, pending: busy, className }: { action: (prev: Ca
 
 /** A cancel, by either side. "withdraw": a request the artist hasn't answered yet, taken back (nothing is charged). */
 export function CancelSessionForm({ bookingId, consequence, withdraw = false, label = "Cancel session" }: { bookingId: string; consequence: string; withdraw?: boolean; label?: string }) {
-  const action = useMemo(() => cancelSession.bind(null, bookingId), [bookingId]);
+  // What this page offered goes with it: a withdraw pressed after the artist confirmed is refused, not charged.
+  const action = useMemo(() => cancelSession.bind(null, bookingId, withdraw ? "withdraw" : "cancel"), [bookingId, withdraw]);
   const copy: Copy = withdraw
     ? { open: "Withdraw request", openClass: "btn-secondary", question: "Withdraw this request?", yes: "Yes, withdraw", pending: "Withdrawing…", keep: "Keep request" }
     : { open: label, openClass: "btn-danger", question: "Cancel this session?", yes: "Yes, cancel", pending: "Cancelling…", keep: "Keep session" };
@@ -140,7 +141,7 @@ export function FreeTimesForm({ bookingId, days, artist, timezone }: { bookingId
   );
 }
 
-/** The artist picks one of the learner's times; one where they have another session is shown but can't be picked. */
+/** The artist picks one of the learner's times; one where either of them has another session is shown but can't be picked. */
 export function PickTimeForm({ bookingId, choices, timezone }: { bookingId: string; choices: { iso: string; label: string; free: boolean }[]; timezone: string }) {
   const action = useMemo(() => pickFreeTimeAction.bind(null, bookingId), [bookingId]);
   const [state, formAction, pending] = useActionState<CancelState, FormData>(action, undefined);
@@ -157,7 +158,7 @@ export function PickTimeForm({ bookingId, choices, timezone }: { bookingId: stri
           >
             <input type="radio" name="startsAt" value={c.iso} disabled={!c.free} checked={chosen === c.iso} onChange={() => setChosen(c.iso)} />
             <span className="text-body text-ink">{c.label}</span>
-            {!c.free && <span className="ml-auto text-label text-ink-2">You have another session then</span>}
+            {!c.free && <span className="ml-auto text-label text-ink-2">One of you has another session then</span>}
           </label>
         ))}
       </fieldset>

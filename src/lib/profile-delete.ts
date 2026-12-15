@@ -2,10 +2,14 @@ import "server-only";
 import { all, nowIso, one, run, tx } from "./db";
 import { deleteUnlessFacePhoto } from "./queries";
 import { formatUsd } from "./money";
-import { artistOwes, learnerOwes, settleTotal, unsentShares } from "./payments";
+import { artistOwes, learnerOwes, settleTotal, stripeClient, unsentShares } from "./payments";
 import { payoutAccount } from "./payout-account";
 import { taxReady } from "./tax";
 import { REPORT_HOURS } from "./booking-rules";
+import { DISPUTE_OPEN_SQL } from "./payouts";
+import { lookTakenSql } from "./studio";
+import { timeUp } from "./job-runs";
+import { forgetSnapshots } from "./snapshots";
 
 // Deleting a profile (the user, 2026-12-12): someone who learns and teaches can delete either profile and keep the other,
 // or delete the whole account; someone with one profile deletes the whole account. Never while something is unsettled
@@ -15,6 +19,16 @@ import { REPORT_HOURS } from "./booking-rules";
 // Stripe's fee added (createSettlement in payments.ts). Learners who bought an artist's tutorials keep watching them.
 
 export type DeleteChoice = "learner" | "artist" | "account";
+
+/**
+ * How long an artist's saved card is kept with Stripe after they delete their artist profile (the user, 2026-12-15:
+ * "Keep their card 120 days"): a learner's bank can dispute a payment for about that long, and when our team rules a
+ * dispute the artist's fault, what it cost is charged to it. Then it's taken off Stripe (forgetKeptCards).
+ */
+export const CARD_KEEP_DAYS = 120;
+
+/** What deleting an artist profile says about their card. */
+const CARD_KEPT = `Your saved card is kept with Stripe for ${CARD_KEEP_DAYS} days, in case a learner’s bank disputes a payment late, then removed.`;
 
 /** Something to sort out before deleting, in the person's words: where to do it, or the amount they can pay now. */
 export type Blocker = { text: string; href?: string; linkText?: string; settle?: { owed: number; total: number } };
@@ -31,12 +45,12 @@ export function deleteWords(user: { learns: boolean; teaches: boolean; role: str
   return choice === "learner"
     ? { title: "My learner profile", detail: "The tutorials you’ve unlocked, recordings of the sessions you took, your saved artists and your matches. Your artist profile stays as it is, with your face photo." }
     : choice === "artist"
-      ? { title: "My artist profile", detail: "Your bio, hours, payout details and any tutorials nobody has bought. Learners keep the tutorials they bought from you. Your learner profile stays as it is, with your face photo." }
+      ? { title: "My artist profile", detail: `Your bio, hours, payout details and any looks nobody has bought or booked. Learners keep the tutorials they bought from you. ${CARD_KEPT} Your learner profile stays as it is, with your face photo.` }
       : both
-        ? { title: "My whole account", detail: "Both profiles and your sign-in. Records of payments are kept without your name, because we have to keep them for accounting." }
+        ? { title: "My whole account", detail: `Both profiles and your sign-in. Records of payments are kept without your name, because we have to keep them for accounting. ${CARD_KEPT}` }
         : user.teaches
-          ? { title: "My account", detail: "Deletes your face photo, your artist profile, hours and payout details, and any tutorials nobody has bought. Learners keep the tutorials they bought from you. Records of payments and payouts are kept without your name, because we have to keep them for accounting." }
-          : { title: "My account", detail: "Deletes your face profile and photos, your unlocked tutorials, recordings of your live sessions, your saved artists and your notifications. Records of your payments are kept without your name, because we have to keep them for accounting." };
+          ? { title: "My account", detail: `Deletes your face photo, your artist profile, hours and payout details, and any looks nobody has bought or booked. Learners keep the tutorials they bought from you. Records of payments and payouts are kept without your name, because we have to keep them for accounting. ${CARD_KEPT}` }
+          : { title: "My account", detail: "Deletes your face profile and photo, your unlocked tutorials, recordings of your live sessions, your saved artists and your notifications. Records of your payments are kept without your name, because we have to keep them for accounting." };
 }
 
 /** "Mon, Dec 15", in their time zone. */
@@ -63,6 +77,10 @@ export async function learnerBlockers(userId: string, timezone: string): Promise
   if (await one("SELECT 1 FROM problem_reports WHERE user_id = ? AND status = 'open'", userId)) {
     out.push({ text: "Our team is still looking into a problem you reported. You can delete once it’s settled, usually within 2 working days." });
   }
+  // Their bank is disputing a payment of theirs: what it comes to may be theirs to pay.
+  if (await one(`SELECT 1 FROM disputes d JOIN payments p ON p.id = d.payment_id WHERE p.user_id = ? AND ${DISPUTE_OPEN_SQL}`, userId)) {
+    out.push({ text: "Your bank is disputing a payment you made on Blurbule. You can delete once the dispute is settled." });
+  }
   // What they owe after a bank dispute our team ruled wasn't valid.
   const owes = await learnerOwes(userId);
   if (owes > 0) out.push({ text: `You owe Blurbule ${formatUsd(owes)} after a bank dispute. Pay it on your Payments page first.`, href: "/payments", linkText: "Payments" });
@@ -87,14 +105,33 @@ export async function artistBlockers(userId: string, timezone: string): Promise<
       linkText: "Live sessions",
     });
   }
+  // A learner's problem report, a fix our team asked for, or a learner's bank dispute about one of their sales, not
+  // settled: what it comes to may be theirs to pay.
+  const fix = await one<{ look_id: string; title: string | null; due_at: string }>(
+    `SELECT f.look_id, l.title, f.due_at FROM fix_requests f JOIN payments p ON p.id = f.payment_id LEFT JOIN looks l ON l.id = f.look_id
+      WHERE p.expert_id = ? AND f.closed_at IS NULL ORDER BY f.due_at LIMIT 1`,
+    userId,
+  );
+  if (fix) {
+    out.push({
+      text: `Our team asked you to fix “${fix.title ?? "a tutorial"}” by ${fmtDay(fix.due_at, timezone)}. You can delete once that’s settled.`,
+      href: `/studio/looks/${fix.look_id}`,
+      linkText: "Open the look",
+    });
+  } else if (await one("SELECT 1 FROM problem_reports r JOIN payments p ON p.id = r.payment_id WHERE p.expert_id = ? AND r.status = 'open'", userId)) {
+    out.push({ text: "A learner reported a problem with one of your sales, and our team is still looking into it. You can delete once it’s settled, usually within 2 working days." });
+  }
+  if (await one(`SELECT 1 FROM disputes d JOIN payments p ON p.id = d.payment_id WHERE p.expert_id = ? AND ${DISPUTE_OPEN_SQL}`, userId)) {
+    out.push({ text: "A learner’s bank is disputing a payment for one of your sales. You can delete once the dispute is settled." });
+  }
   const owes = await artistOwes(userId);
   if (owes > 0) {
     out.push({
-      text: `You owe Blurbule ${formatUsd(owes)}: fees for sessions you cancelled or didn’t join, or refunds that were your fault. Pay it by card to delete now.`,
+      text: `You owe Blurbule ${formatUsd(owes)}: fees for sessions you cancelled or didn’t join, or refunds and bank disputes that were your fault. Pay it by card to delete now.`,
       settle: { owed: owes, total: settleTotal(owes) },
     });
   } else {
-    // Shares not sent yet (in their 72 hours, on hold, or waiting for their account or tax form), and payouts on their way.
+    // Shares not sent yet (in their 72 hours, on hold, or waiting for their account or tax information), and payouts on their way.
     const sending = (await one<{ c: number }>(
       "SELECT COALESCE(SUM(amount_cents), 0) AS c FROM payouts WHERE expert_id = ? AND (status = 'sending' OR (status = 'failed' AND settled_at IS NULL))",
       userId,
@@ -106,8 +143,8 @@ export async function artistBlockers(userId: string, timezone: string): Promise<
       const how = !account
         ? "Add the account to send it to on your Payouts page."
         : !tax
-          ? "Sign your tax form on your Payouts page so we can send it."
-          : `Each sale is sent ${REPORT_HOURS} hours after it, unless the learner reports a problem.`;
+          ? "Add your tax information on your Payouts page so we can send it."
+          : `Each sale is sent ${REPORT_HOURS} hours after it (for a live session, after it ends and you’ve sent its checklist), unless the learner reports a problem.`;
       out.push({
         text: `Blurbule still has ${formatUsd(total)} to send you. ${how} You can delete once it has all gone out.`,
         ...(!account || !tax ? { href: "/studio/payouts", linkText: "Payouts" } : { href: "/studio/earnings", linkText: "Earnings" }),
@@ -157,13 +194,14 @@ async function removeLearnerSide(userId: string) {
 }
 
 /**
- * Deletes the artist side. Looks nobody bought go, with their photos and videos. Looks learners bought stay for them,
- * off sale for good (left_at); the profile row stays too, emptied and hidden, so those looks still say who made them.
- * Booked sessions in the past, payments and the ledger are kept for the records.
+ * Deletes the artist side. Looks nobody bought or booked go, with their photos and videos. Looks learners bought or
+ * booked (lookTakenSql) stay for them, off sale for good (left_at); the profile row stays too, emptied and hidden, so
+ * those looks still say who made them. Booked sessions in the past, payments and the ledger are kept for the records,
+ * and their saved card for CARD_KEEP_DAYS.
  */
 async function removeArtistSide(userId: string, now: string) {
   const looks = await all<{ id: string; sold: number; photo_before: string | null; photo_front: string | null; photo_left: string | null; photo_right: string | null; video_file: string | null }>(
-    `SELECT l.id, EXISTS (SELECT 1 FROM purchases p WHERE p.look_id = l.id) AS sold, l.photo_before, l.photo_front, l.photo_left, l.photo_right, l.video_file
+    `SELECT l.id, ${lookTakenSql("l.id")} AS sold, l.photo_before, l.photo_front, l.photo_left, l.photo_right, l.video_file
        FROM looks l WHERE l.expert_id = ?`,
     userId,
   );
@@ -178,7 +216,11 @@ async function removeArtistSide(userId: string, now: string) {
       userId, userId, userId,
     )).map((r) => r.id),
   ].flatMap((id) => (id ? [id] : []));
-  for (const l of unsold) await run("DELETE FROM looks WHERE id = ?", l.id);
+  for (const l of unsold) {
+    // Versions kept for checkouts that were never finished go with it (lib/snapshots.ts).
+    await forgetSnapshots(l.id, [l.photo_before, l.photo_front, l.photo_left, l.photo_right]);
+    await run("DELETE FROM looks WHERE id = ?", l.id);
+  }
   await run("UPDATE looks SET status = 'draft', left_at = ? WHERE expert_id = ? AND left_at IS NULL", now, userId);
   await run("DELETE FROM face_profiles WHERE user_id = ? AND side = 'artist'", userId);
   await run("DELETE FROM available_hours WHERE expert_id = ?", userId);
@@ -195,17 +237,49 @@ async function removeArtistSide(userId: string, now: string) {
     `UPDATE expert_profiles SET bio = '', years_experience = 0, specialties = '[]', verified = 0, verified_at = NULL,
             live_enabled = 0, live_minutes = NULL, live_price_cents = NULL, payout_country = NULL, payout_status = 'none',
             paypal_email = NULL, payout_bank = NULL, payout_due = NULL, payout_synced_at = NULL,
-            card_pm_id = NULL, card_brand = NULL, card_last4 = NULL, card_exp = NULL, card_saved_at = NULL,
+            card_keep_until = CASE WHEN card_pm_id IS NULL THEN NULL ELSE ? END,
             hidden_at = COALESCE(hidden_at, ?), left_at = ?
       WHERE user_id = ?`,
-    now, now, userId,
+    new Date(Date.parse(now) + CARD_KEEP_DAYS * 86_400_000).toISOString(), now, now, userId,
   );
-  // Where they were paid (their signed tax form is kept as long as tax law requires).
+  // Where they were paid (their tax information is kept as long as tax law requires).
   await run("DELETE FROM payout_accounts WHERE expert_id = ?", userId);
   // Checkouts learners hadn't finished for this artist, and any settling-up not paid.
   await run("UPDATE payments SET status = 'expired' WHERE expert_id = ? AND status = 'pending' AND (provider_ref IS NULL OR provider_ref NOT LIKE 'ppc:%')", userId);
   await run("UPDATE bookings SET status = 'expired' WHERE expert_id = ? AND status = 'pending_payment'", userId);
   return files;
+}
+
+/**
+ * Cards kept after an artist deleted their profile whose CARD_KEEP_DAYS are up (or only `expertId`'s): taken off Stripe
+ * and forgotten. Run by the scheduled jobs; each goes ahead if one before it fails.
+ */
+export async function forgetKeptCards(expertId?: string) {
+  const due = await all<{ user_id: string; card_pm_id: string | null }>(
+    `SELECT user_id, card_pm_id FROM expert_profiles WHERE card_keep_until IS NOT NULL AND card_keep_until <= ?${expertId ? " AND user_id = ?" : ""}
+      ORDER BY card_keep_until LIMIT 20`,
+    nowIso(), ...(expertId ? [expertId] : []),
+  );
+  const stripe = stripeClient();
+  for (const c of due) {
+    if (timeUp()) break;
+    try {
+      // A card saved with the test card form (test_pm_…) was never with Stripe.
+      if (stripe && c.card_pm_id && !c.card_pm_id.startsWith("test_")) {
+        await stripe.paymentMethods.detach(c.card_pm_id).catch((err: { code?: string; message?: string }) => {
+          // Taken off already (by Stripe, or a run before this one stopped half way).
+          if (err.code !== "resource_missing" && !/not attached/i.test(err.message ?? "")) throw err;
+        });
+      }
+      await run(
+        `UPDATE expert_profiles SET card_pm_id = NULL, card_brand = NULL, card_last4 = NULL, card_exp = NULL, card_saved_at = NULL, card_keep_until = NULL
+          WHERE user_id = ? AND card_keep_until IS NOT NULL`,
+        c.user_id,
+      );
+    } catch (err) {
+      console.error(`[profile delete] Removing artist ${c.user_id}'s kept card failed; trying again with the next run.`, err);
+    }
+  }
 }
 
 /** Ends the profile they chose to delete, or the whole account. Check blockersFor first: this doesn't. */
@@ -228,12 +302,14 @@ export async function deleteProfile(userId: string, choice: DeleteChoice) {
       return f;
     }
     const f = [...(user.learns ? await removeLearnerSide(userId) : []), ...(user.teaches ? await removeArtistSide(userId, now) : [])];
-    // Any other photo they uploaded that nothing uses. Tutorial videos and look photos learners kept stay, as do session
-    // recordings, which belong to the learner who took the session.
+    // Any other photo they uploaded that nothing uses. Tutorial videos and look photos learners kept stay (with photos
+    // since replaced that a learner's version of a look still shows, lib/snapshots.ts), as do session recordings, which
+    // belong to the learner who took the session.
     f.push(
       ...(await all<{ id: string }>(
         `SELECT id FROM files f WHERE f.owner_id = ? AND f.kind != 'recording'
-            AND NOT EXISTS (SELECT 1 FROM looks l WHERE f.id IN (l.photo_before, l.photo_front, l.photo_left, l.photo_right, l.video_file))`,
+            AND NOT EXISTS (SELECT 1 FROM looks l WHERE f.id IN (l.photo_before, l.photo_front, l.photo_left, l.photo_right, l.video_file))
+            AND NOT EXISTS (SELECT 1 FROM look_snapshots s WHERE f.id IN (s.photo_before, s.photo_front))`,
         userId,
       )).map((r) => r.id),
     );

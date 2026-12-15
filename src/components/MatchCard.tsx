@@ -42,7 +42,7 @@ export function MatchCard({ m, owned = 0, scored = true }: { m: Match; owned?: n
               <span className="font-semibold text-ink tabular-nums">{formatAllIn(m.min_price)}</span>
             </>
           )}
-          {m.live_enabled ? ", live sessions too" : ""}
+          {m.live_enabled ? (m.min_price !== null ? ", live sessions too" : ", live sessions only") : ""}
         </p>
         {owned > 0 && (
           <p className="mt-2 inline-flex items-center gap-1.5 text-label font-semibold text-sage">

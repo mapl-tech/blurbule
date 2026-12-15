@@ -4,7 +4,7 @@ import { suspendedNote } from "@/lib/admin-moderate";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { one } from "@/lib/db";
-import { authorizePayment, createPayment, createSettlement, getPayment, fulfillPayment, failPayment, learnerOwes } from "@/lib/payments";
+import { authorizePayment, createPayment, createSettlement, failPayment, fulfillPayment, getPayment, learnerOwes, needsTaxPlace } from "@/lib/payments";
 import { formatUsd } from "@/lib/money";
 import { run, nowIso } from "@/lib/db";
 import { logEvent } from "@/lib/events";
@@ -20,9 +20,11 @@ import {
   pickFreeTime,
   rescheduleBooking,
   sendFreeTimes,
+  expireLapsedHold,
   BookingError,
 } from "@/lib/bookings";
 import { getLook, hasPurchased } from "@/lib/queries";
+import { snapshotLook } from "@/lib/snapshots";
 
 export async function buyLook(lookId: string, formData: FormData) {
   const user = await requireUser(["learner"], `/looks/${lookId}`);
@@ -41,6 +43,20 @@ export async function buyLook(lookId: string, formData: FormData) {
   // Suspended by our team: the look page says so (lib/admin-moderate.ts).
   if (await suspendedNote(user.id)) redirect(`/looks/${lookId}`);
 
+  // A checkout they already have open for it (another tab, or Back and Buy again), at today's price, is the one they
+  // pay: two open at once could both be paid (payments.markPaid gives the second back, but better not to take it).
+  const open = await one<{ id: string }>(
+    `SELECT id FROM payments WHERE user_id = ? AND kind = 'video' AND ref_id = ? AND status = 'pending' AND price_cents = ?
+        AND (provider_ref IS NULL OR provider_ref <> 'card-on-file') AND created_at > ? ORDER BY created_at DESC LIMIT 1`,
+    user.id, look.id, look.price_cents, new Date(Date.now() - 23 * 3_600_000).toISOString(),
+  );
+  // The look as it is now is what they're buying (lib/snapshots.ts): kept with the payment, and brought up to date on
+  // a checkout they open again, since they've just seen it as it is now.
+  const snapshotId = await snapshotLook(look.id);
+  if (open) {
+    await run("UPDATE payments SET snapshot_id = ? WHERE id = ? AND status = 'pending'", snapshotId, open.id);
+    redirect(`/checkout/${open.id}`);
+  }
   const payment = await createPayment({
     userId: user.id,
     expertId: look.expert_id,
@@ -48,6 +64,7 @@ export async function buyLook(lookId: string, formData: FormData) {
     refId: look.id,
     priceCents: look.price_cents,
     instantAccess: true,
+    snapshotId,
   });
   // Paid on Blurbule's own checkout page, by card (Stripe's form).
   redirect(`/checkout/${payment.id}`);
@@ -115,15 +132,18 @@ export type CheckoutState = { error?: string } | undefined;
 export async function payWithTestCard(paymentId: string, _prev: CheckoutState, formData: FormData): Promise<CheckoutState> {
   const user = await requireUser();
   const p = await getPayment(paymentId);
-  if (!p || p.user_id !== user.id || p.provider !== "test") return { error: "This checkout isn't available." };
+  if (!p || p.user_id !== user.id || p.provider !== "test") return { error: "This checkout isn’t available." };
+  if (needsTaxPlace(p)) return { error: "Tell us where you live first, for sales tax." };
   if (p.status !== "pending") {
     return {
-      error: p.status === "paid" ? "You've already paid for this." : p.status === "authorized" ? "You've already sent this request." : "This checkout has expired. Please start again.",
+      error: p.status === "paid" ? "You’ve already paid for this." : p.status === "authorized" ? "You’ve already sent this request." : "This checkout has expired. Please start again.",
     };
   }
   if (p.kind === "live") {
+    // Its PAYMENT_HOLD_MINUTES are up: the time is let go now, and can't be paid for (2026-12-15).
+    const lapsed = await expireLapsedHold(p.ref_id);
     const b = await one<{ status: string }>("SELECT status FROM bookings WHERE id = ?", p.ref_id);
-    if (b?.status !== "pending_payment") return { error: "This time slot is no longer reserved for you. Please choose a time again." };
+    if (lapsed || b?.status !== "pending_payment") return { error: "This time slot is no longer reserved for you. Please choose a time again." };
   }
 
   const card = String(formData.get("card") ?? "").replace(/\s/g, "");
@@ -179,11 +199,15 @@ export async function askToMoveSession(bookingId: string, _prev: CancelState): P
   redirect(`/sessions/${bookingId}?asked=1`);
 }
 
-export async function cancelSession(bookingId: string, _prev: CancelState): Promise<CancelState> {
+/**
+ * `intent`: what the page offered, "withdraw" a request or "cancel" a booked session: a withdraw from a page shown before
+ * the artist confirmed is refused, never turned into a paid cancellation (bookings.cancelBooking).
+ */
+export async function cancelSession(bookingId: string, intent: string, _prev: CancelState): Promise<CancelState> {
   const user = await requireUser();
   let result;
   try {
-    result = await cancelBooking(bookingId, user.id);
+    result = await cancelBooking(bookingId, user.id, intent === "withdraw" ? "withdraw" : "cancel");
   } catch (err) {
     if (err instanceof BookingError) return { error: err.message };
     throw err;

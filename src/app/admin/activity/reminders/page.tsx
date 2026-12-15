@@ -60,7 +60,9 @@ type Show = keyof typeof SHOW;
 function state(r: Row): { label: string; tone: string } {
   if (r.status === "sent" && r.provider !== "log") return { label: "Sent", tone: "bg-sage-soft text-sage" };
   if (r.status === "failed") return { label: "Turned down by the email service", tone: "bg-danger-soft text-danger" };
-  if (r.status === "sent" || r.status === "not_sent") return { label: "Not sent: no email service", tone: "bg-amber-soft text-amber" };
+  if (r.status === "not_sent") return { label: "Not sent: no email service", tone: "bg-amber-soft text-amber" };
+  // Kept in the server log instead: no service yet, a sample or test address, or held back on a test copy (EMAIL_ONLY_TO).
+  if (r.status === "sent") return { label: "Not sent: server log only", tone: "bg-amber-soft text-amber" };
   return { label: "No copy kept", tone: "bg-paper-2 text-ink-2" };
 }
 
@@ -213,7 +215,7 @@ async function AdminReminders({ searchParams }: { searchParams: PageProps<"/admi
           {
             label: "Didn’t go",
             value: String(stat.unsent),
-            note: stat.unsent ? "Turned down, or no email service set up" : "Every one reached the email service",
+            note: stat.unsent ? "Turned down, or never reached the email service" : "Every one reached the email service",
             tone: stat.unsent ? "warn" : undefined,
             href: stat.unsent ? href({ show: "unsent", kind: null, q: "" }) : undefined,
           },

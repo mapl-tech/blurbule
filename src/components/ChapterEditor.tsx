@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useActionForm } from "./useActionForm";
+import { useEditChecklist } from "./EditChecklist";
 import { noteVideoLength, saveChapters, type FormState } from "@/app/actions/studio";
 import { CHAPTER_TITLE_MAX, MIN_CHAPTER_GAP, parseVideoTime, videoTime } from "@/lib/video";
 import { StoredVideo } from "./StoredVideo";
@@ -56,7 +57,9 @@ export function ChapterEditor({
   }
 
   const action = useMemo(() => saveChapters.bind(null, lookId), [lookId]);
-  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined);
+  // On a tutorial on sale, the checklist comes first (EditChecklist.tsx).
+  const ask = useEditChecklist();
+  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask("Save timestamps")));
 
   // A chapter just added gets the cursor in its name.
   useEffect(() => {

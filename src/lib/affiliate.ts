@@ -187,23 +187,23 @@ export function cleanProductUrl(input: string): CleanResult {
   try {
     url = new URL(input.trim());
   } catch {
-    return { ok: false, error: "That isn't a valid web address. Paste the full product page link, starting with https://." };
+    return { ok: false, error: "That isn’t a valid web address. Paste the full product page link, starting with https://." };
   }
   if (url.protocol === "http:") url.protocol = "https:";
   if (url.protocol !== "https:") return { ok: false, error: "Only https:// product page links are accepted." };
 
   const host = url.hostname.toLowerCase().replace(/^www\./, "");
-  if (!looksPublic(url)) return { ok: false, error: "That isn't a store's web page. Paste the product page link from the store's website." };
+  if (!looksPublic(url)) return { ok: false, error: "That isn’t a store’s web page. Paste the product page link from the store’s website." };
   if (NOT_A_STORE_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) {
     return {
       ok: false,
-      error: "That's a social media, messaging or booking page, not a store. Paste the product's page from a store that sells it.",
+      error: "That’s a social media, messaging or booking page, not a store. Paste the product’s page from a store that sells it.",
     };
   }
   if (REDIRECT_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) {
     return {
       ok: false,
-      error: "Shortened and affiliate links aren't accepted. Open the product and paste its full page address from the store.",
+      error: "Shortened and affiliate links aren’t accepted. Open the product and paste its full page address from the store.",
     };
   }
   const retailer = RETAILERS.find((r) => r.domains.some((d) => host === d || host.endsWith(`.${d}`))) ?? null;
@@ -243,7 +243,7 @@ export function cleanProductUrl(input: string): CleanResult {
   if (retailer.id === "amazon") {
     // Canonical Amazon product URL: /dp/ASIN with no parameters at all.
     const asin = url.pathname.match(/\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})/i)?.[1];
-    if (!asin) return { ok: false, error: "That Amazon link isn't a product page. Open the product itself and copy its address." };
+    if (!asin) return { ok: false, error: "That Amazon link isn’t a product page. Open the product itself and copy its address." };
     removedAffiliate = url.searchParams.has("tag") || /\/ref=/.test(url.pathname);
     return { ok: true, cleanUrl: `https://${url.hostname}/dp/${asin.toUpperCase()}`, store: retailer, retailer, removedAffiliate };
   }
@@ -439,18 +439,18 @@ export async function checkProductPage(cleanUrl: string, store: Store, item: { b
   try {
     opened = await openPublic(cleanUrl);
   } catch {
-    return { status: "unreachable", detail: "The store didn't respond. We'll try again automatically.", pageTitle: null };
+    return { status: "unreachable", detail: "The store didn’t respond. We’ll try again automatically.", pageTitle: null };
   }
-  if (opened === "private") return { status: "not_found", detail: "That link doesn't lead to a public web page. Paste the product page from the store's website.", pageTitle: null };
-  if (opened === "missing") return { status: "not_found", detail: "We couldn't find that website. Check the link.", pageTitle: null };
-  if (opened === "loop") return { status: "unreachable", detail: "The store kept redirecting the page. We'll try again automatically.", pageTitle: null };
+  if (opened === "private") return { status: "not_found", detail: "That link doesn’t lead to a public web page. Paste the product page from the store’s website.", pageTitle: null };
+  if (opened === "missing") return { status: "not_found", detail: "We couldn’t find that website. Check the link.", pageTitle: null };
+  if (opened === "loop") return { status: "unreachable", detail: "The store kept redirecting the page. We’ll try again automatically.", pageTitle: null };
   const { res } = opened;
 
   if (res.status === 404 || res.status === 410) {
-    return { status: "not_found", detail: "The store says this page doesn't exist. Check the link, or paste the product's current page.", pageTitle: null };
+    return { status: "not_found", detail: "The store says this page doesn’t exist. Check the link, or paste the product’s current page.", pageTitle: null };
   }
   if (!res.ok) {
-    return { status: "unreachable", detail: "The store didn't let us check this page just now. We'll try again automatically.", pageTitle: null };
+    return { status: "unreachable", detail: "The store didn’t let us check this page just now. We’ll try again automatically.", pageTitle: null };
   }
 
   // A store Blurbule lists has to stay on its own domains. Any other may send the link on to another site (its shop in
@@ -464,7 +464,7 @@ export async function checkProductPage(cleanUrl: string, store: Store, item: { b
   const html = (await res.text()).slice(0, 1_500_000);
   const { title, siteName, text } = extractPageIdentity(html);
   if (!text.trim() || BLOCK_PATTERNS.test(title)) {
-    return { status: "unreachable", detail: `${siteName || store.name} showed a bot check instead of the product. We'll try again automatically.`, pageTitle: title || null };
+    return { status: "unreachable", detail: `${siteName || store.name} showed a bot check instead of the product. We’ll try again automatically.`, pageTitle: title || null };
   }
 
   const pageTokens = new Set(tokens(text));
@@ -486,7 +486,7 @@ export async function checkProductPage(cleanUrl: string, store: Store, item: { b
   const missing = !brandOk ? `the brand “${item.brand}”` : `the product name “${item.name}”`;
   return {
     status: "mismatch",
-    detail: `The page${title ? ` (“${title.slice(0, 90)}”)` : ""} doesn't mention ${missing}. Check that the link and the item details describe the same product.`,
+    detail: `The page${title ? ` (“${title.slice(0, 90)}”)` : ""} doesn’t mention ${missing}. Check that the link and the item details describe the same product.`,
     ...found,
   };
 }
@@ -508,8 +508,69 @@ export async function staleProductIds(lookId: string): Promise<string[]> {
 /** What a link says once someone at Blurbule has opened it by hand (the store turned the automatic check away). */
 export const HAND_CHECKED = {
   verified: "Checked by Blurbule: the page matches this product.",
-  mismatch: "Checked by Blurbule: this link goes to a different product. Paste the store's page for the exact product and shade.",
+  mismatch: "Checked by Blurbule: this link goes to a different product. Paste the store’s page for the exact product and shade.",
 } as const;
+
+/** A link accepted from its own words (linkNamesProduct), and one left for our team to open by hand. */
+export const LINK_NAMED = "Checked from its link: the store didn’t let us open the page, but the link names this product. Make sure it’s for the right shade.";
+export const TEAM_WILL_CHECK = "The store didn’t let us open this page, so our team will check the link by hand. You can still publish. Learners get the link once it’s checked.";
+
+/**
+ * For a store that won't let the checker open its pages (Sephora's product pages, say), or doesn't answer: whether the
+ * link's own words name the product, as most stores put its name in the address
+ * (…/product/triclone-skin-tech-medium-coverage-foundation-with-fermented-arnica-P502185). Loose on purpose (the user,
+ * 2026-12-15: "not super stringent"): half the words of the product's name, the brand not needed, plurals and small
+ * words left out. The shade can't be told from it.
+ */
+export function linkNamesProduct(url: string, item: { name: string }) {
+  let path: string;
+  try {
+    path = decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+  const stem = (t: string) => (t.length > 3 && t.endsWith("s") ? t.slice(0, -1) : t);
+  const inLink = new Set(tokens(path).map(stem));
+  const name = [...new Set(tokens(item.name).map(stem))];
+  return name.length > 0 && name.filter((t) => inLink.has(t)).length >= Math.ceil(name.length / 2);
+}
+
+/**
+ * Links our team is to open by hand (the Affiliates page): the store turned the check away and the link's words didn't
+ * name the product. In looks still on the site, drafts too, as the artist may be about to publish. `p` and `l`: the
+ * product and its look.
+ */
+export const LINK_TO_CHECK_SQL = `p.verify_status = 'unreachable' AND p.clean_url IS NOT NULL AND p.checked_at IS NOT NULL
+  AND p.verify_detail LIKE '${TEAM_WILL_CHECK.replace(/'/g, "''")}%'
+  AND l.removed_at IS NULL AND l.left_at IS NULL`;
+
+/**
+ * Someone at Blurbule has opened a link the checker couldn't (the user, 2026-12-15): it's the product the artist named,
+ * or a different one. Settles every link to that page for that product still waiting, in any look, keeping the note
+ * that a code was taken out. Null if it was settled already. Returns the looks it was in, to tell their artists.
+ */
+export async function settleByHand(productId: string, verdict: "verified" | "mismatch") {
+  const p = await one<{ clean_url: string; brand: string; name: string; shade: string | null }>(
+    "SELECT clean_url, brand, name, shade FROM look_products WHERE id = ? AND verify_status = 'unreachable' AND clean_url IS NOT NULL",
+    productId,
+  );
+  if (!p) return null;
+  const rows = await all<{ id: string; look_id: string; verify_detail: string | null }>(
+    `SELECT id, look_id, verify_detail FROM look_products WHERE ${SAME_PAGE_AND_PRODUCT} AND verify_status = 'unreachable'`,
+    p.clean_url, p.brand, p.name, p.shade,
+  );
+  let settled = 0;
+  for (const r of rows) {
+    const note = r.verify_detail?.includes(AFFILIATE_NOTE_MARK) ? AFFILIATE_REMOVED_NOTE : "";
+    settled += Number(
+      (await run(
+        "UPDATE look_products SET verify_status = ?, verify_detail = ?, checked_at = ? WHERE id = ? AND verify_status = 'unreachable'",
+        verdict, HAND_CHECKED[verdict] + note, nowIso(), r.id,
+      )).changes,
+    );
+  }
+  return settled ? { product: p, looks: [...new Set(rows.map((r) => r.look_id))] } : null;
+}
 
 /** Added to a link's status when an affiliate, referral or discount code was taken out of it. */
 export const AFFILIATE_REMOVED_NOTE = " Any affiliate, referral or discount code was taken out of the link.";
@@ -546,6 +607,12 @@ export async function verifyStoredProduct(productId: string) {
       cleaned.cleanUrl, p.brand, p.name, p.shade, p.id,
     );
     if (seen) outcome = { status: seen.verify_status, detail: HAND_CHECKED[seen.verify_status], pageTitle: null };
+    // Or the link's own words name the product: then it's accepted (the user, 2026-12-15). If not, our team opens it by
+    // hand (LINK_TO_CHECK_SQL), and the look can be published meanwhile; it's tried again when the look is next opened,
+    // at most every 6 hours (staleProductIds), in case the store lets us in. A link the store turned away before this
+    // rule isn't on our team's list: its next check reads its words first.
+    else if (linkNamesProduct(cleaned.cleanUrl, p)) outcome = { status: "verified", detail: LINK_NAMED, pageTitle: null };
+    else outcome = { ...outcome, detail: TEAM_WILL_CHECK };
   }
   // A store Blurbule doesn't list that sent the link on to another site, or any link that picked up a code on its way:
   // learners get where it really goes, less any tracking, so a redirect never carries anyone's code.

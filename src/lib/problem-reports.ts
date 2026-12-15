@@ -4,12 +4,13 @@ import { formatUsd } from "./money";
 import { notifyPayout } from "./notifications";
 import { mailTeamAlert } from "./mails";
 import { FIX_HOURS, REPORT_HOURS } from "./booking-rules";
-import { getPayment, reportWindowEnd, shareLeft, staffRefund, describePayment, type Payment } from "./payments";
+import { getPayment, reportWindowEnd, shareLeft, staffRefund, describePayment, paymentWords, type Payment } from "./payments";
 import { PROBLEM_REASONS, problemReasonLabel } from "./problem-reasons";
 import { logAdmin } from "./admin-log";
 import { closeFix, fixForReport, lapsedFixes, requestFix, tidyNote } from "./fixes";
 import { logEvent } from "./events";
 import { timeUp } from "./job-runs";
+import { sessionEnd } from "./bookings";
 
 // ---------------------------------------------------------------------------------------------
 // Problem reports (the user, 2026-12-12): a learner has REPORT_HOURS after buying a tutorial, or after a live session, to
@@ -20,8 +21,9 @@ import { timeUp } from "./job-runs";
 //
 // Every report comes to our team first (the user, 2026-12-12). For a tutorial that's incomplete, or not what its page
 // described, our team can give the artist FIX_HOURS to fix it (askArtistToFix, lib/fixes.ts): they upload a new video
-// and tell us it's ready, and our team checks it and decides. With no answer in time, the learner is refunded in full,
-// the artist isn't paid for the sale and owes the card payment's cost (expireReportFixes).
+// and tell us it's ready, and our team checks it and decides. With no answer in time, nothing happens by itself (the
+// user, 2026-12-13: the site never decides on its own): both are told, and our team decides (expireReportFixes). If the
+// learner is refunded, the artist isn't paid for the sale and owes the card payment's cost.
 // ---------------------------------------------------------------------------------------------
 
 export type ProblemReport = {
@@ -45,23 +47,24 @@ type Result = { ok: true } | { error: string };
 /** Someone's first name, as the site shows it. */
 const firstName = async (userId: string, fallback: string) => (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", userId))?.name ?? fallback;
 const lookTitle = async (p: Payment) => (p.kind === "video" ? (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title : undefined);
-/** "a tutorial", lower-cased from describePayment for the middle of a sentence. */
-const saleWords = async (p: Payment) => {
-  const what = await describePayment(p);
-  return { what, sale: `${what.charAt(0).toLowerCase()}${what.slice(1)}` };
-};
+/** "Tutorial: Soft glam" for our team, and "the tutorial “Soft glam”" for the middle of a sentence to the learner or artist. */
+const saleWords = async (p: Payment) => ({ what: await describePayment(p), sale: await paymentWords(p) });
 
 /**
  * When a learner's time to report a problem with a payment ends: REPORT_HOURS after buying a tutorial, or after their
- * session ended. Null while a session hasn't happened yet, or when there's nothing to report (refunded, not theirs).
+ * session ended (later than booked if the artist ran over to finish the look, as the artist's pay waits: bookings.ts).
+ * Null while a session hasn't happened yet, or when there's nothing to report (refunded, not theirs).
  */
 export async function reportDeadline(p: Payment): Promise<string | null> {
   if (p.status !== "paid" || !p.paid_at) return null;
   if (p.kind === "video") return reportWindowEnd(p.paid_at);
   if (p.kind !== "live") return null;
-  const b = await one<{ status: string; ends_at: string }>("SELECT status, ends_at FROM bookings WHERE id = ?", p.ref_id);
+  const b = await one<{ status: string; ends_at: string; expert_seen_at: string | null }>(
+    "SELECT status, ends_at, expert_seen_at FROM bookings WHERE id = ?",
+    p.ref_id,
+  );
   if (!b || (b.status !== "completed" && b.status !== "no_show_user")) return null;
-  return reportWindowEnd(b.ends_at);
+  return reportWindowEnd(sessionEnd(b));
 }
 
 export async function reportFor(paymentId: string) {
@@ -289,12 +292,29 @@ export async function decideReport(reportId: string, adminId: string | null, d: 
  * team, who decide it (the user, 2026-12-13: "the site should not make decisions by itself - anything urgent we should
  * be sent reminders!"). We're reminded at once and every 24 hours until it's decided (lib/team-reminders.ts). The terms
  * give the learner a full refund then, with the artist paying the card payment's cost (the user, 2026-12-12), and the
- * Reports tab says so beside the decision. Run by the scheduled jobs.
+ * Reports tab says so beside the decision. The artist and the learner are told the time is up, and that our team decides
+ * (2026-12-15). Run by the scheduled jobs.
  */
 export async function expireReportFixes() {
   for (const f of await lapsedFixes()) {
     if (timeUp()) break;
     if (!f.report_id) continue;
-    if (await closeFix(f.id, "missed")) await logEvent("payment", f.payment_id, "report_fix_missed", null, { report: f.report_id, due: f.due_at });
+    if (!(await closeFix(f.id, "missed"))) continue;
+    await logEvent("payment", f.payment_id, "report_fix_missed", null, { report: f.report_id, due: f.due_at });
+    const p = await getPayment(f.payment_id);
+    if (!p) continue;
+    const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title ?? "the tutorial";
+    const name = async (id: string, fallback: string) => (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", id))?.name ?? fallback;
+    await notifyPayout(p.expert_id, {
+      title: `Your time to fix “${title}” is up`,
+      body: `You had ${FIX_HOURS} hours to fix it after ${await name(p.user_id, "the learner")}’s report. Our team will look at the report and decide what happens, and we’ll let you know. Your payment for the sale stays on hold until then.`,
+      path: `/studio/looks/${p.ref_id}`,
+      ref: p.id,
+    }).catch((err) => console.error("[reports] Couldn't tell the artist their fix time is up.", err));
+    await notifyPayout(p.user_id, {
+      title: "The tutorial wasn’t fixed in time",
+      body: `${await name(p.expert_id, "The artist")} had ${FIX_HOURS} hours to fix “${title}” and didn’t. Our team will look at your report and decide what happens, and we’ll let you know.`,
+      path: `/payments/${p.id}`,
+    }).catch((err) => console.error("[reports] Couldn't tell the learner the fix time is up.", err));
   }
 }

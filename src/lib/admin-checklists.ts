@@ -1,6 +1,7 @@
 import "server-only";
 import { all, one, parseJson, nowIso } from "./db";
 import { reportWindowEnd } from "./payments";
+import { hasBadge } from "./badge";
 
 // ---------------------------------------------------------------------------------------------
 // Where each checklist stands, for the admin pages (the user, 2026-12-13: "have information on video tutorials that
@@ -219,17 +220,16 @@ export async function tutorialSaleChecks(
  * that's up now, and complained about nothing: no problem report on that purchase and no report about the tutorial.
  * A new video starts again. Someone complaining later doesn't take it off (the user, 2026-12-13: "it stays but we have
  * the option to remove it"): our team can remove it (lib/admin-moderate.ts removeBadge), and it then stays off for that
- * video, whoever ticks next, until they put it back. Only reads. `shown`: whether its page shows a Verified badge now, which still follows our
- * team's checks (looks.review_status) until the badge is built (the user, 2026-12-13: "hide the Verified badge until
- * it's built").
+ * video, whoever ticks next, until they put it back. Only reads. `shown`: whether its page shows the Verified badge now
+ * (lib/badge.ts, the same rule in SQL): only on a published look sold as a video tutorial (the user, 2026-12-15).
  */
 export type BadgeState =
   | { state: "awarded"; at: string; learner: string; learnerId: string; shown: boolean }
   | { state: "removed"; at: string; by: string; note: string; shown: boolean }
   | { state: "not"; why: string; shown: boolean };
 
-export async function verifiedBadgeState(look: { id: string; video_file: string | null; status: string; review_status: string }): Promise<BadgeState> {
-  const shown = look.status === "published" && look.review_status === "verified";
+export async function verifiedBadgeState(look: { id: string; video_file: string | null; status: string }): Promise<BadgeState> {
+  const shown = look.status === "published" && (await hasBadge(look.id));
   if (!look.video_file) return { state: "not", why: "No video yet", shown };
   const off = await one<{ at: string; by: string | null; note: string | null }>(
     `SELECT l.badge_removed_at AS at, u.name AS by, l.badge_removed_note AS note

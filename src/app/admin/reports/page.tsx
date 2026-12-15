@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { requireUser } from "@/lib/auth";
 import { formatUsd } from "@/lib/money";
+import { REPORT_HOURS } from "@/lib/booking-rules";
 import { adminZone, formatInZone } from "@/lib/zones";
 import { movedReports, reportCounts, reportItems } from "@/lib/admin-reports";
 import { removedLooks } from "@/lib/moderation";
@@ -98,7 +99,7 @@ async function AdminReports({ searchParams }: { searchParams: PageProps<"/admin/
         </h2>
         {items.length === 0 ? (
           <p className="border-y border-line py-5 text-small text-ink-2">
-            {show === "open" ? "No reports waiting. Learners can report a problem for 72 hours after buying, and anyone signed in can report a look or an artist." : "No reports here yet."}
+            {show === "open" ? `No reports waiting. Learners can report a problem for ${REPORT_HOURS} hours after buying a tutorial or after a live session, and anyone signed in can report a look or an artist.` : "No reports here yet."}
           </p>
         ) : (
           <ReportsTable items={items} tz={tz} openKey={typeof sp.open === "string" ? sp.open : undefined} />

@@ -2,13 +2,13 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { currentSide, requireUser } from "@/lib/auth";
 import { all } from "@/lib/db";
-import { settleBookings, hasEnded, bookingLabel, type Booking } from "@/lib/bookings";
+import { settleBookings, hasEnded, inOvertime, bookingLabel, type Booking } from "@/lib/bookings";
 import { getFaceProfile, shortlist, toMatchProfile } from "@/lib/queries";
 import { mediaUrl, photoSrcSet } from "@/lib/media";
 import { formatInZone } from "@/lib/zones";
 import { EmptyState, PageSkeleton, formatAllIn } from "@/components/ui";
 
-export const metadata = { title: "Sessions" };
+export const metadata = { title: "Live sessions" };
 
 type Row = Booking & { other_name: string };
 
@@ -65,7 +65,7 @@ async function Bookable({ userId }: { userId: string }) {
     ) : (
       <EmptyState
         title="No sessions yet"
-        body="Live sessions are with your matches, so start with your selfie. Your artist then builds a full look from bare skin, and you can ask anything as they go."
+        body="Live sessions are with your matches, so start with your selfie. Then watch a full look done on your artist’s own face, from bare skin to finished, and ask anything along the way."
         action={{ href: "/start", label: "Find my matches" }}
       />
     );
@@ -124,8 +124,9 @@ async function Sessions() {
       ORDER BY b.starts_at`,
     user.id,
   );
-  // Requests waiting for the artist's answer are coming up too; ones that weren't confirmed are with the past.
-  const upcoming = rows.filter((b) => (b.status === "confirmed" || b.status === "requested") && !hasEnded(b));
+  // Requests waiting for the artist's answer are coming up too; ones that weren't confirmed are with the past. One
+  // running over (the artist finishing the look) is still on.
+  const upcoming = rows.filter((b) => (b.status === "confirmed" || b.status === "requested") && (!hasEnded(b) || inOvertime(b)));
   const past = rows.filter((b) => !upcoming.includes(b)).reverse();
   const viewer = isExpert ? "artist" : "learner";
 
@@ -142,7 +143,7 @@ async function Sessions() {
           isExpert ? (
             <EmptyState
               title="No sessions booked yet"
-              body="Turn on live sessions and mark the dates you're free, and your matches can book you."
+              body="Turn on live sessions, choose the looks you teach live and mark the dates you’re free, and learners can book you."
               action={{ href: "/studio/live", label: "Set up live sessions" }}
             />
           ) : (

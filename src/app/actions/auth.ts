@@ -16,6 +16,7 @@ import { parseShades, shadesQuery } from "@/lib/face";
 import { NAME_MAX, joinName } from "@/lib/names";
 import { isSampleEmail, sampleAccountsLocked, SAMPLE_EMAIL_ERROR } from "@/lib/site-url";
 import { dropPendingSignup, googleConfigured, googleUserOf, pendingSignup } from "@/lib/google";
+import { subscribeAccount } from "@/lib/newsletter";
 
 export type AuthState = { error?: string; fieldErrors?: Record<string, string>; ok?: boolean; locked?: boolean } | undefined;
 
@@ -40,7 +41,8 @@ function validTimezone(tz?: string) {
 /**
  * Adds an account: to learn, to teach or both. Creating it agrees to the Terms of Service (the note above the button
  * says so), so when is kept. Signed up with Google, the address is already confirmed and there's no password yet
- * (NO_PASSWORD), and the Google account is connected in the same step.
+ * (NO_PASSWORD), and the Google account is connected in the same step. `newsletter`: they ticked the newsletter box,
+ * so they're subscribed once the address is confirmed (lib/newsletter.ts, subscribeAccount).
  */
 async function insertAccount(a: {
   email: string;
@@ -50,6 +52,7 @@ async function insertAccount(a: {
   sides: Side[];
   timezone?: string;
   google?: { sub: string; email: string };
+  newsletter?: boolean;
 }) {
   const learns = a.sides.includes("learner");
   const teaches = a.sides.includes("artist");
@@ -69,6 +72,10 @@ async function insertAccount(a: {
       await run("INSERT INTO sign_in_links (provider, subject, user_id, email, last_used_at) VALUES ('google', ?, ?, ?, ?)", a.google.sub, id, a.google.email, now);
     }
   });
+  // Apart from the account: if the newsletter can't be saved, the account still stands.
+  if (a.newsletter) {
+    await subscribeAccount(a.email, "signup", !!a.google).catch((err) => console.error(`[signup] Couldn't save the newsletter box for account ${id}.`, err));
+  }
   return { id, role, learns };
 }
 
@@ -95,7 +102,15 @@ async function createAccount(formData: FormData): Promise<AuthState & { sides?: 
   }
   if (!parsed.success || Object.keys(fieldErrors).length) return { fieldErrors };
   const { firstName, lastName, email, timezone } = parsed.data;
-  const { id, role, learns } = await insertAccount({ email, passwordHash: hashPassword(password), firstName, lastName, sides, timezone });
+  const { id, role, learns } = await insertAccount({
+    email,
+    passwordHash: hashPassword(password),
+    firstName,
+    lastName,
+    sides,
+    timezone,
+    newsletter: formData.get("newsletter") === "yes",
+  });
   await startSession(id);
   // The link to confirm their email goes out once the page has answered, so signing up doesn't wait on the email.
   const origin = await siteOrigin();
@@ -158,6 +173,7 @@ export async function finishGoogleSignup(_prev: AuthState, formData: FormData): 
     sides: [...sides],
     timezone,
     google: { sub: pending.subject, email: pending.email },
+    newsletter: formData.get("newsletter") === "yes",
   });
   await dropPendingSignup(pending.token_hash);
   await startSession(id);
@@ -190,11 +206,11 @@ export async function login(_prev: AuthState, formData: FormData): Promise<AuthS
     await noteAttempt(ipKey);
     // The same answer whatever went wrong, so the form can't be used to find out who has an account, or how they log in.
     return {
-      error: `That email and password don't match an account.${googleConfigured() ? " Signed up with Google? Use Continue with Google above." : ""}`,
+      error: `That email and password don’t match an account.${googleConfigured() ? " Signed up with Google? Use Continue with Google above." : ""}`,
     };
   }
   // The sample accounts' shared password is public, so on a live site they stay out (src/lib/site-url.ts).
-  if (isSampleEmail(email) && sampleAccountsLocked()) return { error: "Sample accounts can't log in on the live site." };
+  if (isSampleEmail(email) && sampleAccountsLocked()) return { error: "Sample accounts can’t log in on the live site." };
   await clearAttempts(emailKey);
   await startSession(user.id);
   redirect(sitePath(formData.get("next")) ?? (await homeFor({ role: user.role, learns: !!user.learns, teaches: !!user.teaches })));

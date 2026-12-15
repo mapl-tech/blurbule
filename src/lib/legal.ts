@@ -9,17 +9,17 @@ export const MIN_AGE = 18;
 export const FACE_DATA_YEARS = 2;
 
 /** The date of the card agreement's wording below, with a letter when it changed again the same day. */
-export const DEBIT_CONSENT_VERSION = "2026-12-12b";
+export const DEBIT_CONSENT_VERSION = "2026-12-15"; // repaying a share refunded after its payout; the card kept 120 days after deleting
 
 /** The date of the cancellation rules a learner ticks as they book a live session (SlotPicker), kept with the booking. */
-export const CANCEL_POLICY_VERSION = "2026-12-13"; // a learner who can't make it within 24 hours, or doesn't join, gets a recording (2026-12-12b: the fee as a percentage)
+export const CANCEL_POLICY_VERSION = "2026-12-15"; // neither joining, or the learner away and the artist not joining: back less the fees (2026-12-13: a learner who can't make it within 24 hours, or doesn't join, gets a recording; 2026-12-12b: the fee as a percentage)
 
 /**
  * What an artist agrees to when they save their card (the user, 2026-12-12: "artists must save a card", charged "at
  * once", the rest "off their next payments"), in their own voice, beside the card form.
  */
 export const DEBIT_CONSENT_TEXT =
-  "I agree that Blurbule can charge this card for anything I owe it: a cancellation fee when I cancel a live session, a no-show fee when I don’t join one, the card fee of a refund that was my fault, or what a bank dispute that was my fault cost, with the card payment’s own fee added. Anything the card doesn’t cover comes off my future earnings.";
+  "I agree that Blurbule can charge this card for anything I owe it: a cancellation fee when I cancel a live session, a no-show fee when I don’t join one, the card fee of a refund that was my fault, what was sent to me for a sale refunded after I was paid when the refund was my fault, or what a bank dispute that was my fault cost, with the card payment’s own fee added. Anything the card doesn’t cover comes off my future earnings. If I delete my artist profile, Blurbule keeps the card with Stripe for 120 days, for a bank dispute that comes in late, then removes it.";
 
 /**
  * The date of the face-scan consent wording below, with a letter when it changed again the same day. 2026-12-14: the
@@ -34,7 +34,7 @@ export const FACE_CONSENT_VERSION = "2026-12-14";
 export type FaceUse = "learner" | "expert" | "both";
 
 /** How every face-scan consent ends. */
-const faceConsentEnd = `Blurbule never sells my face data or uses it to identify me. I can delete it at any time, and it's deleted ${FACE_DATA_YEARS} years after my last visit.`;
+const faceConsentEnd = `Blurbule never sells my face data or uses it to identify me. I can delete it at any time, and it’s deleted ${FACE_DATA_YEARS} years after my last visit.`;
 
 /** The face-scan consent, in the person's own voice, for the box they tick before their photo is used. */
 export function faceConsentText(use: FaceUse) {

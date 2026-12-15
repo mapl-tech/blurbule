@@ -2,6 +2,7 @@ import "server-only";
 import { all, nowIso, one } from "./db";
 import type { Booking } from "./bookings";
 import { LIVE_LOOK } from "./queries";
+import { lookTakenSql } from "./studio";
 import { formatInZone } from "./zones";
 
 /*
@@ -272,6 +273,8 @@ export type ArtistLook = {
   video_file: string | null; video_seconds: number | null; video_uploaded_at: string | null; video_path: string | null; review_status: string; review_note: string | null;
   removed_at: string | null; removed_note: string | null; held_at: string | null; hidden_at: string | null; hidden_note: string | null;
   left_at: string | null; kind: string; sold: number; sold_cents: number;
+  /** Bought or booked (lib/studio lookTakenSql): never deleted, so buyers and booked learners keep it. */
+  taken: number;
   photo_before: string | null; photo_front: string | null;
   /** How it's taught (2026-12-12): a video tutorial, live at its own length and price, or both. */
   sell_tutorial: number; sell_live: number; live_minutes: number | null; live_price_cents: number | null;
@@ -321,7 +324,8 @@ export async function artistSide(id: string) {
             (SELECT x.created_at FROM files x WHERE x.id = l.video_file) AS video_uploaded_at,
             (SELECT x.path FROM files x WHERE x.id = l.video_file) AS video_path,
             (SELECT COUNT(*) FROM payments p WHERE ${SOLD_VIDEO} AND p.ref_id = l.id) AS sold,
-            (SELECT COALESCE(SUM(p.price_cents), 0) FROM payments p WHERE ${SOLD_VIDEO} AND p.ref_id = l.id) AS sold_cents
+            (SELECT COALESCE(SUM(p.price_cents), 0) FROM payments p WHERE ${SOLD_VIDEO} AND p.ref_id = l.id) AS sold_cents,
+            ${lookTakenSql("l.id")} AS taken
        FROM looks l WHERE l.expert_id = ? ORDER BY l.created_at DESC`,
     id,
   );

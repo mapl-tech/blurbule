@@ -270,7 +270,9 @@ async function Case({ params }: { params: PageProps<"/admin/cases/[id]">["params
 function reminderState(r: CaseFile["reminders"][number]): { label: string; tone: string; sent: boolean } {
   if (r.status === "sent" && r.provider !== "log") return { label: "Sent", tone: "bg-sage-soft text-sage", sent: true };
   if (r.status === "failed") return { label: "Turned down by the email service", tone: "bg-danger-soft text-danger", sent: false };
-  if (r.status === "sent" || r.status === "not_sent") return { label: "Not sent: no email service", tone: "bg-amber-soft text-amber", sent: false };
+  if (r.status === "not_sent") return { label: "Not sent: no email service", tone: "bg-amber-soft text-amber", sent: false };
+  // Kept in the server log instead: no service yet, a sample or test address, or held back on a test copy (EMAIL_ONLY_TO).
+  if (r.status === "sent") return { label: "Not sent: server log only", tone: "bg-amber-soft text-amber", sent: false };
   return { label: "No copy kept", tone: "bg-paper-2 text-ink-2", sent: false };
 }
 

@@ -8,9 +8,10 @@ import { requireUser } from "@/lib/auth";
 import { nowIso, one, run } from "@/lib/db";
 import { BLOG_TAG, nextSlot } from "@/lib/blog";
 import { checkPost } from "@/lib/blog-markdown";
+import { logAdmin } from "@/lib/admin-log";
 
 // Someone at Blurbule looking after the blog: editing a draft, approving it to go out (in the next weekly slot, at a
-// time they choose, or now), and taking a post back down.
+// time they choose, or now), and taking a post back down. Each is written to the activity log (lib/admin-log.ts).
 
 export type PostFormState = { error?: string; problems?: string[]; saved?: boolean } | undefined;
 
@@ -22,7 +23,7 @@ const postSchema = z.object({
 });
 
 export async function saveBlogPost(id: string, _prev: PostFormState, formData: FormData): Promise<PostFormState> {
-  await requireUser(["admin"]);
+  const admin = await requireUser(["admin"]);
   const parsed = postSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const { title, summary, tags, body } = parsed.data;
@@ -31,6 +32,7 @@ export async function saveBlogPost(id: string, _prev: PostFormState, formData: F
     "UPDATE blog_posts SET title = ?, summary = ?, tags = ?, body = ?, updated_at = ? WHERE id = ?",
     title, summary, JSON.stringify(topics), body, nowIso(), id,
   );
+  await logAdmin(admin.id, "blog_saved", `Edited the blog post “${title}”`, { type: "post", id });
   updateTag(BLOG_TAG);
   const problems = checkPost({ title, summary }, body);
   return { saved: true, problems };
@@ -54,13 +56,25 @@ export async function approveBlogPost(id: string, when: "next" | "now" | "at", f
     "UPDATE blog_posts SET status = 'scheduled', publish_at = ?, approved_by = ?, updated_at = ? WHERE id = ?",
     at, admin.id, nowIso(), id,
   );
+  const day = DateTime.fromISO(at, { zone: adminZone(admin.timezone) }).setLocale("en-GB").toFormat("d LLLL yyyy 'at' HH:mm ZZZZ");
+  await logAdmin(admin.id, "blog_approved", when === "now" ? `Published the blog post “${post.title}”` : `Approved the blog post “${post.title}” to go out on ${day}`, { type: "post", id });
   updateTag(BLOG_TAG);
 }
 
 /** Back to a draft: off the blog straight away if it was out, or out of the queue if it was waiting. */
 export async function withdrawBlogPost(id: string) {
-  await requireUser(["admin"]);
+  const admin = await requireUser(["admin"]);
+  const post = await one<{ title: string; status: string; publish_at: string | null }>("SELECT title, status, publish_at FROM blog_posts WHERE id = ?", id);
+  if (!post) return;
+  // Out already: scheduled, and its time has come (lib/blog.ts).
+  const wasOut = post.status === "scheduled" && !!post.publish_at && post.publish_at <= nowIso();
   await run("UPDATE blog_posts SET status = 'draft', publish_at = NULL, approved_by = NULL, updated_at = ? WHERE id = ?", nowIso(), id);
+  await logAdmin(
+    admin.id,
+    "blog_withdrawn",
+    wasOut ? `Took the blog post “${post.title}” off the blog, back to a draft` : `Took the blog post “${post.title}” out of the queue, back to a draft`,
+    { type: "post", id },
+  );
   updateTag(BLOG_TAG);
   refresh();
 }

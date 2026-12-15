@@ -5,7 +5,7 @@ import { notifyPayout } from "./notifications";
 import { artistCard, artistDebt, unsentShares } from "./payments";
 import { accountProblem, accountWords, inSentence, payoutAccount } from "./payout-account";
 import { cardName } from "./artist-card";
-import { taxProfile } from "./tax";
+import { isCurrentTaxForm, taxProfile } from "./tax";
 import { claimReminder, forgetUnsent } from "./reminders";
 import { timeUp } from "./job-runs";
 
@@ -20,7 +20,9 @@ import { timeUp } from "./job-runs";
 // ---------------------------------------------------------------------------------------------
 
 export type PaymentIssue = {
-  key: "account-returned" | "account-refused" | "no-account" | "no-tax" | "tax-hold" | "card-declined" | "card-expired" | "card-expiring" | "no-card";
+  key:
+    | "account-returned" | "account-refused" | "no-account" | "no-tax" | "tax-hold" | "tax-renew" | "tax-renew-soon"
+    | "card-declined" | "card-expired" | "card-expiring" | "no-card";
   /** Which form on the Payouts page fixes it. */
   about: "account" | "tax" | "card";
   title: string;
@@ -73,9 +75,10 @@ const selling = async (expertId: string) =>
     expertId,
   );
 
-const ACCOUNT_HREF = "/studio/payouts#account";
-const TAX_HREF = "/studio/payouts#tax";
-const CARD_HREF = "/studio/payouts#card";
+// Each on its own tab of the Payouts page (the user, 2026-12-15).
+const ACCOUNT_HREF = "/studio/payouts?tab=account";
+const TAX_HREF = "/studio/payouts?tab=tax";
+const CARD_HREF = "/studio/payouts?tab=card";
 
 /** What needs the artist in their payment details now, the account to pay them first. */
 export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
@@ -106,30 +109,28 @@ export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
       });
     }
   }
+  // Their tax information on the current form (the user, 2026-12-15: the Seller Tax Information form, in place of the
+  // W-9 and W-8BEN): payouts wait for it, and so do new live bookings.
   const tax = await taxProfile(expertId);
-  if (!tax) {
+  if (!isCurrentTaxForm(tax)) {
     const waiting = await unsentShares(expertId);
-    if (waiting > 0) {
+    const live = !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1", expertId);
+    if (waiting > 0 || live) {
       out.push({
         key: "no-tax",
         about: "tax",
         urgent: true,
-        title: "Sign your tax form",
-        body: `${formatUsd(waiting)} of your earnings is waiting for it: a W-9 if you’re a US person, a W-8BEN if you’re not. It takes a few minutes.`,
+        title: tax ? "Fill in our new tax form" : "Add your tax information",
+        body: [
+          tax ? "We’ve changed our tax form, so the W-9 or W-8BEN you signed no longer counts." : "",
+          waiting > 0 ? `${formatUsd(waiting)} of your earnings is waiting for it.` : "",
+          live ? "New live-session bookings wait for it too." : "",
+          "It takes a few minutes.",
+        ].filter(Boolean).join(" "),
         href: TAX_HREF,
-        cta: "Sign your tax form",
+        cta: "Add your tax information",
       });
     }
-  } else if (tax.backup_withholding) {
-    out.push({
-      key: "tax-hold",
-      about: "tax",
-      urgent: true,
-      title: "Our team will be in touch about your tax form",
-      body: "You told us the IRS says you’re subject to backup withholding. We’ll contact you before we send your payouts.",
-      href: TAX_HREF,
-      cta: "See your tax form",
-    });
   }
   const card = await artistCard(expertId);
   if (card) {
@@ -142,7 +143,7 @@ export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
         about: "card",
         urgent: true,
         title: "Your card has expired",
-        body: `Save a new card in place of your ${name}. You need a card that works to publish looks and offer live sessions.`,
+        body: `Save a new card in place of your ${name}. Until you do, learners can’t book new live sessions with you and you can’t publish looks. Sessions already booked and tutorials already sold aren’t affected.`,
         href: CARD_HREF,
         cta: "Save a new card",
       });
@@ -162,7 +163,7 @@ export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
         about: "card",
         urgent: false,
         title: "Your card expires this month",
-        body: `Your ${name} works until the end of ${expiryWords(card.card_exp!)}. Save your new card before then.`,
+        body: `Your ${name} works until the end of ${expiryWords(card.card_exp!)}. Save your new card before then, or new bookings and publishing pause until you do.`,
         href: CARD_HREF,
         cta: "Save a new card",
       });
@@ -172,10 +173,10 @@ export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
       key: "no-card",
       about: "card",
       urgent: true,
-      title: "Save a card for any fees",
-      body: "It’s only charged if you owe Blurbule something, like a fee for cancelling a live session. You need one to publish looks and offer live sessions.",
+      title: "Add a card on file",
+      body: "It’s only charged if you owe Blurbule something, like a fee for cancelling a live session. Until you add one, learners can’t book new live sessions with you and you can’t publish looks.",
       href: CARD_HREF,
-      cta: "Save a card",
+      cta: "Add a card",
     });
   }
   return out;
@@ -204,13 +205,13 @@ export async function checkPaymentDetails(now = new Date()) {
       stage === "soon"
         ? {
             title: "Your card expires this month",
-            body: `Your ${name} works until the end of ${expiryWords(c.card_exp!)}. Save your new card on the Payouts page, so any fee you owe can still be charged to it.`,
+            body: `Your ${name} works until the end of ${expiryWords(c.card_exp!)}. Save your new card on the Payouts page before then, so any fee you owe can still be charged to it. If it expires first, learners can’t book new live sessions with you and you can’t publish looks until you do.`,
             path: CARD_HREF,
             reminder: reminder ?? undefined,
           }
         : {
             title: "Your card has expired",
-            body: `Your ${name} can’t be charged any more. Save a new card on the Payouts page: you need one to publish looks and offer live sessions.`,
+            body: `Your ${name} can’t be charged any more. Until you save a new card on the Payouts page, learners can’t book new live sessions with you and you can’t publish looks. Sessions already booked and tutorials already sold aren’t affected.`,
             path: CARD_HREF,
             reminder: reminder ?? undefined,
           },
@@ -223,7 +224,7 @@ export async function checkPaymentDetails(now = new Date()) {
       WHERE p.kind IN ('video','live') AND p.status IN ('paid','refunded') AND p.transfer_ref IS NULL AND e.left_at IS NULL
         AND EXISTS (SELECT 1 FROM ledger l WHERE l.payment_id = p.id AND l.type = 'earning' AND l.available_at <= ?)
         AND (NOT EXISTS (SELECT 1 FROM payout_accounts x WHERE x.expert_id = p.expert_id)
-          OR NOT EXISTS (SELECT 1 FROM tax_profiles t WHERE t.expert_id = p.expert_id))
+          OR NOT EXISTS (SELECT 1 FROM tax_profiles t WHERE t.expert_id = p.expert_id AND t.form = 'seller'))
         AND (e.account_nudged_at IS NULL OR e.account_nudged_at < ?)`,
     now.toISOString(), weekAgo,
   )) {
@@ -231,17 +232,17 @@ export async function checkPaymentDetails(now = new Date()) {
     const cents = await unsentShares(a.expert_id);
     if (cents <= 0) continue;
     const account = !!await payoutAccount(a.expert_id);
-    const tax = !!await taxProfile(a.expert_id);
+    const tax = isCurrentTaxForm(await taxProfile(a.expert_id));
     await run("UPDATE expert_profiles SET account_nudged_at = ? WHERE user_id = ?", now.toISOString(), a.expert_id);
     const reminder = await claimReminder({ kind: "payout_details", refId: a.expert_id, userId: a.expert_id, step: now.toISOString().slice(0, 10) });
     await notifyPayout(a.expert_id, {
       reminder: reminder ?? undefined,
       title: `${formatUsd(cents)} is ready to send you`,
       body: !account && !tax
-        ? "Add the account we pay you into (a US bank account, or a Wise account if you don’t have one) and sign your tax form on the Payouts page. We’ll send it as soon as both are done."
+        ? "Add the account we pay you into (a US bank account, or a Wise account if you don’t have one) and your tax information on the Payouts page. We’ll send it as soon as both are in."
         : !account
           ? "Add the account we pay you into on the Payouts page: a US bank account, or a Wise account if you don’t have one. We’ll send it as soon as it’s there."
-          : "Sign your tax form on the Payouts page: a W-9 if you’re a US person, a W-8BEN if you’re not. We’ll send it as soon as it’s signed.",
+          : "Fill in your tax information on the Payouts page. We’ll send it as soon as it’s in.",
       path: !account ? ACCOUNT_HREF : TAX_HREF,
     });
     await forgetUnsent(reminder);

@@ -134,7 +134,7 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
       <DeckEnd
         icon={<Bell className="size-6" />}
         title="Hang tight, we’re brand new here"
-        body="No artists are teaching on Blurbule just yet. Keep an eye on your notifications: the moment an artist who matches you starts teaching, you’ll be the first to know."
+        body="Keep an eye on your notifications: the moment an artist who matches you starts teaching, you’ll be the first to know."
       >
         {pushKey && <PushToggle publicKey={pushKey} variant="prompt" />}
       </DeckEnd>
@@ -158,7 +158,10 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
         </div>
       </DeckEnd>
     ) : filtered && unanswered.length > 0 ? (
-      <DeckEnd title="No more matches with these filters" body={mode === "all" ? "Try another style or a higher price. The other artists are still waiting in your deck." : "Try another style or a higher price. The rest of your matches are still waiting in your deck."}>
+      <DeckEnd
+        title={mode === "all" ? "No more artists with these filters" : "No more matches with these filters"}
+        body={mode === "all" ? "Try other filters. The other artists are still waiting in your deck." : "Try other filters. The rest of your matches are still waiting in your deck."}
+      >
         <Link href={path} className="btn btn-primary">
           {mode === "all" ? "Show all artists" : "Show all my matches"}
         </Link>
@@ -167,7 +170,7 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
         </Link>
       </DeckEnd>
     ) : mode === "all" ? (
-      <DeckEnd title="You’ve seen every artist" body="Anyone you saved is waiting on your Saved page. Check back soon: new artists start teaching all the time.">
+      <DeckEnd title="You’ve seen every artist" body="Anyone you saved is waiting on your Saved page. Check back soon for new artists.">
         <Link href="/saved" className="btn btn-primary">
           Open my saved artists
         </Link>
@@ -221,8 +224,8 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
           <p className="mt-2 text-small text-pretty text-ink-2 lg:mt-4 lg:max-w-[30rem] lg:text-body">
             {mode === "all" ? (
               <>
-                <span className="lg:hidden">Every artist on Blurbule, closest match first.</span>
-                <span className="hidden lg:inline">Every artist teaching on Blurbule, closest match to your face first. Save the ones you love and they&rsquo;ll wait on your Saved page.</span>
+                <span className="lg:hidden">Artists teaching whole-face looks, closest match first.</span>
+                <span className="hidden lg:inline">Artists teaching whole-face looks, closest match to your face first. Save the ones you love and they&rsquo;ll wait on your Saved page.</span>
               </>
             ) : everyone.length === 0 ? (
               "Artists whose features work like yours will show up here, closest match first."

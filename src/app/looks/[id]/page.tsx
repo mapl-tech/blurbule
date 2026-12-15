@@ -3,6 +3,8 @@ import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { after } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { canSeeLookPage } from "@/lib/face-gate";
+import { FaceGate } from "@/components/FaceGate";
 import { one, run, nowIso, parseJson } from "@/lib/db";
 import {
   getLook,
@@ -21,6 +23,7 @@ import { mediaUrl } from "@/lib/media";
 import { videoSource, type VideoSource } from "@/lib/files";
 import { aPercent, cap } from "@/lib/text";
 import { formatUsd, splitFees } from "@/lib/money";
+import { chargesGstHst } from "@/lib/sales-tax";
 import { buyLook } from "@/app/actions/commerce";
 import { staleProductIds, verifyStoredProduct } from "@/lib/affiliate";
 import { AngleViewer } from "@/components/AngleViewer";
@@ -36,17 +39,24 @@ import { getPayment } from "@/lib/payments";
 import { LearnerCheckSection } from "@/components/LearnerCheckSection";
 import { suspendedNote } from "@/lib/admin-moderate";
 import { liveLook } from "@/lib/bookings";
+import { hasBadge } from "@/lib/badge";
 import { ProductRow } from "@/components/ProductList";
 import { isFullLook, lookKindLabel } from "@/lib/look-kinds";
+import { lengthShort, lengthWords } from "@/lib/booking-rules";
+import { changedSince, getSnapshot } from "@/lib/snapshots";
 
-/** The tab says which look this is. Drafts are private, so their names never reach the title. */
+/**
+ * The tab says which look this is. Drafts are private, so their names never reach the title. Search engines and link
+ * previews never have a face photo, so they get what the gate shows (lib/face-gate.ts): the title, and nothing about
+ * the look. The page is kept out of search results and the sitemap.
+ */
 export async function generateMetadata({ params }: PageProps<"/looks/[id]">) {
   const { id } = await params;
   const look = await one<{ title: string; status: string; hidden_at: string | null }>(
     "SELECT l.title, l.status, e.hidden_at FROM looks l LEFT JOIN expert_profiles e ON e.user_id = l.expert_id WHERE l.id = ?",
     id,
   );
-  return { title: look?.status === "published" && !look.hidden_at ? look.title : "Look" };
+  return { title: look?.status === "published" && !look.hidden_at ? look.title : "Look", robots: { index: false } };
 }
 
 /** "Same skin tone (Deep), warm undertone and hooded eyes": match reasons as one readable phrase. */
@@ -75,6 +85,9 @@ async function LookDetail({
   const hidden = !!look && !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND hidden_at IS NOT NULL", look.expert_id);
   const staff = viewer?.role === "admin";
   if (!look || ((look.status !== "published" || hidden) && !isOwner && !owned && !staff)) notFound();
+  // Photo-first (lib/face-gate.ts): without a face photo, only the look's title and the way to add one. Its artist, our
+  // team, and learners who bought it or booked it live get straight in.
+  if (!(await canSeeLookPage(viewer, look))) return <FaceGate kind="look" heading={look.title} path={`/looks/${look.id}`} signedIn={!!viewer} />;
 
   const expert = (await one<{ name: string }>(
     "SELECT u.display_name AS name FROM users u JOIN expert_profiles e ON e.user_id = u.id WHERE u.id = ?",
@@ -92,6 +105,10 @@ async function LookDetail({
     owned && viewer ? ((await one<{ payment_id: string | null }>("SELECT payment_id FROM purchases WHERE user_id = ? AND look_id = ?", viewer.id, look.id))?.payment_id ?? null) : null;
   const due = boughtWith ? await checkDue(boughtWith, viewer!.id) : null;
   const bought = boughtWith && !isOwner ? await getPayment(boughtWith) : null;
+  // Changed by its artist since this learner bought it: their receipt keeps the look as they bought it (lib/snapshots.ts;
+  // the user, 2026-12-15, after Etsy).
+  const boughtVersion = bought ? await getSnapshot(bought.snapshot_id) : undefined;
+  const changedSinceBought = !!boughtVersion && (await changedSince(boughtVersion));
 
   const learnerFace = viewer?.learns && !isOwner ? await getFaceProfile(viewer.id, "learner") : undefined;
   const match = learnerFace && face ? matchScore(toMatchProfile(learnerFace), toMatchProfile(face)) : null;
@@ -107,7 +124,12 @@ async function LookDetail({
   const fees = splitFees(look.price_cents);
   // Taught as a video tutorial, live, or both (the user, 2026-12-12). A tutorial needs its video to be sold.
   const tutorialOn = !!look.sell_tutorial && !!look.video_file;
-  const tutorialVideo = tutorialOn && unlocked ? await videoSource(look.video_file) : null;
+  // Shown as a tutorial: on sale as one, or bought. Buyers keep the video and their checklist even if the artist stops
+  // selling it as a video tutorial.
+  const tutorialShown = !!look.video_file && (tutorialOn || owned);
+  const tutorialVideo = tutorialShown && unlocked ? await videoSource(look.video_file) : null;
+  // The Verified badge, earned by a learner's checklist (lib/badge.ts).
+  const badge = tutorialOn && (await hasBadge(look.id));
   // Bookable live now: on sale live, with its artist taking live sessions (bookings.liveLook).
   const live = look.status === "published" && !hidden ? await liveLook(look.id) : undefined;
   const canBook = !!live && !isOwner && (!viewer || viewer.learns);
@@ -119,9 +141,9 @@ async function LookDetail({
   const facts = [
     ["Covers", isFullLook(look.kind) ? null : lookKindLabel(look.kind)],
     ["Level", cap(look.difficulty)],
-    ["Video", tutorialOn && look.video_seconds ? videoLength(look.video_seconds) : null],
-    ["Steps", tutorialOn && stats.chapters ? String(stats.chapters) : null],
-    ["Live", live ? `${live.live_minutes} min` : null],
+    ["Video", tutorialShown && look.video_seconds ? videoLength(look.video_seconds) : null],
+    ["Steps", tutorialShown && stats.chapters ? String(stats.chapters) : null],
+    ["Live", live ? lengthShort(live.live_minutes) : null],
     ["Products", String(stats.products)],
   ].filter((f): f is [string, string] => !!f[1]);
   // What unlocking gets you, in one sentence: "The full 32-minute video with a timestamp for every step, captions…"
@@ -160,8 +182,21 @@ async function LookDetail({
                 ? "This look is off sale for now. You bought it, so it’s still yours to rewatch."
                 : `Off sale until it’s fixed${look.review_note ? `: ${look.review_note}` : "."}`}
           </p>
+        ) : look.hidden_at && !look.left_at ? (
+          // Hidden by our team (lib/admin-moderate.ts hideListing) until it shows it again. Buyers keep it.
+          <p className={`notice mb-6 ${owned && !isOwner ? "notice-info" : "notice-warn"}`}>
+            {isOwner
+              ? "Our team has hidden this look for now. Only you, our team and learners who bought it can see it."
+              : owned
+                ? "This look is off sale for now. You bought it, so it’s still yours to rewatch."
+                : `Hidden by our team${look.hidden_note ? `: ${look.hidden_note}` : "."}`}
+          </p>
         ) : isOwner ? (
-          <p className="notice notice-warn mb-6">Draft: only you can see this look until you publish it.</p>
+          <p className="notice notice-warn mb-6">
+            {stats.buyers > 0
+              ? "Draft: only you, our team and learners who bought it can see this look until you publish it."
+              : "Draft: only you can see this look until you publish it."}
+          </p>
         ) : owned ? (
           <p className="notice notice-info mb-6">
             {/* After a whole account is deleted the name is "Former artist", so it isn't put in this sentence. */}
@@ -172,6 +207,16 @@ async function LookDetail({
         ) : (
           <p className="notice notice-warn mb-6">Not published: only the artist and learners who bought it can see this look.</p>
         ))}
+
+      {changedSinceBought && bought ? (
+        <p className="notice notice-info mb-6">
+          {look.left_at ? "This look has changed" : `${first} has changed this look`} since you bought it. Your{" "}
+          <Link href={`/payments/${bought.id}`} className="link font-semibold">
+            receipt
+          </Link>{" "}
+          keeps it as it was then.
+        </p>
+      ) : null}
 
       {/* On phones: title, photos, then the details. Side by side from 1024px, with the photos held in view. */}
       <div className="grid gap-7 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:grid-rows-[auto_1fr] lg:gap-x-16 lg:gap-y-7">
@@ -188,8 +233,8 @@ async function LookDetail({
                 </Link>
               )}
             </span>
-            {/* The badge is the video's: our team checked it shows the complete look, every product listed. */}
-            {look.review_status === "verified" && look.status === "published" ? <VerifiedBadge /> : null}
+            {/* The badge is the video's, earned by a learner's checklist (lib/badge.ts): only on a tutorial on sale. */}
+            {badge && look.status === "published" ? <VerifiedBadge /> : null}
           </p>
         </header>
 
@@ -243,12 +288,12 @@ async function LookDetail({
             <SkinNote artist={first} artistType={face?.skin_type ?? null} yourType={learnerFace.skin_type} />
           )}
 
-          {!tutorialOn ? (
+          {!tutorialShown ? (
             isOwner || staff ? (
               <div className="card card-tint flex items-start gap-3 p-5">
                 <CheckCircle className="mt-0.5 size-6 text-sage" />
                 <div>
-                  <p className="font-semibold text-ink">{isOwner ? "This is your look." : "You're viewing this as an admin."}</p>
+                  <p className="font-semibold text-ink">{isOwner ? "This is your look." : "You’re viewing this as an admin."}</p>
                   <p className="mt-1 text-small text-ink-2">Taught live only. Learners get the products below once their session is confirmed.</p>
                 </div>
               </div>
@@ -261,7 +306,7 @@ async function LookDetail({
                   {isOwner
                     ? "This is your look."
                     : viewer?.role === "admin"
-                      ? "You're viewing this as an admin."
+                      ? "You’re viewing this as an admin."
                       : "This tutorial is yours."}
                 </p>
                 <p className="mt-1 text-small text-ink-2">
@@ -269,7 +314,7 @@ async function LookDetail({
                     ? "Learners see the full tutorial below once they unlock it."
                     : viewer?.role === "admin"
                       ? "The full tutorial is below."
-                      : "Rewatch it whenever you like. It's saved in your library."}
+                      : "Rewatch it whenever you like. It’s saved in your library."}
                 </p>
                 <a href="#tutorial" className="btn btn-primary btn-sm mt-4">
                   {isOwner || viewer?.role === "admin" ? "Go to the tutorial" : "Start the tutorial"}
@@ -282,9 +327,10 @@ async function LookDetail({
                 Steal {first}&apos;s tricks
               </h2>
               <p className="mt-1 text-small text-ink-2">{inside}</p>
-              {/* The all-in price only: what the learner pays, with nothing added later. */}
+              {/* The all-in price: what the learner pays, with only GST/HST added later, for someone in Canada (lib/sales-tax.ts). */}
               <div className="mt-5 border-t border-line pt-5">
                 <p className="display text-[44px] leading-none text-ink tabular-nums">{formatUsd(fees.totalCents)}</p>
+                {chargesGstHst() && <p className="mt-2 text-small text-ink-2">Plus GST/HST if you live in Canada</p>}
               </div>
               {needsEmail ? (
                 <div className="mt-5 flex flex-col items-start gap-4">
@@ -320,8 +366,19 @@ async function LookDetail({
                   </p>
                 </form>
               ) : (
+                // One account can learn and teach (the user, 2026-12-10): someone who only teaches starts learning with it.
                 <p className="notice notice-info mt-5">
-                  Artist accounts can&apos;t buy tutorials. Log in with a learner account to unlock it.
+                  {viewer?.role === "admin" ? (
+                    "Team accounts can’t buy tutorials."
+                  ) : (
+                    <>
+                      To unlock it,{" "}
+                      <Link href={`/learn?next=${encodeURIComponent(`/looks/${look.id}`)}`} className="link font-semibold">
+                        start learning with this account
+                      </Link>
+                      .
+                    </>
+                  )}
                 </p>
               )}
               {stats.buyers > 0 && (
@@ -339,12 +396,15 @@ async function LookDetail({
                 Learn it live with {first}
               </h2>
               <p className="mt-1 text-small text-ink-2">
-                {live.live_minutes} minutes, one to one on video. Watch {first} do this look on their own face and ask questions as it
+                {lengthWords(live.live_minutes)}, one to one on video. Watch this look done on {first}’s own face and ask questions as it
                 happens. You get every product once the session is confirmed, and the replay stays in your library.
               </p>
               <div className="mt-5 border-t border-line pt-5">
                 <p className="display text-[44px] leading-none text-ink tabular-nums">{formatUsd(splitFees(live.live_price_cents).totalCents)}</p>
-                <p className="mt-2 text-small text-ink-2">{live.live_minutes}-minute live session</p>
+                <p className="mt-2 text-small text-ink-2">
+                  Live session, {lengthWords(live.live_minutes)}
+                  {chargesGstHst() ? ". Plus GST/HST if you live in Canada" : ""}
+                </p>
               </div>
               {suspended && viewer ? (
                 <p className="notice notice-info mt-5">{suspended}</p>
@@ -353,17 +413,29 @@ async function LookDetail({
                   {viewer ? "Choose a time" : "Log in to book"}
                 </Link>
               ) : (
-                <p className="notice notice-info mt-5">Artist accounts can&apos;t book sessions. Log in with a learner account to book.</p>
+                <p className="notice notice-info mt-5">
+                  {viewer?.role === "admin" ? (
+                    "Team accounts can’t book sessions."
+                  ) : (
+                    <>
+                      To book it,{" "}
+                      <Link href={`/learn?next=${encodeURIComponent(`/looks/${look.id}`)}`} className="link font-semibold">
+                        start learning with this account
+                      </Link>
+                      .
+                    </>
+                  )}
+                </p>
               )}
             </section>
           )}
-          {!tutorialOn && !live && !isOwner && !staff && look.status === "published" && (
+          {!tutorialShown && !live && !isOwner && !staff && look.status === "published" && (
             <p className="notice notice-info">{first} isn’t taking live sessions right now.</p>
           )}
         </div>
       </div>
 
-      {!tutorialOn ? (
+      {!tutorialShown ? (
         // Taught live only: its products are given once a session is confirmed (the user, 2026-12-12), so only the
         // artist and our team see them here.
         unlocked ? <LiveProducts products={products} /> : null
@@ -378,12 +450,13 @@ async function LookDetail({
           products={products}
           check={due ? { by: formatWhen(due.until, viewer!.timezone) } : null}
           track={owned && !isOwner}
+          owner={isOwner}
         />
       ) : (
         <Preview first={first} chapters={chapters} products={products} />
       )}
 
-      {tutorialOn && bought && <LearnerCheckSection payment={bought} userId={viewer!.id} timezone={viewer!.timezone} where="tutorial" />}
+      {tutorialShown && bought && <LearnerCheckSection payment={bought} userId={viewer!.id} timezone={viewer!.timezone} where="tutorial" />}
 
       {!isOwner && !staff && !look.removed_at && (look.status === "published" || owned) && (
         <p className="mt-16 border-t border-line pt-6 text-small text-ink-2 md:mt-20">
@@ -394,7 +467,7 @@ async function LookDetail({
         </p>
       )}
 
-      {!tutorialOn && canBook && (
+      {!tutorialShown && canBook && (
         <StickyAction watch="live-cta">
           <p className="text-[20px] leading-tight font-semibold text-ink tabular-nums">{formatUsd(splitFees(live!.live_price_cents).totalCents)}</p>
           <Link href={`/experts/${look.expert_id}/book?look=${look.id}`} className="btn btn-primary">
@@ -453,7 +526,7 @@ function SkinNote({ artist, artistType, yourType }: { artist: string; artistType
         </h2>
         <p className="text-ink-2">
           {same
-            ? "The products in this look should behave on you much as they do in the video."
+            ? `The products in this look should behave on you much as they do on ${artist}.`
             : artistType
               ? `${artist} has ${artistType} skin, so this look may wear a little differently on you. ${tip}`
               : tip}
@@ -536,9 +609,12 @@ function Tutorial({
   products,
   check,
   track,
+  owner,
 }: {
   /** A buyer watching: how far they got is kept for their purchase's record (api/looks/[id]/watched). */
   track: boolean;
+  /** The artist looking at their own tutorial: no "tell us it won't play" link for them. */
+  owner: boolean;
   /** The buyer's checklist for it, while they can tick it: by when (lib/learner-checks.ts). It follows the tutorial. */
   check: { by: string } | null;
   lookId: string;
@@ -589,7 +665,7 @@ function Tutorial({
               Go to the checklist
             </a>
           </div>
-        ) : (
+        ) : owner ? null : (
           <p className="mt-4 px-1 text-small text-ink-2">
             Video won&apos;t play, or something&apos;s missing?{" "}
             <Link href={`/contact?topic=tutorial&from=/looks/${lookId}`} className="link font-semibold">

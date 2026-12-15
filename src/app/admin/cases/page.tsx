@@ -78,7 +78,7 @@ async function AdminCases({ searchParams }: { searchParams: PageProps<"/admin/ca
       <Stats
         label="Cases at a glance"
         items={[
-          { label: "Waiting for you", value: String(waiting), note: waiting ? `${formatUsd(atStake)} at stake` : "Nothing to decide", tone: waiting ? "warn" : "plain", href: waiting ? casesHref(params, { tab: "disputes", d: "waiting" }, "cases") : undefined },
+          { label: "Waiting for you", value: String(waiting), note: waiting ? `${formatUsd(atStake)} in disputes not ruled on yet` : "Nothing to decide", tone: waiting ? "warn" : "plain", href: waiting ? casesHref(params, { tab: "disputes", d: "waiting" }, "cases") : undefined },
           {
             label: "Refunded",
             value: formatUsd(refunds.c),

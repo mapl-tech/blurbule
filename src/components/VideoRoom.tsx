@@ -2,14 +2,17 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { REJOIN_MINUTES } from "@/lib/booking-rules";
 
 // 1:1 video call over WebRTC, signalled through /api/rooms/[id]/signal.
 // The artist does a complete look on their own face while the learner watches and asks questions, so the artist's camera
-// fills the screen for both of them and the other camera sits in a corner. The call ends itself at the booked time, with
-// a notice five minutes before. The expert's browser makes the offer and records the call (the artist full frame, the
-// learner in a corner, both voices). A learner who said they can't make it, or isn't there when the minutes to join are
-// up, gets it as a recording (the user, 2026-12-13): the artist's browser records the artist on their own from the start
-// or from then, and takes the learner in if they arrive.
+// fills the screen for both of them and the other camera sits in a corner. The call doesn't end itself at the booked
+// time: the artist finishes the look however long it takes, and isn't paid more for it (the user, 2026-12-15), with a
+// notice five minutes before the booked end and another at it. It's over once the artist has been gone REJOIN_MINUTES
+// past the booked end (the signal route says so). The expert's browser makes the offer and records the call (the artist
+// full frame, the learner in a corner, both voices). A learner who said they can't make it, or isn't there when the
+// minutes to join are up, gets it as a recording (the user, 2026-12-13): the artist's browser records the artist on their
+// own from the start or from then, and takes the learner in if they arrive.
 // For production, add a TURN server via NEXT_PUBLIC_ICE_SERVERS so calls connect across strict networks.
 
 type Join = {
@@ -30,6 +33,15 @@ type Msg = { seq: number; type: string; payload: string };
 
 /** When the five-minute notice shows. */
 const WARN_MS = 5 * 60_000;
+
+/** A countdown's time: "4:05", or "1:04:05" from an hour. */
+function clock(ms: number) {
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
 
 const ICE: RTCIceServer[] = (() => {
   try {
@@ -57,7 +69,10 @@ export function VideoRoom({ bookingId, backHref }: { bookingId: string; backHref
   const [recording, setRecording] = useState(false);
   const [remaining, setRemaining] = useState<string>("");
   const [notice, setNotice] = useState("");
-  const [endedBy, setEndedBy] = useState<"leaving" | "time">("leaving");
+  // How the call ended: they left (`late`: after the booked end), or the session is over.
+  const [ended, setEnded] = useState<{ by: "leaving" | "over"; late: boolean }>({ by: "leaving", late: false });
+  // Stops checking in with the room once this person has left it, so they no longer count as being there.
+  const stopPolling = useRef<() => void>(() => {});
   // Recording the artist on their own, for a learner who isn't coming.
   const [solo, setSolo] = useState(false);
 
@@ -158,6 +173,22 @@ export function VideoRoom({ bookingId, backHref }: { bookingId: string; backHref
     [newPeer, send, flushIce],
   );
 
+  // Leaving, or the session is over: stops recording, says goodbye, and stops checking in with the room.
+  const endCall = useCallback(
+    (by: "leaving" | "over") => {
+      stopPolling.current();
+      recorder.current?.stop();
+      recorder.current = null;
+      setRecording(false);
+      void send("bye");
+      pc.current?.close();
+      localStream.current?.getTracks().forEach((t) => t.stop());
+      setEnded({ by, late: !!info.current && Date.now() > Date.parse(info.current.endsAt) });
+      setPhase("ended");
+    },
+    [send],
+  );
+
   // Camera + join + signalling loop. Written to survive being mounted twice (React dev mode, reconnects):
   // every await checks whether this mount has already been torn down.
   useEffect(() => {
@@ -165,6 +196,10 @@ export function VideoRoom({ bookingId, backHref }: { bookingId: string; backHref
     let joined = false;
     let stream: MediaStream | null = null;
     let timer: ReturnType<typeof setTimeout>;
+    stopPolling.current = () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
 
     (async () => {
       try {
@@ -174,7 +209,7 @@ export function VideoRoom({ bookingId, backHref }: { bookingId: string; backHref
         });
       } catch {
         if (stopped) return;
-        setError("We couldn't use your camera or microphone. Allow access in your browser's address bar, then reload this page.");
+        setError("We couldn’t use your camera or microphone. Allow access in your browser’s address bar, then reload this page.");
         setPhase("error");
         return;
       }
@@ -189,7 +224,7 @@ export function VideoRoom({ bookingId, backHref }: { bookingId: string; backHref
       if (stopped) return;
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        setError(body.error ?? "We couldn't open this session. Reload this page to try again.");
+        setError(body.error ?? "We couldn’t open this session. Reload this page to try again.");
         setPhase("error");
         return;
       }
@@ -207,12 +242,16 @@ export function VideoRoom({ bookingId, backHref }: { bookingId: string; backHref
         try {
           const r = await fetch(`/api/rooms/${bookingId}/signal?after=${after.current}`);
           if (r.ok && !stopped) {
-            const { messages, latest } = (await r.json()) as { messages: Msg[]; latest: number };
+            const { messages, latest, over } = (await r.json()) as { messages: Msg[]; latest: number; over?: boolean };
             for (const m of messages) {
               if (stopped) return;
               await handle(m);
             }
             after.current = messages.length === 200 ? messages[199].seq : latest;
+            if (over) return endCall("over");
+          } else if (r.status === 404 && !stopped) {
+            // Settled while this page was open: the session is over.
+            return endCall("over");
           }
         } catch {
           /* network blip: keep polling */
@@ -236,43 +275,38 @@ export function VideoRoom({ bookingId, backHref }: { bookingId: string; backHref
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookingId]);
 
-  const endCall = useCallback(
-    (by: "leaving" | "time") => {
-      recorder.current?.stop();
-      recorder.current = null;
-      setRecording(false);
-      void send("bye");
-      pc.current?.close();
-      localStream.current?.getTracks().forEach((t) => t.stop());
-      setEndedBy(by);
-      setPhase("ended");
-    },
-    [send],
-  );
-
-  // Countdown to the booked end: a notice five minutes before, and the call ends itself on time.
+  // Countdown to the booked end, with a notice five minutes before and another at it. Past it, how long it's run over:
+  // the artist finishes the look, for no more money either way (the user, 2026-12-15).
   useEffect(() => {
     if (!joinInfo) return;
+    const artist = joinInfo.role === "expert";
+    const name = joinInfo.otherName;
     let warned = false;
+    let timeUp = false;
     const tick = () => {
       const ms = Date.parse(joinInfo.endsAt) - Date.now();
       if (ms <= 0) {
-        clearInterval(t);
-        endCall("time");
+        if (!timeUp) {
+          timeUp = true;
+          setNotice(artist ? "The booked time is up. Keep going until the look is finished." : `The booked time is up. ${name} will finish the look, at no extra cost.`);
+        }
+        setRemaining(`Over by ${clock(-ms)}`);
         return;
       }
       if (!warned && ms <= WARN_MS) {
         warned = true;
-        setNotice(joinInfo.role === "expert" ? "5 minutes left. Time to finish the look." : "5 minutes left. Time for any last questions.");
+        setNotice(
+          artist
+            ? "5 minutes of booked time left. If the look needs longer, keep going until it’s finished."
+            : `5 minutes of booked time left. If the look needs longer, ${name} will finish it, at no extra cost.`,
+        );
       }
-      const m = Math.floor(ms / 60000);
-      const s = Math.floor((ms % 60000) / 1000);
-      setRemaining(`${m}:${String(s).padStart(2, "0")} left`);
+      setRemaining(`${clock(ms)} left`);
     };
     const t = setInterval(tick, 1000);
     tick();
     return () => clearInterval(t);
-  }, [joinInfo, endCall]);
+  }, [joinInfo]);
 
   // The learner can't make it, or isn't here when the minutes to join are up (the user, 2026-12-13): the artist carries
   // on, and it's recorded for the learner. From the start when they said so, otherwise from the end of those minutes.
@@ -303,12 +337,18 @@ export function VideoRoom({ bookingId, backHref }: { bookingId: string; backHref
   }
 
   if (phase === "ended") {
-    const over = endedBy === "time";
+    const over = ended.by === "over";
+    const rejoin =
+      joinInfo?.role !== "expert"
+        ? "You can rejoin while the session is on."
+        : ended.late
+          ? `If the look isn’t finished, rejoin within ${REJOIN_MINUTES} minutes. After that, the session is over.`
+          : "You can rejoin until the booked end time.";
     return (
       <div className="container-page max-w-[560px] py-16 flex flex-col gap-4">
-        <h1 className="display text-[34px]">{over ? "That's a wrap" : "You've left the session"}</h1>
+        <h1 className="display text-[34px]">{over ? "That’s a wrap" : "You’ve left the session"}</h1>
         <p className="text-ink-2">
-          {over ? "The booked time is up." : "You can rejoin until the booked end time."}
+          {over ? "The session has ended." : rejoin}
           {joinInfo?.recording ? " The recording will be on the session page shortly." : ""}
         </p>
         <div className="flex gap-2">
@@ -339,7 +379,7 @@ export function VideoRoom({ bookingId, backHref }: { bookingId: string; backHref
                   ? "Recording"
                   : joinInfo.learnerAway
                     ? "Recording starts at the start time"
-                    : "Recording starts when you're both here"
+                    : "Recording starts when you’re both here"
                 : "This session is recorded"}
             </span>
           )}
@@ -360,7 +400,7 @@ export function VideoRoom({ bookingId, backHref }: { bookingId: string; backHref
       ) : (
         <div className="relative min-h-0 flex-1">
           <div className={artistIsRemote ? MAIN : CORNER}>
-            <video ref={remoteVideo} autoPlay playsInline className="size-full object-cover" aria-label={`${joinInfo?.otherName ?? "Other person"}'s camera`} />
+            <video ref={remoteVideo} autoPlay playsInline className="size-full object-cover" aria-label={`${joinInfo?.otherName ?? "The other person"}’s camera`} />
             {phase !== "connected" && (
               <p
                 className={`absolute inset-0 flex items-center justify-center text-center text-white/90 ${artistIsRemote ? "p-6" : "p-3 text-label"}`}

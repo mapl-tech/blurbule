@@ -87,11 +87,17 @@ async function moneySteps() {
     ["sessions and reminders", async () => (await import("./bookings")).settleBookings()],
     ["reports not fixed in time", async () => (await import("./problem-reports")).expireReportFixes()],
     ["disputes not fixed in time", async () => (await import("./disputes")).expireDisputeFixes()],
+    // Refunds Stripe didn't take, and card holds it didn't confirm letting go, tried again until it does (the user,
+    // 2026-12-15: "Retry by itself, email the team").
+    ["refunds to try again", async () => (await import("./payments")).retryRefunds()],
+    ["holds to let go again", async () => (await import("./payments")).retryReleases()],
     // What needs our team, as reminders: the site doesn't decide for us (the user, 2026-12-13).
     ["reminders for our team", async () => (await import("./team-reminders")).remindTeam()],
     ["payouts", async () => (await import("./payouts")).releaseDuePayouts()],
     ["disputes waiting on a payout", async () => (await import("./disputes")).finishDisputeRecoveries()],
     ["payment details", async () => (await import("./payment-issues")).checkPaymentDetails()],
+    // Artists' cards kept after they deleted their profile, whose 120 days are up (the user, 2026-12-15).
+    ["cards kept after a deleted profile", async () => (await import("./profile-delete")).forgetKeptCards()],
     // Tutorial videos the video worker has made ready, or couldn't use (it asks the site straight away too).
     ["tutorial videos", async () => (await import("./video-jobs")).settleVideoJobs()],
   ];

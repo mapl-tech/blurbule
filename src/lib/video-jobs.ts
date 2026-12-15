@@ -8,6 +8,7 @@ import { bindUploadTick } from "./checklists";
 import { getSetting, setSetting } from "./settings";
 import { mailTeamAlert } from "./mails";
 import { timeUp } from "./job-runs";
+import { TEAM_ZONE, formatInZone } from "./zones";
 
 // ---------------------------------------------------------------------------------------------
 // The queue of tutorial videos waiting to be made ready to watch. The site itself doesn't touch the video: our video
@@ -182,8 +183,10 @@ async function alertIfWorkerAway() {
   const last = await getSetting("video_worker_alert_at");
   if (last && Date.now() - Date.parse(last) < 12 * 3_600_000) return;
   await setSetting("video_worker_alert_at", nowIso());
+  // When it was last seen, on our team's clock (Eastern), as our other emails to the team give times.
+  const since = seen ? formatInZone(seen, TEAM_ZONE, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }) : null;
   await mailTeamAlert("Tutorial videos are waiting for the video worker", [
-    `${waiting.n === 1 ? "A tutorial video has" : `${waiting.n} tutorial videos have`} waited more than half an hour to be made ready, and the video worker ${seen ? "hasn’t been seen since " + new Date(seen).toUTCString() : "has never run"}.`,
+    `${waiting.n === 1 ? "A tutorial video has" : `${waiting.n} tutorial videos have`} waited more than half an hour to be made ready, and the video worker ${since ? `hasn’t been seen since ${since}` : "has never run"}.`,
     "Videos wait safely until it’s back. Start the video worker again on its computer (see worker/README.md).",
   ]);
 }

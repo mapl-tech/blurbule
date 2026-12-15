@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS available_hours (
   date text COLLATE "C" NOT NULL,
   start_min bigint NOT NULL CHECK (start_min BETWEEN 0 AND 1439),
   end_min bigint NOT NULL CHECK (end_min BETWEEN 1 AND 1440),
+  timezone text COLLATE "C",
   CHECK (start_min < end_min)
 );
 
@@ -108,6 +109,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   expert_joined_at text COLLATE "C",
   recording_file text COLLATE "C",
   cancelled_at text COLLATE "C",
+  declined_reason text COLLATE "C",
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   reschedules bigint NOT NULL DEFAULT 0,
   recording_checked_at text COLLATE "C",
@@ -118,6 +120,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   proposed_ends_at text COLLATE "C",
   proposed_at text COLLATE "C",
   checklist_reminded_at text COLLATE "C",
+  checklist_reminded_again_at text COLLATE "C",
   pay_released_at text COLLATE "C",
   reminded_3d_at text COLLATE "C",
   reminded_1d_at text COLLATE "C",
@@ -130,12 +133,16 @@ CREATE TABLE IF NOT EXISTS bookings (
   learner_timezone text COLLATE "C",
   artist_timezone text COLLATE "C",
   look_id text COLLATE "C",
-  learner_away_at text COLLATE "C"
+  learner_away_at text COLLATE "C",
+  expert_seen_at text COLLATE "C",
+  user_seen_at text COLLATE "C",
+  confirming_at text COLLATE "C",
+  snapshot_id text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS checklists (
   id text COLLATE "C" PRIMARY KEY,
-  kind text COLLATE "C" NOT NULL CHECK (kind IN ('tutorial','session_before','session_after')),
+  kind text COLLATE "C" NOT NULL CHECK (kind IN ('tutorial','tutorial_edit','session_before','session_after')),
   user_id text COLLATE "C" NOT NULL,
   look_id text COLLATE "C",
   video_file text COLLATE "C",
@@ -274,7 +281,8 @@ CREATE TABLE IF NOT EXISTS expert_profiles (
   card_saved_at text COLLATE "C",
   card_warned text COLLATE "C",
   account_nudged_at text COLLATE "C",
-  debt_reminded_at text COLLATE "C"
+  debt_reminded_at text COLLATE "C",
+  card_keep_until text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS face_profiles (
@@ -442,16 +450,18 @@ CREATE TABLE IF NOT EXISTS newsletter_deliveries (
 
 CREATE TABLE IF NOT EXISTS newsletter_issues (
   id text COLLATE "C" PRIMARY KEY,
-  month text COLLATE "C" NOT NULL UNIQUE,
+  month text COLLATE "C" NOT NULL,
   subject text COLLATE "C" NOT NULL,
   intro text COLLATE "C" NOT NULL,
   items text COLLATE "C" NOT NULL DEFAULT '[]',
-  status text COLLATE "C" NOT NULL DEFAULT 'ready' CHECK (status IN ('ready','paused','sending','sent')),
+  status text COLLATE "C" NOT NULL DEFAULT 'ready' CHECK (status IN ('ready','paused','sending','sent','skipped')),
   send_at text COLLATE "C" NOT NULL,
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   sent_at text COLLATE "C",
   approved_at text COLLATE "C",
-  approved_by text COLLATE "C"
+  approved_by text COLLATE "C",
+  audience text COLLATE "C" NOT NULL DEFAULT 'learners' CHECK (audience IN ('learners','artists','general')),
+  send_to text COLLATE "C" NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS newsletter_subscribers (
@@ -461,7 +471,8 @@ CREATE TABLE IF NOT EXISTS newsletter_subscribers (
   token text COLLATE "C" NOT NULL UNIQUE,
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   confirmed_at text COLLATE "C",
-  unsubscribed_at text COLLATE "C"
+  unsubscribed_at text COLLATE "C",
+  source text COLLATE "C" NOT NULL DEFAULT 'form' CHECK (source IN ('form','signup','checkout'))
 );
 
 CREATE TABLE IF NOT EXISTS notifications (
@@ -536,7 +547,18 @@ CREATE TABLE IF NOT EXISTS payments (
   released_at text COLLATE "C",
   settle_side text COLLATE "C",
   payout_id text COLLATE "C",
-  livemode bigint NOT NULL DEFAULT 0
+  livemode bigint NOT NULL DEFAULT 0,
+  newsletter bigint NOT NULL DEFAULT 0,
+  release_retry_at text COLLATE "C",
+  snapshot_id text COLLATE "C",
+  tax_cents bigint NOT NULL DEFAULT 0,
+  tax_base_cents bigint NOT NULL DEFAULT 0,
+  tax_province text COLLATE "C",
+  tax_rate_bp bigint,
+  buyer_country text COLLATE "C",
+  tax_artist_cents bigint NOT NULL DEFAULT 0,
+  expert_tax_cents bigint,
+  expert_tax_province text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS payout_accounts (
@@ -622,6 +644,39 @@ CREATE TABLE IF NOT EXISTS recordings (
   preparing_until text COLLATE "C"
 );
 
+-- A look as it was at checkout (db/8_snapshots.sql, lib/snapshots.ts).
+CREATE TABLE IF NOT EXISTS look_snapshots (
+  id text COLLATE "C" PRIMARY KEY,
+  look_id text COLLATE "C" NOT NULL,
+  hash text COLLATE "C" NOT NULL,
+  title text COLLATE "C" NOT NULL,
+  kind text COLLATE "C",
+  difficulty text COLLATE "C",
+  style_tags text COLLATE "C",
+  photo_before text COLLATE "C",
+  photo_front text COLLATE "C",
+  video_file text COLLATE "C",
+  price_cents bigint,
+  live_minutes bigint,
+  live_price_cents bigint,
+  products text COLLATE "C" NOT NULL DEFAULT '[]',
+  created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS refund_retries (
+  payment_id text COLLATE "C" PRIMARY KEY,
+  amount_cents bigint,
+  reason text COLLATE "C" NOT NULL,
+  memo text COLLATE "C",
+  fault text COLLATE "C" CHECK (fault IN ('artist','learner','blurbule','nobody')),
+  mail text COLLATE "C",
+  attempts bigint NOT NULL DEFAULT 0,
+  last_error text COLLATE "C",
+  next_at text COLLATE "C" NOT NULL,
+  created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  done_at text COLLATE "C"
+);
+
 CREATE TABLE IF NOT EXISTS refunds (
   id text COLLATE "C" PRIMARY KEY,
   payment_id text COLLATE "C" NOT NULL,
@@ -631,7 +686,8 @@ CREATE TABLE IF NOT EXISTS refunds (
   admin_id text COLLATE "C",
   removed_access bigint NOT NULL DEFAULT 0,
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  fault text COLLATE "C" CHECK (fault IN ('artist','learner','blurbule','nobody'))
+  fault text COLLATE "C" CHECK (fault IN ('artist','learner','blurbule','nobody')),
+  tax_cents bigint NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS reminders (
@@ -700,7 +756,7 @@ CREATE TABLE IF NOT EXISTS store_notes (
 
 CREATE TABLE IF NOT EXISTS tax_profiles (
   expert_id text COLLATE "C" PRIMARY KEY,
-  form text COLLATE "C" NOT NULL CHECK (form IN ('w9','w8ben')),
+  form text COLLATE "C" NOT NULL CHECK (form IN ('w9','w8ben','seller')),
   form_version text COLLATE "C" NOT NULL,
   legal_name text COLLATE "C" NOT NULL,
   business_name text COLLATE "C",
@@ -714,7 +770,7 @@ CREATE TABLE IF NOT EXISTS tax_profiles (
   region text COLLATE "C",
   post_code text COLLATE "C" NOT NULL,
   mailing text COLLATE "C",
-  tin_type text COLLATE "C" CHECK (tin_type IN ('ssn','ein','ftin')),
+  tin_type text COLLATE "C" CHECK (tin_type IN ('ssn','ein','ftin','sin')),
   tin_sealed text COLLATE "C",
   tin_last4 text COLLATE "C",
   us_tin_sealed text COLLATE "C",
@@ -725,7 +781,13 @@ CREATE TABLE IF NOT EXISTS tax_profiles (
   signed_at text COLLATE "C" NOT NULL,
   signed_ip text COLLATE "C",
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  updated_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  updated_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  backup_cleared_at text COLLATE "C",
+  backup_cleared_by text COLLATE "C",
+  first_name text COLLATE "C",
+  last_name text COLLATE "C",
+  tin_country text COLLATE "C",
+  gst_number text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS traffic_daily (
@@ -775,7 +837,10 @@ CREATE TABLE IF NOT EXISTS users (
   deleted_at text COLLATE "C",
   suspended_at text COLLATE "C",
   suspended_note text COLLATE "C",
-  suspend_hid bigint NOT NULL DEFAULT 0
+  suspend_hid bigint NOT NULL DEFAULT 0,
+  tax_country text COLLATE "C",
+  tax_postal_code text COLLATE "C",
+  tax_province text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS video_jobs (

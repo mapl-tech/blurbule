@@ -50,7 +50,7 @@ async function AdminBlog() {
                     <p className="mt-1 text-small text-ink-2">{p.summary}</p>
                     <p className={`mt-2 text-small font-semibold ${fix.length ? "text-danger" : "text-sage"}`}>
                       {fix.length ? `${fix.length} thing${fix.length === 1 ? "" : "s"} to fix before it can go out` : "Ready to approve"}
-                      {p.source === "roundup" ? ", made from last month's verified tutorials" : ""}
+                      {p.source === "roundup" ? ", made from last month’s verified tutorials" : ""}
                     </p>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-3">

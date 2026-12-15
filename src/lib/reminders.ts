@@ -21,7 +21,7 @@ export type ReminderKind =
   | "artist_debt"
   /** What a learner owes after a bank dispute that was theirs (our team's reminder). */
   | "learner_debt"
-  /** An artist's pay waiting for their payout account or tax form (lib/payment-issues.ts). */
+  /** An artist's pay waiting for their payout account or tax information (lib/payment-issues.ts). */
   | "payout_details"
   /** An artist's saved card running out (lib/payment-issues.ts). */
   | "card"
@@ -58,6 +58,7 @@ const TEAM_WORDS: Record<string, string> = {
   "dispute-due": "Answer a bank dispute",
   "dispute-rule": "Rule a bank dispute",
   payout: "A payout keeps failing",
+  refund: "A refund hasn’t gone through",
   content: "A report about a tutorial or an artist",
 };
 
@@ -76,7 +77,7 @@ export function reminderWords(kind: string, step: string) {
     after_checklist: "After-session checklist",
     artist_debt: "What they owe Blurbule",
     learner_debt: "What they owe Blurbule",
-    payout_details: "Payout account or tax form",
+    payout_details: "Payout account or tax information",
     card: "Card running out",
   };
   const which =
@@ -88,6 +89,8 @@ export function reminderWords(kind: string, step: string) {
           ? "3 days before"
           : step.startsWith("1d:")
             ? "1 day before"
-            : "";
+            : step === "again"
+              ? "second and last one"
+              : "";
   return which ? `${what[kind] ?? kind}, ${which}` : (what[kind] ?? kind);
 }
