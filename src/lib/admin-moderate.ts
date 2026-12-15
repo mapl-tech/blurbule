@@ -1,6 +1,7 @@
 import "server-only";
 import { all, nowIso, one, run, tx } from "./db";
 import { deleteFile } from "./files";
+import { deleteFace } from "./queries";
 import { logAdmin } from "./admin-log";
 import { notifyAccount } from "./notifications";
 import { MODERATION_NOTE_MAX } from "./report-reasons";
@@ -144,26 +145,27 @@ export async function deleteListing(lookId: string, note: string, adminId: strin
 // --- A face photo ------------------------------------------------------------------------------------------------------
 
 /**
- * Deletes someone's face photo for one side, with the face profile made from it (the user's choice, 2026-12-12: "Delete,
- * they retake it"). A learner sees no matches, and an artist isn't shown to learners, until they take a new one.
+ * Deletes someone's face photo, with the answers made from it (the user's choice, 2026-12-12: "Delete, they retake
+ * it"). Both their profiles share it (2026-12-14), so a learner sees no matches, and an artist isn't shown to learners,
+ * until they take a new one.
  */
-export async function deleteFacePhoto(userId: string, side: "learner" | "artist", note: string, adminId: string) {
-  const f = await one<{ photo_front: string | null; photo_left: string | null; photo_right: string | null }>(
-    "SELECT photo_front, photo_left, photo_right FROM face_profiles WHERE user_id = ? AND side = ?",
+export async function deleteFacePhoto(userId: string, note: string, adminId: string) {
+  const u = await one<{ learns: number; teaches: number }>(
+    `SELECT learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches FROM users u
+      WHERE id = ? AND EXISTS (SELECT 1 FROM face_profiles f WHERE f.user_id = u.id)`,
     userId,
-    side,
   );
-  if (!f || !note) return false;
-  await run("DELETE FROM face_profiles WHERE user_id = ? AND side = ?", userId, side);
-  for (const id of [f.photo_front, f.photo_left, f.photo_right]) await deleteFile(id);
-  await logAdmin(adminId, "face_photo_deleted", `${side === "artist" ? "Artist" : "Learner"} face photo deleted: ${note}`, { type: "user", id: userId });
+  if (!u || !note) return false;
+  await deleteFace(userId);
+  // The match scores worked out from it go too, as when they delete it themselves (app/actions/confirm.ts).
+  await run("DELETE FROM notifications WHERE kind = 'new_match' AND (user_id = ? OR expert_id = ?)", userId, userId);
+  await logAdmin(adminId, "face_photo_deleted", `Face photo deleted: ${note}`, { type: "user", id: userId });
   await notifyAccount(userId, {
     title: "Please take a new face photo",
-    body:
-      side === "learner"
-        ? `Our team removed your face photo. ${note} Take a new one to see your matches again.`
-        : `Our team removed the face photo on your artist profile. ${note} Learners can’t find you until you take a new one.`,
-    path: side === "learner" ? "/start" : "/studio/onboarding",
+    body: u.learns
+      ? `Our team removed your face photo. ${note} Take a new one to see your matches again${u.teaches ? ", and so learners can find you" : ""}.`
+      : `Our team removed the face photo on your artist profile. ${note} Learners can’t find you until you take a new one.`,
+    path: u.learns ? "/start" : "/studio/onboarding",
     label: "Take a new photo",
   });
   return true;

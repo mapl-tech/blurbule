@@ -111,8 +111,8 @@ const sitePath = (value: FormDataEntryValue | null) => sitePathOrNull(value);
  * Signup page: creates the account, then sends people to their first step, setting up their face profile. Shades
  * confirmed on the skin tone finder come along, so they're saved with the profile. A learner sent to log in partway
  * through something, who signed up instead, goes straight back to it (pages that need a face profile send them on to
- * take their photos). A new artist always starts with their own setup. Someone on both takes their learner photos
- * first, then goes straight on to their artist set-up, where their answers are filled in from the first.
+ * take their photo). A new artist always starts with their own setup. Someone on both takes one photo, on /start, for
+ * both profiles, then goes straight on to their artist profile.
  */
 export async function signup(_prev: AuthState, formData: FormData): Promise<AuthState> {
   const result = await createAccount(formData);

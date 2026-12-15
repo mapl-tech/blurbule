@@ -360,13 +360,13 @@ export async function actOnListing(lookId: string, _prev: PersonActionState, for
   return { ok };
 }
 
-/** Deletes someone's face photo for one side, so they take a new one. */
-export async function removeFacePhoto(userId: string, side: "learner" | "artist", _prev: PersonActionState, formData: FormData): Promise<PersonActionState> {
+/** Deletes someone's face photo, which both their profiles share, so they take a new one. */
+export async function removeFacePhoto(userId: string, _prev: PersonActionState, formData: FormData): Promise<PersonActionState> {
   const me = await requireUser(["admin"]);
   const note = cleanNote(formData.get("note"));
   if (!note) return { error: "Write a note saying why: they get it by email." };
   if (formData.get("confirm") !== "yes") return { error: "Tick the box to confirm deleting the photo." };
-  if (!(await deleteFacePhoto(userId, side, note, me.id))) return { error: "There’s no face photo to delete." };
+  if (!(await deleteFacePhoto(userId, note, me.id))) return { error: "There’s no face photo to delete." };
   refresh();
   return { ok: "Face photo deleted. They’ve been asked to take a new one." };
 }

@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { faceAnswers, getFaceProfile } from "@/lib/queries";
 import { parseShades } from "@/lib/face";
 import { FaceProfileWizard } from "@/components/FaceProfileWizard";
+import { ShareFace } from "@/components/ShareFace";
 import { PageSkeleton } from "@/components/ui";
 
 export const metadata = { title: "Your face profile" };
@@ -15,21 +16,26 @@ async function Onboarding({ searchParams }: { searchParams: PageProps<"/studio/o
   if (existing && sp.retake !== "1") redirect("/studio");
   // Shades confirmed on the skin tone finder before signing up come along in the address: `depth=5&depth=6`.
   const fromFinder = parseShades(sp.depth);
-  // Teaching after learning: their learner answers carry over, and the photo is a new one, private like the first.
-  const carried = user.learns && !existing ? await getFaceProfile(user.id, "learner") : undefined;
+  // Teaching after learning: the face photo they took as a learner is the one for this profile too (the user,
+  // 2026-12-14: "only one picture will be taken whether they have 1 or 2 profiles"), once they agree to how it's used here.
+  const learnerFace = user.learns && !existing ? await getFaceProfile(user.id, "learner") : undefined;
+  if (learnerFace && sp.retake !== "1") return <ShareFace to="artist" photo={learnerFace.photo_front} />;
+  // Someone who learns too takes one photo for both profiles.
+  const both = user.learns;
   return (
     <FaceProfileWizard
       mode="expert"
       signedIn
+      both={both}
       next={existing ? "/studio" : "/studio/profile?welcome=1"}
       shadesFromFinder={fromFinder}
-      initial={existing ? faceAnswers(existing) : carried ? faceAnswers(carried) : null}
+      initial={existing ? faceAnswers(existing) : learnerFace ? faceAnswers(learnerFace) : null}
       note={
-        carried
-          ? "We’ve filled in your answers from your learner profile, so just check them as you go. This photo matches you with learners, who never see it. Your learner selfie stays as it is."
-          : user.learns
-            ? "This photo matches you with learners, who never see it. Your learner selfie stays as it is."
-            : undefined
+        both
+          ? existing || learnerFace
+            ? "You have one face photo for both your profiles, so a new one replaces it on your learner profile too."
+            : "This one photo is for both your learner and artist profiles, so you won’t need another."
+          : undefined
       }
     />
   );

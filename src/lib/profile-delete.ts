@@ -1,6 +1,6 @@
 import "server-only";
 import { all, nowIso, one, run, tx } from "./db";
-import { deleteFile } from "./files";
+import { deleteUnlessFacePhoto } from "./queries";
 import { formatUsd } from "./money";
 import { artistOwes, learnerOwes, settleTotal, unsentShares } from "./payments";
 import { payoutAccount } from "./payout-account";
@@ -29,9 +29,9 @@ export function deleteChoices(user: { learns: boolean; teaches: boolean; role: s
 export function deleteWords(user: { learns: boolean; teaches: boolean; role: string }, choice: DeleteChoice): { title: string; detail: string } {
   const both = deleteChoices(user).length > 1;
   return choice === "learner"
-    ? { title: "My learner profile", detail: "Your learner face photo, the tutorials you’ve unlocked, recordings of the sessions you took and your saved artists. Your artist profile stays as it is." }
+    ? { title: "My learner profile", detail: "The tutorials you’ve unlocked, recordings of the sessions you took, your saved artists and your matches. Your artist profile stays as it is, with your face photo." }
     : choice === "artist"
-      ? { title: "My artist profile", detail: "Your artist face photo, bio, hours, payout details and any tutorials nobody has bought. Learners keep the tutorials they bought from you. Your learner profile stays as it is." }
+      ? { title: "My artist profile", detail: "Your bio, hours, payout details and any tutorials nobody has bought. Learners keep the tutorials they bought from you. Your learner profile stays as it is, with your face photo." }
       : both
         ? { title: "My whole account", detail: "Both profiles and your sign-in. Records of payments are kept without your name, because we have to keep them for accounting." }
         : user.teaches
@@ -124,7 +124,10 @@ export async function blockersFor(user: { id: string; learns: boolean; teaches: 
   return [...(learner ? await learnerBlockers(user.id, user.timezone) : []), ...(artist ? await artistBlockers(user.id, user.timezone) : [])];
 }
 
-/** The files only the learner side uses: their learner face photos, and recordings of the sessions they took. */
+/**
+ * The files the learner side uses: their face photo, which stays while their artist profile uses it too
+ * (lib/queries.ts deleteUnlessFacePhoto), and recordings of the sessions they took.
+ */
 async function learnerFiles(userId: string) {
   return (await all<{ id: string | null }>(
     `SELECT photo_front AS id FROM face_profiles WHERE user_id = ? AND side = 'learner'
@@ -135,7 +138,7 @@ async function learnerFiles(userId: string) {
   )).flatMap((r) => (r.id ? [r.id] : []));
 }
 
-/** Deletes the learner side: their learner photos, unlocked tutorials, recordings of their sessions, saved artists. */
+/** Deletes the learner side: unlocked tutorials, recordings of their sessions, saved artists, and its use of their face. */
 async function removeLearnerSide(userId: string) {
   const files = await learnerFiles(userId);
   await run("DELETE FROM face_profiles WHERE user_id = ? AND side = 'learner'", userId);
@@ -259,5 +262,6 @@ export async function deleteProfile(userId: string, choice: DeleteChoice) {
     );
     return f;
   });
-  for (const id of new Set(files)) await deleteFile(id);
+  // The face photo both profiles share stays while the profile they kept uses it.
+  await deleteUnlessFacePhoto(files);
 }

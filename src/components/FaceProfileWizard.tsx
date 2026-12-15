@@ -43,6 +43,7 @@ export function FaceProfileWizard({
   initial,
   shadesFromFinder,
   note,
+  both = false,
 }: {
   mode: Mode;
   signedIn: boolean;
@@ -50,11 +51,13 @@ export function FaceProfileWizard({
   initial?: { shades: number[]; undertone: UndertoneAnswer; features: PartialFeatureSet; skinType: SkinType | null } | null;
   /** Shades confirmed on the skin tone finder before signing up: they're kept, so nobody finds them twice. */
   shadesFromFinder?: number[] | null;
-  /**
-   * A line under the first step's intro: for someone setting up their second side, that these photos are a separate
-   * set and that their answers were carried over from the other one.
-   */
+  /** A line under the first step's intro: for someone with both profiles, that this one photo is for both. */
   note?: string;
+  /**
+   * They learn and teach: the photo is for both profiles (the user, 2026-12-14: "only one picture will be taken whether
+   * they have 1 or 2 profiles"), so the consent covers both uses and saving it updates both.
+   */
+  both?: boolean;
 }) {
   const router = useRouter();
   const [step, setStep] = useState<Step>("photos");
@@ -230,8 +233,9 @@ export function FaceProfileWizard({
     setError(null);
     const fd = new FormData();
     fd.append("front", photo.blob!, "front.jpg");
-    // Private on both sides: an artist's looks carry their own before and after photos. Someone on both sides has one of each.
-    fd.append("side", mode === "expert" ? "artist" : "learner");
+    // Private on both sides: an artist's looks carry their own before and after photos. The profiles the consent covered:
+    // the photo is saved to all of them, and someone on both has one photo for both.
+    fd.append("for", both ? "learner,artist" : mode === "expert" ? "artist" : "learner");
     fd.append(
       "data",
       JSON.stringify({ shades, undertone, skinType: skinTypeValue, features, detected, measurements, consent: true }),
@@ -324,7 +328,7 @@ export function FaceProfileWizard({
                 aria-describedby={nudge && !consent ? "consent-nudge" : undefined}
                 className="mt-1 size-5 shrink-0 accent-[var(--berry)]"
               />
-              <span className="text-small">{faceConsentText(mode)}</span>
+              <span className="text-small">{faceConsentText(both ? "both" : mode)}</span>
             </label>
             {nudge && !consent && (
               <p id="consent-nudge" className="mt-3 ml-8 text-label font-semibold text-rose-700" role="alert">
@@ -422,7 +426,7 @@ export function FaceProfileWizard({
             {saving
               ? "Saving…"
               : step === "tone" && !steps.includes("preview")
-                ? mode === "expert"
+                ? mode === "expert" || next !== "/matches"
                   ? "Save and continue"
                   : "Save and see my matches"
                 : step === "tone"

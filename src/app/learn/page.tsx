@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
+import { getFaceProfile } from "@/lib/queries";
 import { startLearning } from "@/app/actions/sides";
 import { AddSide } from "@/components/AddSide";
 import { PageSkeleton } from "@/components/ui";
@@ -12,15 +13,22 @@ async function Learn() {
   const user = await getCurrentUser();
   if (!user) redirect("/start");
   if (user.learns) redirect("/portal");
+  // One face photo for both profiles (the user, 2026-12-14): the one they took as an artist, if they have it.
+  const face = await getFaceProfile(user.id, "artist");
   return (
     <AddSide
       title="Learn with the account you have"
       lede="There’s nothing new to sign up for. Your name, email, password and settings stay the same, and you’ll get a Learner portal next to your Artist portal. You can switch between them from the menu."
       steps={[
-        {
-          title: "One selfie, zero makeup",
-          text: "A private selfie that finds the artists who share your features. Your artist photo stays as it is, and we fill in your face answers from your artist profile, so you just check them.",
-        },
+        face
+          ? {
+              title: "Your face photo",
+              text: "The face photo you took as an artist finds the artists who share your features too, so there’s nothing to take again. It stays private.",
+            }
+          : {
+              title: "One selfie, zero makeup",
+              text: "A private selfie that finds the artists who share your features. It’s the one photo for both your profiles.",
+            },
         { title: "Your Blurbule matches", text: "Artists who share your skin tone, undertone and features, closest first." },
         { title: "Learn your way", text: "Unlock tutorials and book live sessions with other artists." },
       ]}

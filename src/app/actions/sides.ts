@@ -2,8 +2,9 @@
 
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { requireUser } from "@/lib/auth";
+import { hasSide, requireUser } from "@/lib/auth";
 import { nowIso, run, tx } from "@/lib/db";
+import { shareFace } from "@/lib/queries";
 import { SIDE_COOKIE, type Side } from "@/lib/sides";
 
 /** The portal they're joining opens from now on, as if they'd used it last. */
@@ -13,7 +14,8 @@ async function remember(side: Side) {
 
 /**
  * Someone who learns starts teaching with the same account: an artist profile of their own, then the artist's first
- * step, a fresh face profile photo (private, like their learner one, which stays unchanged). Staff accounts stay staff.
+ * step, their face photo (/studio/onboarding): the one they took as a learner, once they agree to how it's used for
+ * teaching, else a new one for both profiles. Staff accounts stay staff.
  */
 export async function startTeaching() {
   const user = await requireUser(undefined, "/teach");
@@ -37,10 +39,27 @@ export async function startTeaching() {
   redirect("/studio/onboarding");
 }
 
-/** An artist starts learning with the same account: their own learner photos next, private to them. */
+/**
+ * An artist starts learning with the same account. Their face photo comes next (/start): the one they took as an artist,
+ * once they agree to how it's used for learning, else a new one for both profiles.
+ */
 export async function startLearning() {
   const user = await requireUser(undefined, "/learn");
   if (!user.learns) await run("UPDATE users SET learner_since = ? WHERE id = ? AND learner_since IS NULL", nowIso(), user.id);
   await remember("learner");
   redirect("/start");
+}
+
+/**
+ * Someone adding their second profile uses the face photo they already have for it (the user, 2026-12-14: "only one
+ * picture will be taken whether they have 1 or 2 profiles"), once they've ticked the box agreeing to how it's used there
+ * (lib/legal.ts faceShareText). Then on to that profile's next step.
+ */
+export async function shareFacePhoto(to: Side, formData: FormData) {
+  const page = to === "artist" ? "/studio/onboarding" : "/start";
+  const user = await requireUser(undefined, page);
+  if (!hasSide(user, to)) redirect(to === "artist" ? "/teach" : "/learn");
+  if (formData.get("consent") !== "yes") redirect(page);
+  await shareFace(user.id, to);
+  redirect(to === "artist" ? "/studio/profile?welcome=1" : "/matches");
 }

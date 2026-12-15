@@ -21,16 +21,41 @@ export const CANCEL_POLICY_VERSION = "2026-12-13"; // a learner who can't make i
 export const DEBIT_CONSENT_TEXT =
   "I agree that Blurbule can charge this card for anything I owe it: a cancellation fee when I cancel a live session, a no-show fee when I don’t join one, the card fee of a refund that was my fault, or what a bank dispute that was my fault cost, with the card payment’s own fee added. Anything the card doesn’t cover comes off my future earnings.";
 
-/** The date of the face-scan consent wording below, with a letter when it changed again the same day. */
-export const FACE_CONSENT_VERSION = "2026-12-11c";
+/**
+ * The date of the face-scan consent wording below, with a letter when it changed again the same day. 2026-12-14: the
+ * wording for one photo used by both profiles was added; the learner and artist wordings are as they were.
+ */
+export const FACE_CONSENT_VERSION = "2026-12-14";
 
-/** The face-scan consent, in the person's own voice, for the box they tick before choosing photos. */
-export function faceConsentText(mode: "learner" | "expert") {
-  const keep = `I agree to Blurbule measuring my face from my photo, on this device, and keeping my photo, measurements, skin tone, undertone and features to match me with ${mode === "expert" ? "learners" : "artists"}.`;
+/**
+ * What a face photo is agreed to be used for: matching a learner with artists, matching an artist with learners, or
+ * both, for someone with both profiles. They have one photo however many profiles they have (the user, 2026-12-14).
+ */
+export type FaceUse = "learner" | "expert" | "both";
+
+/** How every face-scan consent ends. */
+const faceConsentEnd = `Blurbule never sells my face data or uses it to identify me. I can delete it at any time, and it's deleted ${FACE_DATA_YEARS} years after my last visit.`;
+
+/** The face-scan consent, in the person's own voice, for the box they tick before their photo is used. */
+export function faceConsentText(use: FaceUse) {
+  const keep = `I agree to Blurbule measuring my face from my photo, on this device, and keeping my photo, measurements, skin tone, undertone and features to match me with ${use === "both" ? "artists, and with learners for my artist profile" : use === "expert" ? "learners" : "artists"}.`;
   const who =
-    mode === "expert"
-      ? "My skin tone, undertone and features are shown on my profile and next to my looks. My photo and measurements stay private: learners never see them, and only a few Blurbule staff can open them, when their work needs it."
-      : "My photo and face data stay private: artists and other learners never see them, and only a few Blurbule staff can open them, when their work needs it.";
-  const end = `Blurbule never sells my face data or uses it to identify me. I can delete it at any time, and it's deleted ${FACE_DATA_YEARS} years after my last visit.`;
-  return `${keep} ${who} ${end}`;
+    use === "both"
+      ? "My skin tone, undertone and features are shown on my artist profile and next to my looks. My photo and measurements stay private: artists and learners never see them, and only a few Blurbule staff can open them, when their work needs it."
+      : use === "expert"
+        ? "My skin tone, undertone and features are shown on my profile and next to my looks. My photo and measurements stay private: learners never see them, and only a few Blurbule staff can open them, when their work needs it."
+        : "My photo and face data stay private: artists and other learners never see them, and only a few Blurbule staff can open them, when their work needs it.";
+  return `${keep} ${who} ${faceConsentEnd}`;
+}
+
+/**
+ * The consent for someone adding their second profile: the photo they already took is used for it too, so nothing is
+ * measured again (lib/queries.ts shareFace). `to`: the profile it's now also for.
+ */
+export function faceShareText(to: "learner" | "expert") {
+  const use =
+    to === "expert"
+      ? "I agree to Blurbule using my face photo, measurements, skin tone, undertone and features to match me with learners too. My skin tone, undertone and features are shown on my artist profile and next to my looks. My photo and measurements stay private: learners never see them, and only a few Blurbule staff can open them, when their work needs it."
+      : "I agree to Blurbule using my face photo, measurements, skin tone, undertone and features to find my matches as a learner too. My photo and measurements stay private: artists and other learners never see them, and only a few Blurbule staff can open them, when their work needs it.";
+  return `${use} ${faceConsentEnd}`;
 }

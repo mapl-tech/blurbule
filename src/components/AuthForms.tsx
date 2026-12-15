@@ -273,8 +273,7 @@ function SideChoice({ sides, onToggle, error }: { sides: Side[]; onToggle: (side
       )}
       {sides.length === 2 && (
         <p className="notice notice-info mt-3 text-small">
-          You’ll take your private learner photo first, then a second one for your artist profile. Your answers carry over, so you won’t type
-          them twice.
+          You’ll take one private face photo, and it’s used for both your learner and artist profiles.
         </p>
       )}
     </fieldset>
@@ -331,8 +330,8 @@ export function GoogleSignupForm({ email, first, last, side }: { email: string; 
 
 /**
  * One form to learn, teach or both: name, email, password, time zone and the terms are asked once, whichever they pick.
- * Someone on both takes their learner photos first, then a second set for their artist profile, with their answers
- * carried over.
+ * Someone on both takes one face photo, used for both profiles (the user, 2026-12-14: "only one picture will be taken
+ * whether they have 1 or 2 profiles").
  */
 export function SignupForm() {
   const params = useSearchParams();

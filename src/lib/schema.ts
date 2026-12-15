@@ -133,9 +133,9 @@ CREATE TABLE IF NOT EXISTS files (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
--- Skin tone + facial features, for learners and experts alike. Each side of an account has its own, and both are
--- private: the photo is only for matching and nobody else sees it (an artist's looks carry their own before photos).
--- Someone who learns and teaches has two sets.
+-- Skin tone + facial features, for learners and experts alike, private: the photo is only for matching and nobody else
+-- sees it (an artist's looks carry their own before photos). Someone who learns and teaches has a row for each side
+-- with the same photo and answers (one photo per person, 2026-12-14), each with when that use was agreed to.
 CREATE TABLE IF NOT EXISTS face_profiles (
   user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   side          TEXT NOT NULL DEFAULT 'learner' CHECK (side IN ('learner','artist')),

@@ -117,10 +117,14 @@ function Recordings({ rows, tz, other }: { rows: { file_id: string; created_at: 
   );
 }
 
-/** Their face photo for one side (private: only they and our team see it), and deleting it so they take a new one. */
-function FaceBlock({ userId, side, face, tz, onSide, deletedText }: { userId: string; side: "learner" | "artist"; face: Awaited<ReturnType<typeof learnerSide>>["face"]; tz: string; onSide: boolean; deletedText: string }) {
+/**
+ * Their face photo (private: only they and our team see it), and deleting it so they take a new one. Both their
+ * profiles share one (2026-12-14), so the Learner and Artist tabs show the same photo.
+ */
+function FaceBlock({ userId, side, face, tz, learns, teaches }: { userId: string; side: "learner" | "artist"; face: Awaited<ReturnType<typeof learnerSide>>["face"]; tz: string; learns: boolean; teaches: boolean }) {
+  const onSide = side === "learner" ? learns : teaches;
   return (
-    <Block id={`face-${side}`} title={side === "learner" ? "Face profile" : "Artist face photo"} note="Private: only they and our team see it">
+    <Block id={`face-${side}`} title="Face photo" note={learns && teaches ? "Private: only they and our team see it. Both their profiles use it." : "Private: only they and our team see it"}>
       {face ? (
         <div className="flex flex-col gap-5 md:flex-row md:items-start">
           <div className="flex gap-3">
@@ -137,11 +141,23 @@ function FaceBlock({ userId, side, face, tz, onSide, deletedText }: { userId: st
                 ["Skin type", face.skin_type ?? "Not given"],
               ]}
             />
-            {onSide && <FacePhotoForm userId={userId} side={side} />}
+            {onSide && <FacePhotoForm userId={userId} learns={learns} teaches={teaches} />}
           </div>
         </div>
       ) : (
-        <Empty>{onSide ? (side === "learner" ? "No face photo yet, so they can’t see matches or browse artists." : "No face photo yet, so learners can’t find them.") : deletedText}</Empty>
+        <Empty>
+          {onSide
+            ? side === "learner"
+              ? "No face photo yet, so they can’t see matches or browse artists."
+              : "No face photo yet, so learners can’t find them."
+            : side === "learner"
+              ? teaches
+                ? "Their learner profile is deleted. Their face photo, if they have one, is on the Artist tab."
+                : "Deleted with their learner profile."
+              : learns
+                ? "Their artist profile is deleted. Their face photo, if they have one, is on the Learner tab."
+                : "Deleted with their artist profile."}
+        </Empty>
       )}
     </Block>
   );
@@ -314,7 +330,7 @@ async function PersonFile({ params, searchParams }: { params: PageProps<"/admin/
         </section>
       )}
 
-      {side === "learner" ? <LearnerFile p={p} tz={tz} onSide={onSide} /> : <ArtistFile p={p} tz={tz} onSide={onSide} />}
+      {side === "learner" ? <LearnerFile p={p} tz={tz} /> : <ArtistFile p={p} tz={tz} onSide={onSide} />}
 
       <TeamActions id={p.id} tz={tz} />
     </div>
@@ -342,7 +358,7 @@ async function TeamActions({ id, tz }: { id: string; tz: string }) {
   );
 }
 
-async function LearnerFile({ p, tz, onSide }: { p: Person; tz: string; onSide: boolean }) {
+async function LearnerFile({ p, tz }: { p: Person; tz: string }) {
   const l = await learnerSide(p.id);
   const since = await checklistsSince();
   const saved = l.picks.filter((x) => x.choice === "saved");
@@ -369,7 +385,7 @@ async function LearnerFile({ p, tz, onSide }: { p: Person; tz: string; onSide: b
         ]}
       />
 
-      <FaceBlock userId={p.id} side="learner" face={l.face} tz={tz} onSide={onSide} deletedText="Deleted with their learner profile." />
+      <FaceBlock userId={p.id} side="learner" face={l.face} tz={tz} learns={!!p.learner_since} teaches={!!p.artist_since} />
 
       <Block id="bought" title="Tutorials bought" note={l.purchases.length ? `${l.purchases.length} in all` : undefined}>
         {l.purchases.length ? (
@@ -511,7 +527,7 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
         </section>
       )}
 
-      <FaceBlock userId={p.id} side="artist" face={a.face} tz={tz} onSide={onSide} deletedText="Deleted with their artist profile." />
+      <FaceBlock userId={p.id} side="artist" face={a.face} tz={tz} learns={!!p.learner_since} teaches={!!p.artist_since} />
 
       <Block id="profile" title="Artist profile">
         {pr && onSide ? (

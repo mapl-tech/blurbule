@@ -1,7 +1,6 @@
 import "server-only";
 import { all, run } from "./db";
 import { deleteFace } from "./queries";
-import type { Side } from "./sides";
 import { FACE_DATA_YEARS } from "./legal";
 import { CONFIRM_DAYS } from "./newsletter";
 import { timeUp } from "./job-runs";
@@ -30,16 +29,16 @@ export async function cleanUp() {
 
   const cutoff = new Date(now);
   cutoff.setFullYear(cutoff.getFullYear() - FACE_DATA_YEARS);
-  const stale = await all<{ user_id: string; side: Side }>(
-    `SELECT f.user_id, f.side
+  const stale = await all<{ user_id: string }>(
+    `SELECT DISTINCT f.user_id
        FROM face_profiles f JOIN users u ON u.id = f.user_id
       WHERE COALESCE(u.last_seen_at, u.created_at) < ?`,
     cutoff.toISOString(),
   );
-  // Each face with its photos, and any other bare-face photos they uploaded (earlier retakes).
+  // Each face with its photo, which both profiles share, and any other bare-face photos they uploaded (earlier retakes).
   for (const p of stale) {
     if (timeUp()) return;
-    await deleteFace(p.user_id, p.side);
+    await deleteFace(p.user_id);
   }
 
   try {

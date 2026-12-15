@@ -17,6 +17,20 @@ import type { DeleteChoice } from "./profile-delete";
 
 export const CONFIRM_LINK_MINUTES = 30;
 
+/**
+ * What deleting someone's face data deletes, on their face profile page and the page its link opens: the one photo both
+ * their profiles share (2026-12-14), so a learner sees no matches, and an artist isn't found, until they take a new one.
+ * `many`: they still have side photos from before the one-photo set-up.
+ */
+export function faceDeleteDetail(p: { learns: boolean; teaches: boolean }, many = false) {
+  const what = `your ${many ? "photos" : "photo"}, measurements, features, skin tone and skin type`;
+  if (p.learns && p.teaches) {
+    return `Permanently deletes ${what}, from both your profiles. You won’t see matches, and learners won’t find you, until you take a new one. Tutorials you’ve made or bought and your sessions stay in your account.`;
+  }
+  if (p.teaches) return `Permanently deletes ${what}. Learners won’t find you until you take a new one. Your tutorials and sessions stay in your account.`;
+  return `Permanently deletes ${what}. Tutorials you’ve bought and your sessions stay in your account.`;
+}
+
 export type ChangeDetails =
   | { kind: "delete"; choice: DeleteChoice }
   | { kind: "payout"; account: StoredAccount; replacing: string | null }

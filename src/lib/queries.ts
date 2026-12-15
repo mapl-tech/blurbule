@@ -1,8 +1,9 @@
 import "server-only";
 import type { LookKind } from "./look-kinds";
 import type { SkinType } from "./skin-types";
-import { all, one, parseJson, run } from "./db";
+import { all, nowIso, one, parseJson, run } from "./db";
 import { deleteFile } from "./files";
+import { FACE_CONSENT_VERSION } from "./legal";
 import type { Side } from "./sides";
 import {
   matchScore,
@@ -34,40 +35,64 @@ export type FaceProfileRow = {
 };
 
 /**
- * Someone's face profile on one side: the learner's, private to them and what their matches are worked out from, or
- * the artist's, shown on their profile. Someone who learns and teaches has one of each.
+ * Someone's face profile as one side uses it: the learner's, private to them and what their matches are worked out
+ * from, or the artist's, which matches them with learners. Someone who learns and teaches has one photo and one set of
+ * answers for both (the user, 2026-12-14: "only one picture will be taken whether they have 1 or 2 profiles"): a row
+ * for each side, always saved together, each with when that use was agreed to.
  */
 export async function getFaceProfile(userId: string, side: Side) {
   return await one<FaceProfileRow>("SELECT * FROM face_profiles WHERE user_id = ? AND side = ?", userId, side);
 }
 
 /**
- * Deletes one side's face profile and its photos, then any of the person's earlier bare-face photos (retakes) that no
- * face profile of theirs still shows. Someone who learns and teaches keeps the other side's.
+ * Someone adding their second profile agreed to their face photo being used for it too (lib/legal.ts faceShareText):
+ * the new side gets the same photo and answers, with the consent just given. False when there was nothing to share or
+ * the side already had a face.
  */
-export async function deleteFace(userId: string, side: Side) {
-  const p = await getFaceProfile(userId, side);
-  if (p) {
-    await run("DELETE FROM face_profiles WHERE user_id = ? AND side = ?", userId, side);
-    for (const id of [p.photo_front, p.photo_left, p.photo_right]) await deleteFile(id);
-  }
-  const left = await all<{ id: string }>(
-    `SELECT id FROM files WHERE owner_id = ? AND kind = 'bare_photo'
-        AND id NOT IN (SELECT photo_front FROM face_profiles WHERE user_id = ? AND photo_front IS NOT NULL
-                       UNION SELECT photo_left FROM face_profiles WHERE user_id = ? AND photo_left IS NOT NULL
-                       UNION SELECT photo_right FROM face_profiles WHERE user_id = ? AND photo_right IS NOT NULL)`,
+export async function shareFace(userId: string, to: Side) {
+  const from: Side = to === "artist" ? "learner" : "artist";
+  const { changes } = await run(
+    `INSERT INTO face_profiles (user_id, side, skin_depth, skin_depth_2, undertone, skin_type, skin_sensitive, features, detected,
+                                measurements, photo_front, photo_left, photo_right, consent_at, consent_version, updated_at)
+     SELECT user_id, ?, skin_depth, skin_depth_2, undertone, skin_type, skin_sensitive, features, detected,
+            measurements, photo_front, photo_left, photo_right, ?, ?, updated_at
+       FROM face_profiles WHERE user_id = ? AND side = ?
+     ON CONFLICT (user_id, side) DO NOTHING`,
+    to,
+    nowIso(),
+    FACE_CONSENT_VERSION,
     userId,
-    userId,
-    userId,
-    userId,
+    from,
   );
-  for (const f of left) await deleteFile(f.id);
+  return changes > 0;
 }
 
 /**
- * A face profile's answers, to start the photo set-up with: a retake keeps them, and someone setting up their other
- * side has theirs carried over, so they only check them. The photos are always new.
+ * Deletes someone's face: the photo and answers their profiles share, then any earlier bare-face photos of theirs
+ * (retakes) left behind. Their account, purchases and bookings stay.
  */
+export async function deleteFace(userId: string) {
+  const rows = await all<Pick<FaceProfileRow, "photo_front" | "photo_left" | "photo_right">>(
+    "SELECT photo_front, photo_left, photo_right FROM face_profiles WHERE user_id = ?",
+    userId,
+  );
+  await run("DELETE FROM face_profiles WHERE user_id = ?", userId);
+  for (const id of new Set(rows.flatMap((p) => [p.photo_front, p.photo_left, p.photo_right]))) await deleteFile(id);
+  for (const f of await all<{ id: string }>("SELECT id FROM files WHERE owner_id = ? AND kind = 'bare_photo'", userId)) await deleteFile(f.id);
+}
+
+/**
+ * Deletes these files, except any a face profile still shows: the photo someone's two profiles share stays until
+ * neither uses it.
+ */
+export async function deleteUnlessFacePhoto(ids: (string | null | undefined)[]) {
+  for (const id of new Set(ids)) {
+    if (!id || (await one("SELECT 1 FROM face_profiles WHERE photo_front = ? OR photo_left = ? OR photo_right = ?", id, id, id))) continue;
+    await deleteFile(id);
+  }
+}
+
+/** A face profile's answers, to start the photo set-up with: a retake keeps them, so they only check them. */
 export function faceAnswers(row: FaceProfileRow) {
   return {
     shades: toShades(row.skin_depth, row.skin_depth_2),

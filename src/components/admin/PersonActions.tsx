@@ -82,9 +82,9 @@ export function ListingForm({ lookId, choices }: { lookId: string; choices: List
   );
 }
 
-/** Delete a face photo, with a note, so they take a new one. */
-export function FacePhotoForm({ userId, side }: { userId: string; side: "learner" | "artist" }) {
-  const [state, action, pending] = useActionState(removeFacePhoto.bind(null, userId, side), undefined);
+/** Delete their face photo (both their profiles share it), with a note, so they take a new one. */
+export function FacePhotoForm({ userId, learns, teaches }: { userId: string; learns: boolean; teaches: boolean }) {
+  const [state, action, pending] = useActionState(removeFacePhoto.bind(null, userId), undefined);
   const [open, setOpen] = useState(false);
   const id = useId();
   if (!open) {
@@ -102,7 +102,11 @@ export function FacePhotoForm({ userId, side }: { userId: string; side: "learner
       <NoteField id={`${id}-note`} />
       <label className="flex cursor-pointer items-start gap-2.5 text-small text-ink">
         <input type="checkbox" name="confirm" value="yes" required className="mt-0.5 size-5 shrink-0 accent-[var(--berry)]" />
-        {side === "learner" ? "Delete it: they see no matches until they take a new one." : "Delete it: learners can’t find them until they take a new one."}
+        {learns && teaches
+          ? "Delete it from both their profiles: they see no matches, and learners can’t find them, until they take a new one."
+          : learns
+            ? "Delete it: they see no matches until they take a new one."
+            : "Delete it: learners can’t find them until they take a new one."}
       </label>
       <div className="flex flex-wrap items-center gap-3">
         <button disabled={pending} className="btn btn-primary btn-sm">

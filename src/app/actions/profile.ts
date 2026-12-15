@@ -28,9 +28,10 @@ export async function updateFaceDetails(_prev: ProfileState, formData: FormData)
     if (!(FEATURES[k].options as readonly string[]).includes(v)) return { error: `Choose an option for ${FEATURES[k].label.toLowerCase()}.` };
     features[k] = v;
   }
+  // Both profiles' answers, for someone on both: they share one face.
   await run(
-    "UPDATE face_profiles SET skin_depth = ?, skin_depth_2 = ?, undertone = ?, skin_type = ?, features = ?, updated_at = ? WHERE user_id = ? AND side = ?",
-    ...shadeColumns(shades), undertone, isSkinType(skinType) ? skinType : null, JSON.stringify(features), nowIso(), user.id, side,
+    "UPDATE face_profiles SET skin_depth = ?, skin_depth_2 = ?, undertone = ?, skin_type = ?, features = ?, updated_at = ? WHERE user_id = ?",
+    ...shadeColumns(shades), undertone, isSkinType(skinType) ? skinType : null, JSON.stringify(features), nowIso(), user.id,
   );
   refresh();
   return { ok: "Saved. Your matches have been updated." };
@@ -44,16 +45,16 @@ export async function saveShades(shades: number[]): Promise<SaveShadesResult> {
   if (!isShades(shades)) return { error: "Choose one shade, or two side by side." };
   const side = profileSide(user);
   if (!await getFaceProfile(user.id, side)) return { error: "Finish your profile first, then your shades can be saved to it." };
-  await run("UPDATE face_profiles SET skin_depth = ?, skin_depth_2 = ?, updated_at = ? WHERE user_id = ? AND side = ?", ...shadeColumns(shades), nowIso(), user.id, side);
+  await run("UPDATE face_profiles SET skin_depth = ?, skin_depth_2 = ?, updated_at = ? WHERE user_id = ?", ...shadeColumns(shades), nowIso(), user.id);
   refresh();
   return { ok: true };
 }
 
 /**
- * Asks to remove the face photos, measurements, features and skin tone shown on /profile (the learner's, unless they
- * only teach); purchases and bookings are kept, and so is the other side's face for someone who learns and teaches.
- * Needs the "can't be undone" box ticked, checked here as well as in the browser, then the link we email them
- * (lib/confirmations.ts; app/actions/confirm.ts deletes it). The page says where the link went.
+ * Asks to remove the face photo, measurements, features and skin tone shown on /profile, which all their profiles
+ * share; purchases and bookings are kept. Needs the "can't be undone" box ticked, checked here as well as in the
+ * browser, then the link we email them (lib/confirmations.ts; app/actions/confirm.ts deletes it). The page says where
+ * the link went.
  */
 export async function deleteFaceData(formData: FormData) {
   const user = await requireUser();

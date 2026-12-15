@@ -7,7 +7,7 @@ import { toShades } from "@/lib/face";
 import { getFaceProfile } from "@/lib/queries";
 import { mediaUrl, photoSrcSet } from "@/lib/media";
 import { deleteFaceData } from "@/app/actions/profile";
-import { CONFIRM_LINK_MINUTES } from "@/lib/confirmations";
+import { CONFIRM_LINK_MINUTES, faceDeleteDetail } from "@/lib/confirmations";
 import { CONTACT_EMAIL } from "@/lib/contact";
 import { FaceDetailsForm } from "@/components/FaceDetailsForm";
 import { PageSkeleton } from "@/components/ui";
@@ -18,7 +18,7 @@ async function Profile({ searchParams }: { searchParams: PageProps<"/profile">["
   const user = await requireUser(undefined, "/profile");
   // Deleting waits for the link we email them (lib/confirmations.ts): where it went, or why it didn't.
   const { link } = await searchParams;
-  // The learner's face, unless they only teach: an artist's own is retaken in their set-up.
+  // Their face: one photo and one set of answers, which both profiles share for someone on both (lib/queries.ts).
   const side = profileSide(user);
   const p = await getFaceProfile(user.id, side);
   if (!p) redirect(side === "artist" ? "/studio/onboarding" : "/start");
@@ -40,7 +40,7 @@ async function Profile({ searchParams }: { searchParams: PageProps<"/profile">["
           {side === "artist"
             ? `${many ? "These photos are" : "This photo is"} only for matching: learners never see ${many ? "them" : "it"}.`
             : user.teaches
-              ? `${many ? "These photos are" : "This photo is"} private to you, and separate from your artist profile’s.`
+              ? `${many ? "These photos are" : "This photo is"} private to you, and both your learner and artist profiles use ${many ? "them" : "it"}.`
               : `Your ${many ? "photos are" : "photo is"} private to you.`}
         </p>
       </header>
@@ -94,10 +94,7 @@ async function Profile({ searchParams }: { searchParams: PageProps<"/profile">["
         <h2 id="del-h" className="text-title font-semibold text-ink">
           Delete my face data
         </h2>
-        <p className="mt-2 mb-5 max-w-[40rem] text-small text-ink-2">
-          Permanently deletes your {many ? "photos" : "photo"}, measurements, features, skin tone and skin type. Tutorials you&apos;ve bought and your sessions stay
-          in your account.
-        </p>
+        <p className="mt-2 mb-5 max-w-[40rem] text-small text-ink-2">{faceDeleteDetail(user, many)}</p>
         {link === "sent" && (
           <p className="notice notice-success mb-5" role="status">
             Almost done: open the link we sent to {user.email} within {CONFIRM_LINK_MINUTES} minutes and press “Delete my face data”. Until then, nothing is

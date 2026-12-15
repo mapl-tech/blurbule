@@ -62,14 +62,15 @@ export async function confirmChange(token: string, _prev: ConfirmState): Promise
   }
 
   if (d.kind === "face") {
-    if (!(await one("SELECT 1 FROM face_profiles WHERE user_id = ? AND side = ?", user.id, d.side))) {
+    if (!(await one("SELECT 1 FROM face_profiles WHERE user_id = ?", user.id))) {
       await spendChange(c.tokenHash);
       return { done: "Your face data is already deleted." };
     }
     if (!(await spendChange(c.tokenHash))) return { expired: true };
-    await deleteFace(user.id, d.side);
-    // The match scores worked out from this face go too: a learner's own matches, or others' notices about an artist.
-    await run(`DELETE FROM notifications WHERE kind = 'new_match' AND ${d.side === "artist" ? "expert_id" : "user_id"} = ?`, user.id);
+    // The one face both their profiles share (lib/queries.ts), whichever profile they asked from.
+    await deleteFace(user.id);
+    // The match scores worked out from it go too: their own matches as a learner, and others' notices about them as an artist.
+    await run("DELETE FROM notifications WHERE kind = 'new_match' AND (user_id = ? OR expert_id = ?)", user.id, user.id);
     if (here) redirect(d.side === "artist" ? "/studio" : "/?deleted=1");
     return { done: "Your face photo and face data are deleted." };
   }

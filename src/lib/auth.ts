@@ -130,8 +130,8 @@ export async function getCurrentUser(): Promise<User | null> {
 export const hasSide = (user: Pick<User, "learns" | "teaches">, side: Side) => (side === "artist" ? user.teaches : user.learns);
 
 /**
- * The face profile someone sees and edits on /profile, and the skin tone finder saves shades to: their learner one,
- * unless they only teach (an artist's own photos are retaken in their set-up).
+ * Which side's face profile /profile shows, and the skin tone finder checks for: the learner's, unless they only teach.
+ * Someone on both has one photo and one set of answers for both (lib/queries.ts), and changes save to both.
  */
 export const profileSide = (user: Pick<User, "learns" | "teaches">): Side => (user.learns || !user.teaches ? "learner" : "artist");
 

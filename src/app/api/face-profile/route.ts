@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { getCurrentUser, hasSide } from "@/lib/auth";
-import { run, nowIso, tx } from "@/lib/db";
-import { saveUpload, deleteFile, UploadError } from "@/lib/files";
-import { getFaceProfile } from "@/lib/queries";
+import { all, run, nowIso, tx } from "@/lib/db";
+import { saveUpload, UploadError } from "@/lib/files";
+import { deleteUnlessFacePhoto } from "@/lib/queries";
+import { SIDES } from "@/lib/sides";
 import { FEATURES, FEATURE_KEYS, UNDERTONE_ANSWERS, isShades, shadeColumns } from "@/lib/face";
 import { FACE_CONSENT_VERSION } from "@/lib/legal";
 
@@ -35,10 +36,14 @@ export async function POST(req: Request) {
   }
   const parsed = dataSchema.safeParse(data);
   if (!parsed.success) return Response.json({ error: "Some profile details are missing. Please go back and check each step." }, { status: 400 });
-  // Which side the photos are for: an artist's are shown on their profile, a learner's stay private.
-  const side = form.get("side") === "artist" ? "artist" : "learner";
-  if (!hasSide(user, side)) {
-    return Response.json({ error: side === "artist" ? "Start teaching first, then add your artist photo." : "Start learning first, then add your photo." }, { status: 403 });
+  // One photo for every profile they have (the user, 2026-12-14: "only one picture will be taken whether they have 1 or 2
+  // profiles"), and the page says which uses its consent box covered: all of them, or nothing is saved. A page opened
+  // before they added a profile covered fewer (an older page sends `side`).
+  const sides = SIDES.filter((s) => hasSide(user, s));
+  if (!sides.length) return Response.json({ error: "Start learning or teaching first, then add your photo." }, { status: 403 });
+  const agreed = String(form.get("for") ?? form.get("side") ?? "").split(",");
+  if (!sides.every((s) => agreed.includes(s))) {
+    return Response.json({ error: "Your account has changed since this page opened. Refresh the page, then tick the box and save again." }, { status: 409 });
   }
 
   // One photo, straight on. Side photos from before are let go when it's replaced.
@@ -48,22 +53,28 @@ export async function POST(req: Request) {
   try {
     const photo = (await saveUpload(user, "bare_photo", front)).id;
 
-    const old = await getFaceProfile(user.id, side);
+    const old = await all<{ photo_front: string | null; photo_left: string | null; photo_right: string | null }>(
+      "SELECT photo_front, photo_left, photo_right FROM face_profiles WHERE user_id = ?",
+      user.id,
+    );
     const d = parsed.data;
+    const now = nowIso();
     await tx(async () => {
-      await run(
-        `INSERT INTO face_profiles (user_id, side, skin_depth, skin_depth_2, undertone, skin_type, features, detected, measurements, photo_front, photo_left, photo_right, consent_at, consent_version, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(user_id, side) DO UPDATE SET skin_depth=excluded.skin_depth, skin_depth_2=excluded.skin_depth_2, undertone=excluded.undertone,
-           skin_type=excluded.skin_type, features=excluded.features,
-           detected=excluded.detected, measurements=excluded.measurements, photo_front=excluded.photo_front,
-           photo_left=excluded.photo_left, photo_right=excluded.photo_right, consent_at=excluded.consent_at,
-           consent_version=excluded.consent_version, updated_at=excluded.updated_at`,
-        user.id, side, ...shadeColumns(d.shades), d.undertone, d.skinType, JSON.stringify(d.features), JSON.stringify(d.detected),
-        d.measurements ? JSON.stringify(d.measurements) : null, photo, null, null, nowIso(), FACE_CONSENT_VERSION, nowIso(),
-      );
+      for (const side of sides) {
+        await run(
+          `INSERT INTO face_profiles (user_id, side, skin_depth, skin_depth_2, undertone, skin_type, features, detected, measurements, photo_front, photo_left, photo_right, consent_at, consent_version, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, side) DO UPDATE SET skin_depth=excluded.skin_depth, skin_depth_2=excluded.skin_depth_2, undertone=excluded.undertone,
+             skin_type=excluded.skin_type, features=excluded.features,
+             detected=excluded.detected, measurements=excluded.measurements, photo_front=excluded.photo_front,
+             photo_left=excluded.photo_left, photo_right=excluded.photo_right, consent_at=excluded.consent_at,
+             consent_version=excluded.consent_version, updated_at=excluded.updated_at`,
+          user.id, side, ...shadeColumns(d.shades), d.undertone, d.skinType, JSON.stringify(d.features), JSON.stringify(d.detected),
+          d.measurements ? JSON.stringify(d.measurements) : null, photo, null, null, now, FACE_CONSENT_VERSION, now,
+        );
+      }
     });
-    if (old) for (const id of [old.photo_front, old.photo_left, old.photo_right]) await deleteFile(id);
+    await deleteUnlessFacePhoto(old.flatMap((o) => [o.photo_front, o.photo_left, o.photo_right]));
     return Response.json({ ok: true });
   } catch (err) {
     if (err instanceof UploadError) return Response.json({ error: err.message }, { status: 400 });

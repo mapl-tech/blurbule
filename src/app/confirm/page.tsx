@@ -5,7 +5,7 @@ import { io } from "next/cache";
 import { getCurrentUser } from "@/lib/auth";
 import { one } from "@/lib/db";
 import { CONTACT_EMAIL } from "@/lib/contact";
-import { changeWords, CONFIRM_LINK_MINUTES, pendingChange, storedAccountWords, type ChangeDetails } from "@/lib/confirmations";
+import { changeWords, CONFIRM_LINK_MINUTES, faceDeleteDetail, pendingChange, storedAccountWords, type ChangeDetails } from "@/lib/confirmations";
 import { inSentence } from "@/lib/payout-account";
 import { deleteWords } from "@/lib/profile-delete";
 import { ConfirmChangeForm } from "@/components/ConfirmChangeForm";
@@ -76,7 +76,7 @@ async function Confirm({ searchParams }: { searchParams: PageProps<"/confirm">["
       : d.kind === "payout"
         ? `We’ll send your payouts to your ${inSentence(storedAccountWords(d.account))}, in the name of ${d.account.holderName}.${d.replacing ? " Payouts already on their way still go to the old account." : ""}`
         : d.kind === "face"
-          ? "Permanently deletes your photo, measurements, features, skin tone and skin type. Tutorials you’ve bought and your sessions stay in your account."
+          ? faceDeleteDetail({ learns: !!person.learns, teaches: !!person.teaches })
           : `From ${person.email} to ${d.newEmail}. Once you approve, we’ll send a link to ${d.newEmail}: open it to start using that address. Until then, we keep using ${person.email}.`;
   const destructive = d.kind === "delete" || d.kind === "face";
 

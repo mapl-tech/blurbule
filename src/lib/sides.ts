@@ -3,6 +3,9 @@
 
 export type Side = "learner" | "artist";
 
+/** Both sides, learner first. */
+export const SIDES: readonly Side[] = ["learner", "artist"];
+
 /** Which portal someone who's on both sides used last, so pages both portals share open in it. */
 export const SIDE_COOKIE = "mmu_side";
 
