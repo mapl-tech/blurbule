@@ -1,7 +1,7 @@
 import "server-only";
 import { all, one } from "./db";
 import { DISPUTE_FEE_CENTS } from "./money";
-import { artistCard, artistDebt, type RefundFault } from "./payments";
+import { artistCard, artistDebt, describePayment, getPayment, type RefundFault } from "./payments";
 import { bankReasonWords } from "./disputes";
 import { problemReasonLabel } from "./problem-reasons";
 import { boughtVideo, type BoughtVideo } from "./admin-checklists";
@@ -198,6 +198,79 @@ export async function refundCases(show: "all" | "refunds" | "disputes" | "owed" 
   return { cases: shown, counts };
 }
 
+/**
+ * A bank dispute of a payment made to Blurbule itself, with no sale or session in it: an artist's own card payment (look
+ * spots, our team's check of a tutorial, what they owed) or a learner paying what they owed. The Cases tab lists them with
+ * the bank disputes, apart from the sales and sessions of refundCases, so each can be answered and ruled on (logic check
+ * 2026-12-19: they were counted as waiting for our team but listed nowhere).
+ */
+export type ToUsDispute = {
+  disputeId: string;
+  paymentId: string;
+  side: "artist" | "learner";
+  payer: { id: string; name: string };
+  what: string;
+  paidCents: number;
+  paidAt: string | null;
+  state: CaseDispute["state"];
+  reason: string;
+  amountCents: number;
+  openedAt: string;
+  needsYou: boolean;
+  /** Still owed to us for it: what the ruling put on what they owe, less what's been paid. */
+  owedCents: number;
+};
+
+export async function disputesOfPaymentsToUs(limit = 200): Promise<ToUsDispute[]> {
+  const rows = await all<{
+    id: string; provider: string; amount_cents: number; reason: string | null; status: string; outcome: "won" | "lost" | null;
+    evidence_due_at: string | null; answered: number; ruling: string | null; created_at: string; payment_id: string; name: string;
+  }>(
+    `SELECT d.id, d.provider, d.amount_cents, d.reason, d.status, d.outcome, d.evidence_due_at, d.answered, d.ruling, d.created_at,
+            p.id AS payment_id, u.name
+       FROM disputes d JOIN payments p ON p.id = d.payment_id JOIN users u ON u.id = p.user_id
+      WHERE p.kind IN ('spots','check','settle')
+      ORDER BY d.created_at DESC LIMIT ?`,
+    limit,
+  );
+  const now = new Date().toISOString();
+  // Each artist's debts are looked up once, however many of their payments were disputed.
+  const debts = new Map<string, ReturnType<typeof artistDebts>>();
+  const list = await Promise.all(
+    rows.map(async (r): Promise<ToUsDispute> => {
+      const p = (await getPayment(r.payment_id))!;
+      const side = p.kind === "settle" && p.settle_side === "learner" ? "learner" : "artist";
+      const state: CaseDispute["state"] = r.outcome === "won" ? "won" : r.outcome === "lost" ? "lost" : r.status === "warning_closed" ? "closed" : "open";
+      let owedCents: number;
+      if (side === "artist") {
+        if (!debts.has(p.user_id)) debts.set(p.user_id, artistDebts(p.user_id));
+        const mine = await debts.get(p.user_id)!;
+        owedCents = mine.items.filter((i) => i.payment_id === p.id).reduce((s, i) => s + i.cents - (mine.paid.get(i.id) ?? 0), 0);
+      } else {
+        owedCents = (await one<{ c: number }>("SELECT COALESCE(SUM(amount_cents), 0) AS c FROM learner_charges WHERE payment_id = ? AND paid_at IS NULL", p.id))!.c;
+      }
+      return {
+        disputeId: r.id,
+        paymentId: p.id,
+        side,
+        payer: { id: p.user_id, name: r.name },
+        what: p.kind === "settle" ? `What the ${side} owed Blurbule` : await describePayment(p),
+        paidCents: p.total_cents,
+        paidAt: p.paid_at,
+        state,
+        reason: bankReasonWords(r.reason),
+        amountCents: r.amount_cents,
+        openedAt: r.created_at,
+        // As for a sale's (CaseDispute.needsYou): evidence to send while there's time, or a ruling once the bank decided.
+        needsYou: (state === "open" && !r.answered && r.provider === "stripe" && (!r.evidence_due_at || r.evidence_due_at > now)) || (!!r.outcome && !r.ruling),
+        owedCents,
+      };
+    }),
+  );
+  // Those waiting for our team first, then the latest.
+  return list.sort((a, b) => Number(b.needsYou) - Number(a.needsYou));
+}
+
 async function buildCase(r: Row, debts: Awaited<ReturnType<typeof artistDebts>>): Promise<RefundCase> {
   const refunds = await all<{ amount_cents: number; artist_cents: number; reason: string; admin_id: string | null; removed_access: number; fault: RefundFault | null; created_at: string }>(
     "SELECT amount_cents, artist_cents, reason, admin_id, removed_access, fault, created_at FROM refunds WHERE payment_id = ? ORDER BY created_at",
@@ -250,17 +323,23 @@ async function buildCase(r: Row, debts: Awaited<ReturnType<typeof artistDebts>>)
 
   // --- Whether they answered in time: the latest request to fix it ---
   const fix = fixes.at(-1);
+  // A report our team decided for the artist with no fix sent with a new video: nothing was fixed, they were just paid
+  // (problem-reports.decideReport). Older records called that "fixed", so the fix itself is looked at too.
+  const paidUnfixed =
+    !!fix && !fix.dispute_id && report?.outcome === "paid" && (fix.outcome === "not_fixed" || (fix.outcome === "fixed" && !(fix.ready_at && fix.new_video)));
   const deadline: RefundCase["deadline"] = !fix
     ? null
-    : fix.outcome === "fixed"
-      ? { text: "Yes: fixed in time", at: fix.ready_at, tone: "good" }
-      : fix.outcome === "not_fixed"
-        ? { text: fix.ready_at && fix.ready_at <= fix.due_at ? "Answered in time, but the fix wasn’t right" : "The fix wasn’t right", at: fix.ready_at, tone: "bad" }
-        : fix.outcome === "missed"
-          ? { text: "No: missed the deadline", at: fix.due_at, tone: "bad" }
-          : fix.ready_at
-            ? { text: "Says it’s fixed: for us to check", at: fix.ready_at, tone: "warn" }
-            : { text: "Not yet", due: fix.due_at, tone: "warn" };
+    : paidUnfixed
+      ? { text: fix.ready_at ? "Answered without a new video: our team paid the artist" : "No fix sent: our team paid the artist anyway", at: fix.ready_at ?? fix.closed_at, tone: "plain" }
+      : fix.outcome === "fixed"
+        ? { text: "Yes: fixed in time", at: fix.ready_at, tone: "good" }
+        : fix.outcome === "not_fixed"
+          ? { text: fix.ready_at && fix.ready_at <= fix.due_at ? "Answered in time, but the fix wasn’t right" : "The fix wasn’t right", at: fix.ready_at, tone: "bad" }
+          : fix.outcome === "missed"
+            ? { text: "No: missed the deadline", at: fix.due_at, tone: "bad" }
+            : fix.ready_at
+              ? { text: "Says it’s fixed: for us to check", at: fix.ready_at, tone: "warn" }
+              : { text: "Not yet", due: fix.due_at, tone: "warn" };
 
   // --- Whose fault: each refund's, else the report's, else the bank dispute's ruling ---
   const faults = new Set<CaseFault>();
@@ -276,8 +355,10 @@ async function buildCase(r: Row, debts: Awaited<ReturnType<typeof artistDebts>>)
   const artistAtFault = faults.has("artist") || d?.ruling === "artist";
   const kept = artistAtFault
     ? ledger
-        // Not the GST/HST on our fees (payments.applyArtistFeeTax), which isn't a refund.
-        .filter((l) => l.type === "reversal" && l.amount_cents < 0 && !l.charge_key?.startsWith("gst-fee:") && !(payoutAt && payoutAt <= l.created_at))
+        // Not the GST/HST on our fees (payments.applyArtistFeeTax), which isn't a refund; less that tax given back with a
+        // refund that took all of their share (payments.giveBackFeeTax), which the reversal took again.
+        .filter((l) => l.type === "reversal" && !l.charge_key?.startsWith("gst-fee:") && !(payoutAt && payoutAt <= l.created_at))
+        .filter((l) => l.amount_cents < 0 || !!l.charge_key?.startsWith("gst-fee-back:"))
         .reduce((s, l) => s - l.amount_cents, 0)
     : 0;
   const mine = debts.items.filter((i) => i.payment_id === r.id);
@@ -356,11 +437,16 @@ async function buildCase(r: Row, debts: Awaited<ReturnType<typeof artistDebts>>)
       const c = owes.find((o) => o.dispute_id === d.id);
       charged = { who: "learner", cents: c?.amount_cents ?? 0, note: d.outcome === "won" ? "the bank’s $15 fee" : "what their bank took back, and the bank’s fees" };
     } else if (d.ruling === "artist") {
-      const fee = ledger.filter((l) => l.charge_key === `dispute:${d.id}`).reduce((s, l) => s - l.amount_cents, 0);
+      // The fees, and the GST/HST on them for an artist who lives in Canada (payments.chargeArtistFee).
+      const feeLines = ledger.filter((l) => l.charge_key === `dispute:${d.id}` || l.charge_key === `gst-charge:dispute:${d.id}`);
+      const fee = feeLines.reduce((s, l) => s - l.amount_cents, 0);
+      const gst = feeLines.some((l) => l.charge_key === `gst-charge:dispute:${d.id}`) ? ", with GST/HST on the fees" : "";
       // Their pay for it, taken back (disputes.recoverFromArtist keys it; rulings before 2026-12-13 didn't).
       const keyed = ledger.filter((l) => l.charge_key === `dispute-share:${d.id}`);
-      const share = (keyed.length ? keyed : d.ruled_at ? ledger.filter((l) => l.type === "reversal" && !l.charge_key && l.created_at >= d.ruled_at!) : []).reduce((s, l) => s - l.amount_cents, 0);
-      charged = { who: "artist", cents: fee + share, note: share ? "their pay for it, the card fee and the bank’s fees" : "the card fee and the bank’s fees" };
+      // Less the GST/HST on our fees given back with it (payments.giveBackFeeTax): what they lose is what they had of the sale.
+      const givenBack = ledger.filter((l) => l.charge_key?.startsWith("gst-fee-back:")).reduce((s, l) => s + l.amount_cents, 0);
+      const share = (keyed.length ? keyed : d.ruled_at ? ledger.filter((l) => l.type === "reversal" && !l.charge_key && l.created_at >= d.ruled_at!) : []).reduce((s, l) => s - l.amount_cents, 0) - (keyed.length ? givenBack : 0);
+      charged = { who: "artist", cents: fee + share, note: (share ? "their pay for it, the card processing fee and the bank’s fees" : "the card processing fee and the bank’s fees") + gst };
     } else if (d.ruling === "nobody") {
       charged = { who: "blurbule", cents: d.outcome === "lost" ? d.amount_cents + fees : DISPUTE_FEE_CENTS, note: d.outcome === "lost" ? "what the bank took back, and its fees" : "the bank’s $15 fee" };
     }

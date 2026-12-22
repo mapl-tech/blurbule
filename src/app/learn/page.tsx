@@ -7,7 +7,7 @@ import { startLearning } from "@/app/actions/sides";
 import { AddSide } from "@/components/AddSide";
 import { PageSkeleton } from "@/components/ui";
 
-export const metadata = { title: "Learn on Blurbule" };
+export const metadata = { title: "Start learning" };
 
 /**
  * An artist starts learning with the same account. Guests start with their photos; learners go to their portal. Sent

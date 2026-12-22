@@ -71,7 +71,10 @@ function Inline({ text, ctx }: { text: string; ctx: Ctx }) {
         <sup key={m.index} className="leading-none">
           <a
             href={`#ref-${m[4]}`}
-            className="px-px text-[0.72em] font-semibold text-rose-700 no-underline hover:underline focus-visible:underline"
+            // Sized to its own text, so it sits tight against the word (a 24px box left gaps either side), at least
+            // 12px to read; the invisible ::after keeps a finger-sized target (design review, 2026-12-19). Underlined so it
+            // reads as a link (the user's design C, "yes, build", 2026-12-19); hover and focus thicken the line.
+            className="relative text-[length:max(0.75em,12px)] font-semibold text-rose-700 underline decoration-1 underline-offset-2 after:absolute after:-inset-x-1 after:-inset-y-2.5 hover:decoration-2 focus-visible:decoration-2"
             aria-label={`Source ${m[4]}`}
           >
             [{m[4]}]
@@ -87,7 +90,8 @@ function Inline({ text, ctx }: { text: string; ctx: Ctx }) {
   return <>{out}</>;
 }
 
-export function BlogBody({ blocks, refs, live }: { blocks: BlogBlock[]; refs: BlogRef[]; live: string[] }) {
+/** `after`: what the page adds once the post's own words end, before its References (the shade finder line). */
+export function BlogBody({ blocks, refs, live, after }: { blocks: BlogBlock[]; refs: BlogRef[]; live: string[]; after?: ReactNode }) {
   const ctx: Ctx = { refs: new Set(refs.map((r) => r.n)), live: new Set(live) };
   return (
     <>
@@ -129,6 +133,7 @@ export function BlogBody({ blocks, refs, live }: { blocks: BlogBlock[]; refs: Bl
           </List>
         );
       })}
+      {after}
       {refs.length > 0 && (
         <section aria-labelledby="refs-h" className="mt-16 border-t border-line pt-8">
           <h2 id="refs-h" className="display s-h4 text-cocoa">

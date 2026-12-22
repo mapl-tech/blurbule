@@ -32,8 +32,11 @@ export function faceDeleteDetail(p: { learns: boolean; teaches: boolean }, many 
 }
 
 export type ChangeDetails =
-  | { kind: "delete"; choice: DeleteChoice }
-  | { kind: "payout"; account: StoredAccount; replacing: string | null }
+  /** giveUp: earnings too small for Wise to send, which they ticked to give up (lib/profile-delete.ts Blocker). */
+  | { kind: "delete"; choice: DeleteChoice; giveUp?: number }
+  // `replacing`: the account payouts go to now, when it works. `held`: theirs sent a payout back, or Wise refused it, so
+  // nothing goes anywhere until the new one is saved.
+  | { kind: "payout"; account: StoredAccount; replacing: string | null; held?: boolean }
   | { kind: "face"; side: "learner" | "artist" }
   | { kind: "email"; newEmail: string };
 export type ChangeKind = ChangeDetails["kind"];
@@ -44,8 +47,9 @@ type Person = { id: string; email: string; display_name: string };
 
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
-/** "Checking account ending 6789", for a payout account waiting to be confirmed. */
-export const storedAccountWords = (a: StoredAccount) => accountWords({ method: a.method, account_type: a.accountType, account_last4: a.last4 });
+/** "Checking account ending 6789" or "Canadian dollar account ending 6789", for a payout account waiting to be confirmed. */
+export const storedAccountWords = (a: StoredAccount) =>
+  accountWords({ method: a.method, account_type: a.accountType, account_last4: a.last4, currency: a.currency });
 
 /** What each change is called, and the last button that makes it (the email and the confirm page say the same). */
 export function changeWords(d: ChangeDetails, currentEmail: string) {
@@ -67,7 +71,11 @@ export function changeWords(d: ChangeDetails, currentEmail: string) {
         asked: `You asked us to send your Blurbule payouts to your ${next}.`,
         title: "Save your new payout details?",
         button: "Save payout details",
-        until: d.replacing ? `Until then, your payouts keep going to your ${inSentence(d.replacing)}.` : "Until then, nothing is saved.",
+        until: d.replacing
+          ? `Until then, your payouts keep going to your ${inSentence(d.replacing)}.`
+          : d.held
+            ? "Until then, nothing is sent."
+            : "Until then, nothing is saved.",
       };
     }
     case "face":
@@ -109,7 +117,7 @@ export async function askToConfirm(user: Person, details: ChangeDetails, origin:
     subject: w.subject,
     paragraphs: [`Hi ${user.display_name},`, w.asked, `To make sure it’s you, open the link below and press “${w.button}”. ${w.until}`],
     action: { label: details.kind === "email" ? "Approve the change" : "Confirm it’s me", url: `${origin}/confirm?token=${token}` },
-    footnote: `The link works once, for ${CONFIRM_LINK_MINUTES} minutes. If you didn’t ask for this, ignore this email and nothing will change. Someone may have logged in to your account, so change your password and write to us at ${CONTACT_EMAIL}.`,
+    footnote: `The link works once, for ${CONFIRM_LINK_MINUTES} minutes. If you didn’t ask for this, don’t open the link: nothing changes without it. But someone may have logged in to your account, so change your password and write to us at ${CONTACT_EMAIL}.`,
     replyTo: CONTACT_EMAIL,
   });
   if (!sent) await run("DELETE FROM confirmations WHERE token_hash = ?", tokenHash);

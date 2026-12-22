@@ -15,7 +15,7 @@ export async function POST(req: Request) {
   const p256dh = sub?.keys?.p256dh;
   const auth = sub?.keys?.auth;
   if (!validEndpoint(sub?.endpoint) || typeof p256dh !== "string" || typeof auth !== "string" || p256dh.length > 200 || auth.length > 100) {
-    return Response.json({ error: "That isn't a push subscription." }, { status: 400 });
+    return Response.json({ error: "That isn’t a push subscription." }, { status: 400 });
   }
   // One device belongs to whoever signed in on it last.
   await run(

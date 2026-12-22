@@ -3,7 +3,6 @@ import { getCurrentUser } from "@/lib/auth";
 import { getLook } from "@/lib/queries";
 import { PART_BYTES, startUpload } from "@/lib/uploads";
 import { tickBeforeUpload, tickForUpload } from "@/lib/checklists";
-import { VIDEO_LOCKED, videoLocked } from "@/lib/studio";
 
 const startSchema = z.object({
   lookId: z.string().min(1).max(64),
@@ -32,8 +31,8 @@ export async function POST(req: Request) {
   if (!parsed.success) return Response.json({ error: "Choose the video again." }, { status: 400 });
   const look = await getLook(parsed.data.lookId);
   if (!look || look.expert_id !== user.id) return Response.json({ error: "We couldn’t find that look. Refresh the page and try again." }, { status: 404 });
-  // Bought: learners keep the video they paid for, unless our team asks for a fix (the user, 2026-12-15).
-  if (await videoLocked(look.id)) return Response.json({ error: VIDEO_LOCKED }, { status: 409 });
+  // A video can be replaced even once the tutorial is bought: its buyers keep the one they bought (the user, 2026-12-17;
+  // lib/snapshots.ts keepVideoForBuyers, run when the new one is ready).
   if (tickBeforeUpload(look)) {
     const ticked = await tickForUpload(look.id, user.id, parsed.data.checklist);
     if ("error" in ticked) return Response.json({ error: ticked.error }, { status: 400 });

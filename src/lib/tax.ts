@@ -1,8 +1,10 @@
 import "server-only";
-import { one, run, nowIso } from "./db";
+import { one, run, nowIso, parseJson } from "./db";
+import { logEvent } from "./events";
 import { seal, unseal } from "./sealed";
 import { countryName, isCountry, isUsState } from "./payout-countries";
 import type { SellerTax } from "./sales-tax";
+import { MIN_AGE } from "./legal";
 import {
   ALWAYS_ISSUES_TIN,
   CA_PROVINCES,
@@ -103,6 +105,32 @@ export async function sellerTax(expertId: string): Promise<SellerTax> {
   return { place: { country: p!.country, province: p!.country === "CA" ? p!.region : null }, registered: !!p!.gst_number };
 }
 
+/**
+ * Keeps a registered artist's GST/HST number with a sale that carries their own GST/HST (payments.tax_artist_cents), as
+ * it is when the sale is paid: an artist can change or remove theirs later, and the learner's receipt and any credit
+ * note must still show the one they were charged under (logic audit, 2026-12-18). Kept in the sale's record of events,
+ * so no new column is needed. Never throws.
+ */
+export async function keepArtistTaxNumber(p: { id: string; expert_id: string }) {
+  try {
+    const n = (await one<{ gst_number: string | null }>("SELECT gst_number FROM tax_profiles WHERE expert_id = ?", p.expert_id))?.gst_number;
+    if (n) await logEvent("payment", p.id, "artist_tax_number", null, { number: n });
+  } catch (err) {
+    console.error(`[tax] Couldn't keep the artist's GST/HST number with payment ${p.id}.`, err);
+  }
+}
+
+/** The artist's GST/HST number for a sale's receipt or credit note: the one kept when it was paid, else (a sale from before they were kept) theirs now. */
+export async function artistTaxNumberFor(p: { id: string; expert_id: string }): Promise<string | null> {
+  const kept = await one<{ detail: string | null }>(
+    "SELECT detail FROM events WHERE subject = 'payment' AND subject_id = ? AND kind = 'artist_tax_number' ORDER BY created_at DESC LIMIT 1",
+    p.id,
+  );
+  const n = kept?.detail ? parseJson<{ number?: unknown }>(kept.detail, {}).number : undefined;
+  if (typeof n === "string" && n) return n;
+  return (await one<{ gst_number: string | null }>("SELECT gst_number FROM tax_profiles WHERE expert_id = ?", p.expert_id))?.gst_number ?? null;
+}
+
 /** Which tax number it is, in words: "SIN ending 6789", or that their country issues none. */
 export function tinWords(p: Pick<TaxProfile, "tin_last4" | "country" | "tin_type">) {
   if (!p.tin_last4) return "no personal tax number (none is issued there)";
@@ -118,7 +146,7 @@ export function taxWords(p: TaxProfile, timezone = "UTC") {
   const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: timezone }).format(new Date(p.signed_at));
   if (!isCurrentTaxForm(p)) return `A ${p.form === "w9" ? "W-9" : "W-8BEN"} signed ${day}, which no longer counts`;
   const where = p.country === "CA" && p.region && CA_PROVINCES[p.region] ? `${CA_PROVINCES[p.region]}, Canada` : countryName(p.country);
-  return `${where}, ${tinWords(p)}. ${p.gst_number ? `GST/HST ${p.gst_number}` : "Not registered for GST/HST"}. Given ${day}`;
+  return `${where}, ${tinWords(p)}. ${p.gst_number ? `GST/HST ${gstNumber(p.gst_number) ?? p.gst_number}` : "Not registered for GST/HST"}. Given ${day}`;
 }
 
 export type TaxInput = Record<string, string>;
@@ -135,6 +163,19 @@ function validSsn(n: string) {
   const serial = Number(n.slice(5));
   if (n[0] === "9") return (group >= 50 && group <= 65) || (group >= 70 && group <= 88) || (group >= 90 && group <= 92) || group >= 94;
   return area !== 0 && area !== 666 && group !== 0 && serial !== 0;
+}
+
+/**
+ * What's wrong with a SIN, in words that say how to fix it, or null when it's a real one. Spaces and dashes are taken
+ * out first, so "123 456 782" and "123-456-782" both work. A SIN is 9 digits; the last is a check digit worked out from
+ * the other 8 (the Luhn formula), so one mistyped digit shows. Canada never gives a person a SIN starting with 0, and
+ * 8 starts business numbers. A SIN starting with 9 (a temporary resident's) is valid.
+ */
+function sinProblem(n: string): string | null {
+  if (/\D/.test(n)) return "A SIN has only numbers. Spaces and dashes are fine, but check for letters or other marks.";
+  if (n.length !== 9) return `A SIN has 9 digits, and this has ${n.length}. Check it against your SIN letter or card.`;
+  if (n[0] === "0" || n[0] === "8") return "A personal SIN doesn’t start with 0 or 8. Check the first digit against your SIN letter or card.";
+  return validSin(n) ? null : "That isn’t a valid SIN: a digit may be mistyped. Check it against your SIN letter or card.";
 }
 
 /** A SIN: nine digits that pass its check digit (the Luhn formula), not starting 0 or 8 (never given to people). */
@@ -159,6 +200,34 @@ function checkNamePart(name: string, errors: TaxErrors, field: string, which: "f
   else if (/[\d@_/\\<>]/.test(name)) errors[field] = `Enter your ${which} name in letters, as your tax records have it.`;
 }
 
+/**
+ * The date of birth from the form's month, day and year boxes (or one YYYY-MM-DD, as the form sent it before them),
+ * checked, as YYYY-MM-DD; or what's wrong, in words that say how to fix it. The year must have all 4 digits: a native
+ * date picker took "95" as the year 95, which was then called too young (the user, 2026-12-17: a 1995 birth year "still
+ * showed an age warning"). Old enough means MIN_AGE whole years by the calendar, so they're 18 on their 18th birthday.
+ */
+function checkBirth(input: TaxInput, now: Date): { birth: string } | { error: string } {
+  let [day, month, year] = [input.birthDay, input.birthMonth, input.birthYear].map((v) => (v ?? "").trim());
+  const whole = (input.birthDate ?? "").trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!day && !month && !year && whole) [, year, month, day] = whole;
+  if (!day && !month && !year) return { error: "Enter your date of birth." };
+  if (!month) return { error: "Choose the month you were born." };
+  if (!day) return { error: "Enter the day you were born." };
+  if (!year) return { error: "Enter the year you were born, like 1995." };
+  if (!/^\d{1,2}$/.test(day) || Number(day) < 1 || Number(day) > 31) return { error: "Enter the day as a number from 1 to 31." };
+  if (!/^\d{1,2}$/.test(month) || Number(month) < 1 || Number(month) > 12) return { error: "Choose the month you were born." };
+  if (!/^\d{4}$/.test(year)) return { error: "Enter the year with all 4 digits, like 1995." };
+  const [y, m, d] = [Number(year), Number(month), Number(day)];
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return { error: "That date doesn’t exist. Check the day and the month." };
+  if (date.getTime() > now.getTime()) return { error: "Your date of birth can’t be in the future. Check the year." };
+  const [ty, tm, td] = [now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate()];
+  const age = ty - y - (tm < m || (tm === m && td < d) ? 1 : 0);
+  if (age < MIN_AGE) return { error: `You need to be ${MIN_AGE} or older to use Blurbule.` };
+  if (age > 120) return { error: "Check the year you were born: that’s more than 120 years ago." };
+  return { birth: `${year}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` };
+}
+
 type Checked = {
   values: Pick<
     TaxProfile,
@@ -176,11 +245,9 @@ export function checkSellerTax(input: TaxInput, now = new Date()): { ok: Checked
   checkNamePart(first, errors, "firstName", "first");
   checkNamePart(last, errors, "lastName", "last");
 
-  const birth = (input.birthDate ?? "").trim();
-  const born = /^\d{4}-\d{2}-\d{2}$/.test(birth) ? new Date(`${birth}T00:00:00Z`) : null;
-  const age = born ? (now.getTime() - born.getTime()) / (365.25 * 86_400_000) : NaN;
-  if (!born || Number.isNaN(born.getTime()) || born.toISOString().slice(0, 10) !== birth) errors.birthDate = "Enter your date of birth.";
-  else if (age < 18 || age > 120) errors.birthDate = "Check your date of birth: you need to be 18 or older to use Blurbule.";
+  const born = checkBirth(input, now);
+  if ("error" in born) errors.birthDate = born.error;
+  const birth = "birth" in born ? born.birth : "";
 
   const country = (input.country ?? "").trim().toUpperCase();
   if (!isCountry(country)) errors.country = "Choose the country you live in for tax.";
@@ -220,21 +287,28 @@ export function checkSellerTax(input: TaxInput, now = new Date()): { ok: Checked
   const noTin = !ALWAYS_ISSUES_TIN.has(country) && input.noTin === "on";
   let tin: string | null = null;
   let tinType: TaxProfile["tin_type"] = null;
+  // Kept in one form, whatever way it was typed (the user, 2026-12-17: "Standardize SIN and GST number formatting for
+  // storage and retrieval, for example by disallowing spaces between digits"): a SIN, SSN or ITIN as its 9 digits alone,
+  // another country's number without spaces, in capitals.
   if (country === "CA") {
     tin = digits(input.tin);
     tinType = "sin";
     if (!tin) errors.tin = "Enter your Social Insurance Number.";
-    else if (!validSin(tin)) errors.tin = "That isn’t a valid SIN. Check the 9 digits and try again.";
+    else {
+      const problem = sinProblem(tin);
+      if (problem) errors.tin = problem;
+    }
   } else if (country === "US") {
     tin = digits(input.tin);
     tinType = "ssn";
     if (!tin) errors.tin = "Enter your Social Security number or ITIN.";
+    else if (!/^\d{9}$/.test(tin)) errors.tin = "An SSN or ITIN has 9 digits. Dashes and spaces are fine, but check for letters or a missing digit.";
     else if (!validSsn(tin)) errors.tin = "That isn’t a valid SSN or ITIN. Check the 9 digits and try again.";
   } else if (!noTin) {
-    tin = clean(input.tin);
+    tin = (input.tin ?? "").replace(/\s+/g, "").toUpperCase();
     tinType = "ftin";
     if (!tin) errors.tin = "Enter your personal tax number, or tick the box if your country doesn’t issue one.";
-    else if (!/^[A-Za-z0-9][A-Za-z0-9 ./-]{2,29}$/.test(tin)) errors.tin = "Enter the number as your tax office writes it: letters, numbers, spaces, dots or dashes.";
+    else if (!/^[A-Z0-9][A-Z0-9./-]{2,29}$/.test(tin)) errors.tin = "Enter the number as your tax office writes it: letters and numbers, with any dots or dashes it has.";
   }
 
   // GST/HST: most individuals aren't registered.
@@ -243,8 +317,8 @@ export function checkSellerTax(input: TaxInput, now = new Date()): { ok: Checked
   if (input.gst !== "registered" && input.gst !== "none") errors.gst = "Choose whether you’re registered for GST/HST.";
   else if (registered && !gst)
     errors.gstNumber = looksLikeGstNumber(input.gstNumber ?? "")
-      ? "That isn’t a GST/HST number: check the 9 digits against your letter from the Canada Revenue Agency."
-      : "Enter your GST/HST number: 9 digits, RT and 4 more, like 123456789 RT 0001.";
+      ? "That isn’t a GST/HST number: check the first 9 digits against your letter from the Canada Revenue Agency."
+      : "Enter your GST/HST number: 9 digits, then RT and 4 more digits, like 123456789RT0001.";
 
   if (input.certify !== "on") errors.certify = "Tick the box to confirm your information.";
   if (Object.keys(errors).length) return { errors };

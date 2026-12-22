@@ -1,14 +1,15 @@
 "use server";
 
-import { refresh } from "next/cache";
+import { refresh } from "@/lib/refresh";
 import { requireUser } from "@/lib/auth";
 import { one, run, tx, newId, nowIso } from "@/lib/db";
-import { artistCard, artistDebt, collectArtistDebt, learnerOwes } from "@/lib/payments";
+import { artistCard, artistDebt, closeCheckouts, collectArtistDebt, learnerOwes } from "@/lib/payments";
 import { notifyPayout } from "@/lib/notifications";
 import { claimReminder, forgetUnsent } from "@/lib/reminders";
 import { logAdmin } from "@/lib/admin-log";
 import { formatUsd } from "@/lib/money";
 import type { MoneyState } from "./admin";
+import { asTyped } from "@/lib/form-text";
 
 /**
  * Charges an artist's saved card again for what they owe (after a decline, once they've updated their card, say). The
@@ -21,8 +22,8 @@ export async function chargeCardAgain(expertId: string, _prev: MoneyState): Prom
   const charged = await collectArtistDebt(expertId);
   refresh();
   if (charged <= 0) return { error: "Their card wasn’t charged: it was declined (they’ve been told), or a charge is already going through." };
-  await logAdmin(me.id, "artist_card_charged", `Charged an artist’s card ${formatUsd(charged)} for what they owe, plus the card fee`, { type: "user", id: expertId });
-  return { done: `Charged ${formatUsd(charged)}, plus the card fee.` };
+  await logAdmin(me.id, "artist_card_charged", `Charged an artist’s card ${formatUsd(charged)} for what they owe, plus the card processing fee`, { type: "user", id: expertId });
+  return { done: `Charged ${formatUsd(charged)}, plus the card processing fee.` };
 }
 
 // --- Chasing what's owed (the user, 2026-12-13: when a card can't be charged, "record the outstanding debt and recover
@@ -75,7 +76,7 @@ export async function clearArtistDebt(expertId: string, _prev: MoneyState, formD
   if (amount === null) return { error: "Enter the amount, such as 12.50." };
   const how = formData.get("how");
   if (how !== "paid" && how !== "waived") return { error: "Choose whether they paid it another way or you’re writing it off." };
-  const note = String(formData.get("note") ?? "").trim().slice(0, 600);
+  const note = asTyped(String(formData.get("note") ?? "")).trim().slice(0, 600);
   if (note.length < 3) return { error: "Say why, for the records." };
   // Checked and taken off together, so a second click can't take off more than they owe.
   const res = await tx(async () => {
@@ -91,6 +92,9 @@ export async function clearArtistDebt(expertId: string, _prev: MoneyState, formD
     return null;
   });
   if (res) return { error: res };
+  // A card checkout they opened for the old amount closes, here and at Stripe, so it can't be paid as well (logic audit
+  // 2026-12-18, #3, #19); paying now starts one for what's left (payments.createSettlement).
+  await closeCheckouts("kind = 'settle' AND user_id = ? AND COALESCE(settle_side, 'artist') = 'artist'", expertId);
   await logAdmin(
     me.id,
     how === "paid" ? "debt_paid_another_way" : "debt_written_off",
@@ -130,7 +134,7 @@ export async function remindLearnerToPay(chargeId: string, _prev: MoneyState): P
 /** Writes off what a learner owes for one dispute, with a note for the records: they can buy and book again if it was all. */
 export async function writeOffLearnerCharge(chargeId: string, _prev: MoneyState, formData: FormData): Promise<MoneyState> {
   const me = await requireUser(["admin"]);
-  const note = String(formData.get("note") ?? "").trim().slice(0, 600);
+  const note = asTyped(String(formData.get("note") ?? "")).trim().slice(0, 600);
   if (note.length < 3) return { error: "Say why, for the records." };
   const c = await one<{ user_id: string; amount_cents: number }>("SELECT user_id, amount_cents FROM learner_charges WHERE id = ?", chargeId);
   const done =
@@ -142,6 +146,9 @@ export async function writeOffLearnerCharge(chargeId: string, _prev: MoneyState,
       )).changes,
     ) > 0;
   if (!done) return { error: "It’s been paid or written off already." };
+  // A card checkout they opened for the old amount closes, here and at Stripe, so it can't be paid and kept (logic
+  // audit 2026-12-18, #19); anything still owed is paid from a new one (payments.createSettlement).
+  await closeCheckouts("kind = 'settle' AND user_id = ? AND settle_side = 'learner'", c.user_id);
   await logAdmin(me.id, "debt_written_off", `Wrote off ${formatUsd(c.amount_cents)} a learner owed: ${note}`, { type: "user", id: c.user_id });
   refresh();
   return { done: `Wrote off ${formatUsd(c.amount_cents)}.` };

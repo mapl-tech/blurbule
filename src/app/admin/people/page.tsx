@@ -54,7 +54,9 @@ async function AdminPeople({ searchParams }: { searchParams: PageProps<"/admin/p
   const sp = await searchParams;
   const side: PeopleSide = sp.side === "artist" ? "artist" : "learner";
   const filters = PEOPLE_FILTERS[side];
-  const filter = filters.some((f) => f.key === sp.show) ? String(sp.show) : "all";
+  // It opens on the first filter, Current, which is left out of addresses.
+  const first = filters[0].key;
+  const filter = filters.some((f) => f.key === sp.show) ? String(sp.show) : first;
   const q = typeof sp.q === "string" ? sp.q.trim().slice(0, 80) : "";
   const rows = await peopleList(side, filter, q);
   const counts = await filterCounts(side);
@@ -62,8 +64,8 @@ async function AdminPeople({ searchParams }: { searchParams: PageProps<"/admin/p
     const p = new URLSearchParams();
     const s = o.side ?? side;
     if (s === "artist") p.set("side", "artist");
-    const show = o.show ?? (o.side ? "all" : filter);
-    if (show !== "all") p.set("show", show);
+    const show = o.show ?? (o.side ? first : filter);
+    if (show !== first) p.set("show", show);
     const query = o.q ?? (o.side ? "" : q);
     if (query) p.set("q", query);
     const str = p.toString();
@@ -100,14 +102,14 @@ async function AdminPeople({ searchParams }: { searchParams: PageProps<"/admin/p
           <SearchBox
             action="/admin/people"
             q={q}
-            keep={{ ...(side === "artist" ? { side } : {}), ...(filter !== "all" ? { show: filter } : {}) }}
+            keep={{ ...(side === "artist" ? { side } : {}), ...(filter !== first ? { show: filter } : {}) }}
             clearHref={href({ q: "" })}
             label="Find someone"
             placeholder="Name, email or account number"
           />
         }
       >
-        Everyone who has signed up. Switch between learners and artists, filter or search, then open anyone for their full file: what they bought, uploaded, sold and booked.
+        Everyone who has signed up, opening on current accounts: deleted ones are under Deleted. Switch between learners and artists, filter or search, then open anyone for their full file: what they bought, uploaded, sold and booked.
         An artist hidden from learners, after missing a session, after a report or while suspended, is marked Hidden: open their file to show them again.
       </PageIntro>
 
@@ -134,7 +136,19 @@ async function AdminPeople({ searchParams }: { searchParams: PageProps<"/admin/p
       )}
 
       {rows.length === 0 ? (
-        <p className="card mt-4 p-6 text-ink-2">{q ? "Nobody matches that search. Try part of a name or an email address." : `No ${side === "learner" ? "learners" : "artists"} here yet.`}</p>
+        <p className="card mt-4 p-6 text-ink-2">
+          {q ? "Nobody matches that search. Try part of a name or an email address." : `No ${side === "learner" ? "learners" : "artists"} here yet.`}
+          {/* A deleted account isn't under Current. */}
+          {q && filter === first && (
+            <>
+              {" "}
+              <Link href={href({ show: "all" })} className="link font-semibold">
+                Search everyone
+              </Link>
+              , deleted accounts too.
+            </>
+          )}
+        </p>
       ) : side === "learner" ? (
         <LearnerTable rows={rows as LearnerRow[]} tz={tz} />
       ) : (
@@ -174,7 +188,7 @@ function LearnerTable({ rows, tz }: { rows: LearnerRow[]; tz: string }) {
           </li>
         ))}
       </ul>
-      <div className="card mt-4 hidden overflow-x-auto lg:block">
+      <div className="relative card mt-4 hidden overflow-x-auto lg:block">
         <table className="w-full text-small">
           <colgroup span={4} />
           <colgroup span={2} />
@@ -244,7 +258,7 @@ function PayMethods({ r }: { r: ArtistRow }) {
       <span className={r.card_last4 ? "text-ink" : "text-ink-3"}>{r.card_last4 ? `Card: ${r.card_brand ?? "card"} ending ${r.card_last4}` : "No card saved"}</span>
       <span className={r.payout_last4 ? (r.payout_problem ? "text-danger" : "text-ink") : "text-ink-3"}>
         {r.payout_last4
-          ? `Paid to: ${r.payout_method === "wise" ? "Wise" : "bank"} ending ${r.payout_last4}${r.payout_problem ? ", needs new details" : ""}`
+          ? `Paid to: ${r.payout_method === "wise" ? "Wise" : r.payout_method === "local" ? `${r.payout_currency ?? ""} bank` : "bank"} ending ${r.payout_last4}${r.payout_problem ? ", needs new details" : ""}`
           : "No payout account"}
       </span>
     </span>
@@ -297,7 +311,7 @@ function ArtistTable({ rows, tz }: { rows: ArtistRow[]; tz: string }) {
           </li>
         ))}
       </ul>
-      <div className="card mt-4 hidden overflow-x-auto lg:block">
+      <div className="relative card mt-4 hidden overflow-x-auto lg:block">
         <table className="w-full text-small">
           <colgroup span={3} />
           <colgroup span={2} />

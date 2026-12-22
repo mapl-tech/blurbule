@@ -4,10 +4,20 @@
 // the month it expires ("MM/YY"), as payment-issues.cardExpiry reads it. No imports, so any query can use it.
 
 /**
- * The artist has given their tax information on the current form (lib/tax.ts), which live sessions need (the user,
- * 2026-12-15: "Before first payout and live sessions"). `e`: the expert_profiles alias.
+ * The artist has given their tax information on the current form (lib/tax.ts). Until they have, learners can't find them
+ * or anything they sell, and nothing is paid out (the user, 2026-12-15: "tutorials stop selling"; queries.VISIBLE).
+ * `e`: the expert_profiles alias.
  */
 export const TAX_GIVEN = (e = "e") => `EXISTS (SELECT 1 FROM tax_profiles tg WHERE tg.expert_id = ${e}.user_id AND tg.form = 'seller')`;
+
+/**
+ * A purchase whose payment the learner's bank took back in a dispute our team ruled theirs, while what they owe for it
+ * isn't paid (the user, 2026-12-19: "Pause the learner's access until it's paid"): `payment`, the SQL for its payment's
+ * id. The tutorial, or the session's recording, opens again once it's paid or our team writes it off.
+ */
+export const PAUSED_SQL = (payment: string) =>
+  `EXISTS (SELECT 1 FROM learner_charges plc JOIN disputes pd ON pd.id = plc.dispute_id
+            WHERE plc.payment_id = ${payment} AND plc.paid_at IS NULL AND pd.outcome = 'lost')`;
 
 /** The artist's saved card works. `e`: the expert_profiles alias. */
 export const CARD_WORKS = (e = "e") =>

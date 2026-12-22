@@ -30,6 +30,8 @@ export type AdminCounts = {
   issue: number;
   /** Store links to open by hand (the store turned the checker away), once for each page and product. */
   links: number;
+  /** Tutorial checks artists paid for (lib/look-checks.ts), or asked for again, that our team hasn't done yet. */
+  checks: number;
 };
 
 const count = async (sql: string, ...params: string[]) => (await one<{ n: number }>(sql, ...params))?.n ?? 0;
@@ -85,6 +87,9 @@ export async function adminCounts(): Promise<AdminCounts> {
       `SELECT COUNT(*) AS n FROM (SELECT DISTINCT p.clean_url, lower(p.brand), lower(p.name), lower(COALESCE(p.shade, ''))
          FROM look_products p JOIN looks l ON l.id = p.look_id WHERE ${LINK_TO_CHECK_SQL}) x`,
     ),
+    checks: await count(
+      "SELECT COUNT(*) AS n FROM look_checks k JOIN looks l ON l.id = k.look_id WHERE k.status = 'waiting' AND l.deleted_at IS NULL AND l.left_at IS NULL",
+    ),
   };
 }
 
@@ -99,5 +104,6 @@ export function tabCounts(c: AdminCounts): AdminTabCounts {
     blog: c.drafts,
     newsletter: c.issue,
     affiliates: c.links,
+    tutorials: c.checks,
   };
 }

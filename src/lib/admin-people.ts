@@ -2,7 +2,7 @@ import "server-only";
 import { all, nowIso, one } from "./db";
 import type { Booking } from "./bookings";
 import { LIVE_LOOK } from "./queries";
-import { lookTakenSql } from "./studio";
+import { lookRemovableSql, lookTakenSql } from "./studio";
 import { formatInZone } from "./zones";
 
 /*
@@ -52,27 +52,41 @@ export const isSale = (s: { kind: string; status: string; booking_status: string
   s.status === "paid" && (s.kind === "video" || (s.kind === "live" && LIVE_SOLD_STATUSES.includes(s.booking_status ?? "")));
 /** What learners were charged (refunds are taken off apart): never a card hold, still held or let go. */
 const CHARGED = "p.kind IN ('video','live') AND p.status IN ('paid','refunded')";
-/** A draft its artist is still working on: not a look our team hid, held or took down, or one left when they left. */
-const DRAFT = "l.status = 'draft' AND l.left_at IS NULL AND l.removed_at IS NULL AND l.hidden_at IS NULL AND l.held_at IS NULL";
+/**
+ * A draft its artist is still working on: not a look our team hid, held or took down, one left when they left, one they
+ * deleted that learners keep, or one hidden until their look spots are paid for (lib/look-spots.ts).
+ */
+const DRAFT = `l.status = 'draft' AND l.left_at IS NULL AND l.removed_at IS NULL AND l.hidden_at IS NULL AND l.held_at IS NULL
+  AND l.deleted_at IS NULL AND l.unpaid_at IS NULL`;
 
 /** Where a look stands, in words, for our team's pages: on sale, or why it isn't. */
 export function lookStatusWords(
-  l: { status: string; published_at: string | null; left_at: string | null; removed_at: string | null; held_at: string | null; hidden_at: string | null },
+  l: {
+    status: string; published_at: string | null; left_at: string | null; removed_at: string | null; held_at: string | null; hidden_at: string | null;
+    deleted_at: string | null; unpaid_at: string | null;
+  },
   tz: string,
 ) {
   const day = (iso: string | null) => (iso ? ` ${formatInZone(iso, tz, { month: "short", day: "numeric", year: "numeric" })}` : "");
   if (l.left_at) return "Off sale: artist left (buyers keep it)";
+  if (l.deleted_at) return `Deleted by the artist${day(l.deleted_at)} (buyers keep it)`;
   if (l.removed_at) return "Taken down by our team";
   if (l.held_at) return "Off sale until fixed";
   if (l.hidden_at) return `Hidden by our team${day(l.hidden_at)}`;
+  if (l.unpaid_at) return `Hidden: look spots unpaid${day(l.unpaid_at)}`;
   if (l.status === "published") return `Published${day(l.published_at)}`;
   return l.published_at ? "Off sale: the artist unpublished it" : "Draft";
 }
 
 const DAY = 86_400_000;
 
+/**
+ * Each side's filters, the first one the list opens on: the accounts still on that side (the user, 2026-12-19: most rows
+ * were deleted accounts), the deleted ones a click away under Deleted or Everyone.
+ */
 export const PEOPLE_FILTERS: Record<PeopleSide, { key: string; label: string; sql: string }[]> = {
   learner: [
+    { key: "current", label: "Current", sql: "u.learner_since IS NOT NULL" },
     { key: "all", label: "Everyone", sql: "TRUE" },
     { key: "active", label: "Visited in 30 days", sql: "u.last_seen_at >= ?2" },
     { key: "bought", label: "Bought something", sql: `EXISTS (SELECT 1 FROM payments p WHERE p.user_id = u.id AND ${SOLD})` },
@@ -80,6 +94,7 @@ export const PEOPLE_FILTERS: Record<PeopleSide, { key: string; label: string; sq
     { key: "deleted", label: "Deleted", sql: "u.learner_since IS NULL" },
   ],
   artist: [
+    { key: "current", label: "Current", sql: "u.artist_since IS NOT NULL" },
     { key: "all", label: "Everyone", sql: "TRUE" },
     { key: "teaching", label: "Teaching", sql: "u.artist_since IS NOT NULL AND EXISTS (SELECT 1 FROM looks l WHERE l.expert_id = u.id AND l.status = 'published')" },
     { key: "selling", label: "Has sold", sql: `EXISTS (SELECT 1 FROM payments p WHERE p.expert_id = u.id AND ${SOLD})` },
@@ -108,6 +123,8 @@ export type ArtistRow = {
   tutorial_sales: number; tutorial_cents: number; live_sales: number; live_cents: number;
   /** The card saved for anything they owe, and the account their pay goes to (with a problem Wise or the bank reported). */
   card_brand: string | null; card_last4: string | null; payout_method: string | null; payout_last4: string | null; payout_problem: number;
+  /** The payout account's currency: 'USD', or a bank account's in another currency (method 'local'). */
+  payout_currency: string | null;
 };
 
 const searchSql = "(?3 = '' OR u.name LIKE '%' || ?3 || '%' OR u.email LIKE '%' || ?3 || '%' OR u.id LIKE ?3 || '%')";
@@ -142,7 +159,7 @@ export async function peopleList(side: PeopleSide, filter: string, q: string) {
             (SELECT COUNT(*) FROM looks l WHERE l.expert_id = u.id AND l.sell_tutorial = 1 AND ${DRAFT}) AS tutorial_drafts,
             CASE WHEN e.live_enabled = 1 THEN (SELECT COUNT(*) FROM looks l WHERE l.expert_id = u.id AND ${LIVE_LOOK}) ELSE 0 END AS live_up,
             (SELECT COUNT(*) FROM looks l WHERE l.expert_id = u.id AND l.sell_live = 1 AND ${DRAFT}) AS live_drafts,
-            e.card_brand, e.card_last4, a.method AS payout_method, a.account_last4 AS payout_last4,
+            e.card_brand, e.card_last4, a.method AS payout_method, a.account_last4 AS payout_last4, a.currency AS payout_currency,
             (a.returned_at IS NOT NULL OR a.refused_at IS NOT NULL) AS payout_problem,
             (SELECT COUNT(*) FROM payments p WHERE p.expert_id = u.id AND ${SOLD_VIDEO}) AS tutorial_sales,
             (SELECT COALESCE(SUM(p.price_cents), 0) FROM payments p WHERE p.expert_id = u.id AND ${SOLD_VIDEO}) AS tutorial_cents,
@@ -230,13 +247,13 @@ const SALE_SQL = `SELECT p.id, p.kind, p.ref_id, p.user_id, p.expert_id, bu.name
 
 export type SessionRow = {
   id: string; starts_at: string; ends_at: string; minutes: number; status: Booking["status"]; created_at: string; requested_at: string | null;
-  move_asked_at: string | null; free_times_at: string | null; other_id: string; other: string; other_deleted: number; payment_id: string | null;
+  move_asked_at: string | null; free_times_at: string | null; expert_joined_at: string | null; learner_away_at: string | null; other_id: string; other: string; other_deleted: number; payment_id: string | null;
   total_cents: number | null; price_cents: number | null; refunded_cents: number | null; payment_status: string | null; paid_at: string | null;
 };
 
 const sessionSql = (who: "user_id" | "expert_id") => {
   const other = who === "user_id" ? "expert_id" : "user_id";
-  return `SELECT b.id, b.starts_at, b.ends_at, b.minutes, b.status, b.created_at, b.requested_at, b.move_asked_at, b.free_times_at,
+  return `SELECT b.id, b.starts_at, b.ends_at, b.minutes, b.status, b.created_at, b.requested_at, b.move_asked_at, b.free_times_at, b.expert_joined_at, b.learner_away_at,
                  o.id AS other_id, o.name AS other, o.password_hash = 'deleted' AS other_deleted, b.payment_id,
                  p.total_cents, p.price_cents, p.refunded_cents, p.status AS payment_status, p.paid_at
             FROM bookings b JOIN users o ON o.id = b.${other} LEFT JOIN payments p ON p.id = b.payment_id
@@ -273,7 +290,11 @@ export type ArtistLook = {
   video_file: string | null; video_seconds: number | null; video_uploaded_at: string | null; video_path: string | null; review_status: string; review_note: string | null;
   removed_at: string | null; removed_note: string | null; held_at: string | null; hidden_at: string | null; hidden_note: string | null;
   left_at: string | null; kind: string; sold: number; sold_cents: number;
-  /** Bought or booked (lib/studio lookTakenSql): never deleted, so buyers and booked learners keep it. */
+  /** Someone can still watch it, or a sale has money to give back: it can be removed for everyone (lib/legal-removal.ts). */
+  removable: number;
+  /** Deleted by its artist after learners bought or booked it, who keep it; hidden until their look spots are paid for (lib/look-spots.ts). */
+  deleted_at: string | null; unpaid_at: string | null;
+  /** Bought or booked (lib/studio lookTakenSql): kept for those learners, even if its artist deletes it. */
   taken: number;
   photo_before: string | null; photo_front: string | null;
   /** How it's taught (2026-12-12): a video tutorial, live at its own length and price, or both. */
@@ -319,13 +340,13 @@ export async function artistSide(id: string) {
   );
   const looks = await all<ArtistLook>(
     `SELECT l.id, l.title, l.status, l.created_at, l.published_at, l.price_cents, l.video_file, l.video_seconds, l.review_status, l.review_note,
-            l.removed_at, l.removed_note, l.held_at, l.hidden_at, l.hidden_note, l.left_at, l.kind,
+            l.removed_at, l.removed_note, l.held_at, l.hidden_at, l.hidden_note, l.left_at, l.deleted_at, l.unpaid_at, l.kind,
             l.photo_before, l.photo_front, l.sell_tutorial, l.sell_live, l.live_minutes, l.live_price_cents,
             (SELECT x.created_at FROM files x WHERE x.id = l.video_file) AS video_uploaded_at,
             (SELECT x.path FROM files x WHERE x.id = l.video_file) AS video_path,
             (SELECT COUNT(*) FROM payments p WHERE ${SOLD_VIDEO} AND p.ref_id = l.id) AS sold,
             (SELECT COALESCE(SUM(p.price_cents), 0) FROM payments p WHERE ${SOLD_VIDEO} AND p.ref_id = l.id) AS sold_cents,
-            ${lookTakenSql("l.id")} AS taken
+            ${lookTakenSql("l.id")} AS taken, ${lookRemovableSql("l.id")} AS removable
        FROM looks l WHERE l.expert_id = ? ORDER BY l.created_at DESC`,
     id,
   );

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { getPayment, confirmStripeSession, givenBack } from "@/lib/payments";
+import { getPayment, confirmStripeSession, givenBack, paymentWords } from "@/lib/payments";
 import { one } from "@/lib/db";
 import { formatUsd } from "@/lib/money";
 import { PAYMENT_HOLD_MINUTES } from "@/lib/booking-rules";
@@ -19,25 +19,36 @@ async function Return({ params, searchParams }: { params: PageProps<"/checkout/[
   const user = await requireUser();
   const p = await getPayment(id);
   if (!p || p.user_id !== user.id) redirect("/");
-  if (typeof sp.session_id === "string") await confirmStripeSession(id, sp.session_id);
+  const at = typeof sp.session_id === "string" ? await confirmStripeSession(id, sp.session_id) : null;
   const fresh = (await getPayment(id))!;
   const settleHome = fresh.settle_side === "learner" ? "/payments" : "/account";
-  // A tutorial they had already, or one that went off sale while they paid: the payment goes back (payments.markPaid).
-  const back = fresh.kind === "video" && (fresh.status === "paid" || fresh.status === "refunded") ? await givenBack(fresh.id) : null;
+  // A card payment that went back as soon as it landed (payments.giveBackPaid): a tutorial they had already, or one that
+  // went off sale while they paid, and (logic audit 2026-12-18, #1) a checkout that had closed, a second card form, an
+  // older total, an account that can't buy now, or what was no longer owed. Recorded on this checkout, or on a payment
+  // of its own beside it (`at`), so it never says "Nothing was charged" when something was.
+  const rec = (at && at !== fresh.id ? await getPayment(at) : null) ?? fresh;
+  const back = rec.status === "paid" || rec.status === "refunded" ? await givenBack(rec.id) : null;
   if (back) {
-    const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", fresh.ref_id))?.title;
+    const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", rec.ref_id))?.title;
     const name = title ? `“${title}”` : "This tutorial";
+    const amount = formatUsd(rec.total_cents);
+    const what = await paymentWords(rec);
+    const restart = rec.kind === "settle" ? settleHome : rec.kind === "video" ? `/looks/${rec.ref_id}` : await bookAgainHref(rec.ref_id, rec.expert_id);
+    const [heading, body, href, label] =
+      back === "twice" ? ["You already have this tutorial", `${name} was already in your library, so this payment (${amount}) is going back to your card.`, `/looks/${rec.ref_id}`, "Watch it"]
+      : back === "off-sale" ? ["That tutorial is no longer for sale", `${name} went off sale while you were paying, so the ${amount} you paid is going back to your card.`, `/payments/${rec.id}`, "See the payment"]
+      : back === "closed" ? ["That checkout had closed", `The checkout for ${what} had closed by the time you paid, so the ${amount} you paid is going back to your card.`, restart, "Start again"]
+      : back === "again" ? ["You’d already paid for this", `You paid for ${what} on two card forms, so this second payment (${amount}) is going back to your card.`, `/payments/${rec.id}`, "See the payment"]
+      : back === "total" ? ["Your total had changed", `The card form you paid on showed an older total, so the ${amount} you paid is going back to your card. You can pay the new total from the checkout.`, `/checkout/${fresh.id}`, "Back to the checkout"]
+      : back === "cant-buy" ? ["You can’t buy or book right now", `Your account can’t buy tutorials or book sessions for now, so the ${amount} you paid is going back to your card.`, `/payments/${rec.id}`, "See the payment"]
+      : back === "not-owed" ? ["You didn’t owe this any more", `What you owed had been paid another way, or cleared, by the time you paid, so the ${amount} you paid is going back to your card.`, settleHome, "Continue"]
+      : ["Your payment is going back to your card", `It couldn’t pay for ${what}, so the ${amount} you paid is going back to your card.`, `/payments/${rec.id}`, "See the payment"];
     return (
       <div className="container-page max-w-[600px] pt-10 md:pt-16">
-        <h1 className="display display-2 text-ink">{back === "twice" ? "You already have this tutorial" : "That tutorial is no longer for sale"}</h1>
-        <p className="lede mt-4">
-          {back === "twice"
-            ? `${name} was already in your library, so this payment (${formatUsd(fresh.total_cents)}) is going back to your card.`
-            : `${name} went off sale while you were paying, so the ${formatUsd(fresh.total_cents)} you paid is going back to your card.`}{" "}
-          It can take 5 to 10 working days to show.
-        </p>
-        <Link href={back === "twice" ? `/looks/${fresh.ref_id}` : `/payments/${fresh.id}`} className="btn btn-primary mt-8">
-          {back === "twice" ? "Watch it" : "See the payment"}
+        <h1 className="display display-2 text-ink">{heading}</h1>
+        <p className="lede mt-4">{body} It can take 5 to 10 working days to show.</p>
+        <Link href={href} className="btn btn-primary mt-8">
+          {label}
         </Link>
       </div>
     );

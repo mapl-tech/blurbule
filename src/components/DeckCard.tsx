@@ -1,52 +1,39 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import type { Match } from "@/lib/queries";
-import type { MatchReason } from "@/lib/face";
-import { CheckCircle } from "@/components/icons";
-import { BeforeAfter, formatAllIn, looksCount } from "@/components/ui";
+import type { DeckLook, Match } from "@/lib/queries";
+import { BeforeAfter } from "@/components/ui";
+import { DeckLooks } from "@/components/DeckLooks";
 
 /**
- * One artist on the swipe deck: their top look, before and after, how alike you are and what you share, then
- * one row that opens their page. Sized so the card and the buttons under it fit a phone screen together.
+ * One artist on the swipe deck: their looks (the finished photo whole, the bare face in its corner), the one they
+ * starred first and the others a tap away (DeckLooks; the user, 2026-12-20), then their name, which opens their page,
+ * with how alike you are in a chip under it. Nothing else (the user, 2026-12-19: "remove
+ * this info from the deck", of what you share and of what they teach, at what price; then, of how many of their
+ * tutorials you own: "remove this "2 in your library" then, so the only content is the name and match chip"): the photo
+ * makes the card, and their page has the rest. So every card is as tall as the others, and none is stretched to the
+ * pile's tallest with a gap under its chip. Where the card is taller than the screen, Pass, Undo and Save stay pinned to
+ * the foot of it (globals.css, .deck-controls).
  */
-export function DeckCard({ m, owned = 0, first = false }: { m: Match; owned?: number; first?: boolean }) {
+export function DeckCard({ m, looks = [], first = false, from }: { m: Match; looks?: DeckLook[]; first?: boolean; from?: "browse" }) {
+  const photo = (before: string | null, after: string | null, eager: boolean, key?: string) => (
+    <BeforeAfter key={key} size="deck" before={before} after={after} name={m.name} priority={eager} sizes="(min-width: 1024px) 400px, 92vw" />
+  );
   return (
     <DeckCardFrame
       name={m.name}
       score={m.score}
-      reasons={m.reasons}
-      photos={<BeforeAfter before={m.cover_before} after={m.cover_after} name={m.name} priority={first} />}
-      extra={
-        owned > 0 && (
-          <p className="mt-3 inline-flex items-center gap-1.5 text-label font-semibold text-sage">
-            <CheckCircle className="size-[18px]" />
-            {owned} in your library
-          </p>
+      href={from ? `/experts/${m.id}?from=${from}` : `/experts/${m.id}`}
+      photos={
+        looks.length > 1 ? (
+          <DeckLooks photos={looks.map((l, i) => photo(l.photo_before, l.photo_front, first && i === 0, l.id))} looks={looks.map(({ id, title }) => ({ id, title }))} />
+        ) : (
+          // The look on the card, so a save or pass keeps it (SwipeDeck), as DeckLooks names the one showing.
+          <div data-deck-look={m.cover_look_id ?? undefined}>{photo(m.cover_before, m.cover_after, first)}</div>
         )
-      }
-      // Not draggable: pressing on it and moving would drag the link itself (as a browser does) instead of the card.
-      last={
-        <Link href={`/experts/${m.id}`} draggable={false} className={`group ${DECK_CARD_LAST} rounded-[12px] hover:bg-blush-100`}>
-          <span>
-            {looksCount(m.look_count, m.verified_looks)}
-            {m.min_price !== null && (
-              <>
-                {m.look_count === 1 ? ", " : " from "}
-                <span className="font-semibold text-ink tabular-nums">{formatAllIn(m.min_price)}</span>
-              </>
-            )}
-            {m.live_enabled ? (m.min_price !== null ? ", live sessions too" : ", live sessions only") : ""}
-          </span>
-          <span className="sr-only">: see {m.name}&rsquo;s page</span>
-          <DeckCardChevron className="transition-transform group-hover:translate-x-0.5" />
-        </Link>
       }
     />
   );
 }
-
-/** The card's last row: what the artist teaches, with a chevron to their page. */
-export const DECK_CARD_LAST = "mt-auto -mx-2 flex min-h-12 items-center justify-between gap-3 px-2 pt-1 text-small text-ink-2";
 
 export function DeckCardChevron({ className = "" }: { className?: string }) {
   return (
@@ -57,54 +44,60 @@ export function DeckCardChevron({ className = "" }: { className?: string }) {
 }
 
 /**
- * A deck card's frame and type: the photos, then the name and match, what you share (three things at most) and a last
- * row. The deck fills it with an artist (DeckCard); the home page's picture of the deck (DeckDemo) with sample cards,
- * so the picture can't drift from the real thing.
+ * A deck card's frame and type: the photos, then the name with the match in a chip under it. The deck fills it with an
+ * artist (DeckCard); the home page's picture of the deck (DeckDemo) with sample cards, so the picture can't drift from
+ * the real thing.
  */
 export function DeckCardFrame({
   name,
   score,
-  reasons,
   photos,
-  badge,
-  extra,
-  last,
+  href,
   heading: Heading = "h2",
 }: {
   name: string;
   score: number;
-  reasons: MatchReason[];
   photos: ReactNode;
-  badge?: ReactNode;
-  extra?: ReactNode;
-  last: ReactNode;
+  /** The artist's page, opened by the name. A picture of a card has none: its name looks the same and opens nothing. */
+  href?: string;
   /** A picture of a card, outside the deck, isn't a heading of the page it sits on. */
   heading?: "h2" | "p";
 }) {
+  const row = "-mx-2 flex min-h-12 items-center justify-between gap-3 rounded-[12px] px-2";
+  // Not draggable: pressing on the link and moving would drag the link itself (as a browser does) instead of the card.
   return (
-    <article aria-label={`${name}, ${score}% Blurbule match`} className="deck-card flex h-full flex-col rounded-[24px] border border-line bg-card p-3 shadow-lift">
-      {photos}
-      <div className="flex flex-1 flex-col px-2 pt-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <Heading className="display text-[26px] leading-tight text-balance text-ink">{name}</Heading>
-            {badge}
-          </div>
-          <p className="shrink-0 text-right leading-none">
-            <span className="display block text-[32px] text-rose-700 tabular-nums">{score}%</span>
-            <span className="text-tag text-ink-2">Blurbule match</span>
+    // In a box as wide as itself, so its corners, the photo's, the chip and the name can be shares of its width (cqw): a
+    // card the fit makes smaller keeps the look of the home page's picture of the deck (the user, 2026-12-19: "use this
+    // border radius").
+    <div className="h-full [container-type:inline-size]">
+      <article aria-label={`${name}, ${score}% Blurbule match`} className="deck-card flex h-full flex-col rounded-[6.8cqw] border border-line bg-card p-3 shadow-lift">
+        {/* The finished look whole and as wide as the card, never cropped (the user, 2026-12-19: "the photo shouldnt be
+            cutoff, everything should be contained in what you see"). */}
+        <div data-deck-photo className="relative">
+          {photos}
+        </div>
+        <div className="flex flex-1 flex-col px-2 pt-2 pb-1">
+          <Heading className="display text-[clamp(20px,8cqw,26px)] leading-tight text-ink">
+            {href ? (
+              <Link href={href} draggable={false} className={`group ${row} hover:bg-blush-100`}>
+                <span title={name} className="min-w-0 truncate">{name}</span>
+                <DeckCardChevron className="transition-transform group-hover:translate-x-0.5" />
+              </Link>
+            ) : (
+              <span className={row}>
+                <span title={name} className="min-w-0 truncate">{name}</span>
+                <DeckCardChevron />
+              </span>
+            )}
+          </Heading>
+          {/* The match in a chip under the name (the user, 2026-12-19: "put the chip under the name instead since there
+              is space now"), in the colours of the site's strong chips, as the reasons for a match wear them ("change
+              the chip to this color scheme"): tangerine-deep on blush-200, 6.1:1. */}
+          <p className="self-start rounded-full bg-blush-200 px-3 py-1.5 text-[clamp(12px,3.9cqw,14px)] leading-none font-semibold text-rose-800">
+            <span className="tabular-nums">{score}%</span> Blurbule match
           </p>
         </div>
-        <ul role="list" className="mt-3 flex flex-wrap gap-1.5" aria-label={`What you share with ${name}`}>
-          {reasons.slice(0, 3).map((r) => (
-            <li key={r.label} className={r.strong ? "chip chip-strong" : "chip"}>
-              {r.label}
-            </li>
-          ))}
-        </ul>
-        {extra}
-        {last}
-      </div>
-    </article>
+      </article>
+    </div>
   );
 }

@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { formatUsd } from "@/lib/money";
 import { formatInZone } from "@/lib/zones";
-import type { CaseDecision, CaseDispute, CaseFault, CaseLine, RefundCase } from "@/lib/admin-refunds";
+import type { CaseDecision, CaseDispute, CaseFault, CaseLine, RefundCase, ToUsDispute } from "@/lib/admin-refunds";
 import { mediaUrl } from "@/lib/media";
 import { videoLength } from "@/lib/video";
 import { Countdown } from "@/components/Countdown";
@@ -351,7 +351,7 @@ function CaseGrid({ label, cases, groups, tz }: { label: string; cases: RefundCa
       </ul>
 
       {/* Wider screens: the table. */}
-      <div role="region" aria-label={`${label}, scrolls sideways`} tabIndex={0} className="card mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
+      <div role="region" aria-label={`${label}, scrolls sideways`} tabIndex={0} className="relative card scroll-shadows-x mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
         <table className="w-max min-w-full border-separate border-spacing-0 text-small">
           <thead className="text-left align-bottom text-label text-ink-2">
             <tr>
@@ -453,7 +453,22 @@ export type RefundsShow = "all" | "owed";
  * in): each one's status and next step beside the buyer, so it can be answered without scrolling, then the sale, what
  * the bank said, the artist's fix, the decision and the money. Those waiting for our team come first.
  */
-export function DisputesTable({ cases, counts, show, params, tz }: { cases: RefundCase[]; counts: Record<DisputesShow, number>; show: DisputesShow; params: Params; tz: string }) {
+export function DisputesTable({
+  cases,
+  toUs = [],
+  counts,
+  show,
+  params,
+  tz,
+}: {
+  cases: RefundCase[];
+  /** Payments made to Blurbule itself that a bank disputed: listed under the table, as there's no sale in them. */
+  toUs?: ToUsDispute[];
+  counts: Record<DisputesShow, number>;
+  show: DisputesShow;
+  params: Params;
+  tz: string;
+}) {
   const groups: Group[] = [
     {
       head: "Dispute",
@@ -507,13 +522,69 @@ export function DisputesTable({ cases, counts, show, params, tz }: { cases: Refu
           ]}
         />
       </div>
-      {cases.length === 0 ? (
+      {cases.length === 0 && toUs.length === 0 ? (
         <p className="mt-4 border-y border-line py-5 text-small text-ink-2">
           {show === "waiting" ? "No bank dispute is waiting for you." : show === "owed" ? "Nothing is owed to us on a bank dispute." : "No bank disputes yet."}
         </p>
       ) : (
-        <CaseGrid label="Table of bank disputes" cases={cases} groups={groups} tz={tz} />
+        cases.length > 0 && <CaseGrid label="Table of bank disputes" cases={cases} groups={groups} tz={tz} />
       )}
+      {toUs.length > 0 && <PaymentsToUs items={toUs} tz={tz} />}
+    </section>
+  );
+}
+
+/**
+ * Bank disputes of payments made to Blurbule itself (lib/admin-refunds.disputesOfPaymentsToUs): an artist's own card
+ * payment, or a learner paying what they owed. There's no sale in them, so a card each, with the table's next step.
+ */
+function PaymentsToUs({ items, tz }: { items: ToUsDispute[]; tz: string }) {
+  return (
+    <section aria-labelledby="to-us-h" className="mt-10">
+      <h4 id="to-us-h" className="display display-4 text-ink">
+        Payments made to Blurbule
+      </h4>
+      <p className="mt-2 max-w-[48rem] text-small text-ink-2">
+        An artist’s own card payment (look spots, our team’s check, what they owed) or a learner paying what they owed, taken back by their bank. There’s no
+        sale in these: once the bank has decided, rule it theirs, and what it took back and the bank’s fees are owed again, or rule it our mistake.
+      </p>
+      <ul role="list" className="card mt-4 divide-y divide-line">
+        {items.map((o) => (
+          <li key={o.disputeId} id={`to-us-${o.paymentId}`} className="grid scroll-mt-28 gap-4 p-4 text-small lg:grid-cols-[minmax(0,32rem)_minmax(20rem,26rem)] lg:gap-10 lg:p-5">
+            <div className="min-w-0">
+              <p className="font-semibold text-ink">{o.what}</p>
+              <p className="mt-1 text-tag text-ink-2">
+                Paid by the {o.side}{" "}
+                <Link href={`/admin/people/${o.payer.id}`} className="link">
+                  {o.payer.name}
+                </Link>
+                {o.paidAt ? `, ${short(o.paidAt, tz)}` : ""}
+              </p>
+              <dl className="mt-4 grid grid-cols-[minmax(7rem,9rem)_1fr] gap-x-4 gap-y-2.5">
+                <dt className="text-ink-2">Paid</dt>
+                <dd className="min-w-0">
+                  <Money cents={o.paidCents} />
+                </dd>
+                <dt className="text-ink-2">The dispute</dt>
+                <dd className="min-w-0">
+                  <span className="flex flex-col items-start gap-1.5">
+                    <Chip {...DISPUTE[o.state]} />
+                    <span className="text-tag text-ink-2">
+                      {formatUsd(o.amountCents)} disputed, opened {short(o.openedAt, tz)}. Bank: {o.reason}.
+                    </span>
+                  </span>
+                </dd>
+                <dt className="text-ink-2">Owed to us</dt>
+                <dd className="min-w-0">{o.owedCents ? <Money cents={o.owedCents} tone="bad" /> : <Muted>Nothing</Muted>}</dd>
+              </dl>
+            </div>
+            <div className="rounded-[14px] bg-paper-2/60 p-3.5">
+              <p className="mb-2 text-label font-semibold text-ink-2">Status and next step</p>
+              <DisputeNextStep disputeId={o.disputeId} timezone={tz} />
+            </div>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

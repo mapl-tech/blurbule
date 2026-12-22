@@ -14,9 +14,23 @@ export function HeroCtaWatch({ target }: { target: string }) {
     const root = document.documentElement;
     // A button that has slid under the sticky header (64px on phones, 72px wider) counts as gone.
     const top = Math.round(document.querySelector("header")?.getBoundingClientRect().height ?? 64);
-    const io = new IntersectionObserver(([entry]) => root.classList.toggle("hero-cta-gone", !entry.isIntersecting), {
-      rootMargin: `-${top}px 0px 0px 0px`,
-    });
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          // The button can be replaced after this starts watching: /for-artists streams in the one for whoever is
+          // reading, in place of the guest's. The old one leaving the page isn't a scroll: watch the new one instead,
+          // which reports where it is straight away (2026-12-21: the header's button stayed filled beside the hero's).
+          if (!entry.target.isConnected) {
+            io.unobserve(entry.target);
+            const next = document.getElementById(target);
+            if (next) io.observe(next);
+            continue;
+          }
+          root.classList.toggle("hero-cta-gone", !entry.isIntersecting);
+        }
+      },
+      { rootMargin: `-${top}px 0px 0px 0px` },
+    );
     io.observe(el);
     return () => {
       io.disconnect();

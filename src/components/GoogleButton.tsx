@@ -1,12 +1,23 @@
+"use client";
+
+import { useSyncExternalStore } from "react";
+
+const noSubscribe = () => () => {};
+/** The device's time zone, once in the browser ("" while rendering on the server). */
+const useDeviceZone = () => useSyncExternalStore(noSubscribe, () => Intl.DateTimeFormat().resolvedOptions().timeZone, () => "");
+
 /**
  * "Continue with Google", as Google's sign-in branding asks: their four-colour G, unchanged, beside the words, on white
  * with a grey edge and near-black text. A plain link, not a Next one: it goes to a route that leaves for Google, so
- * nothing should prefetch it.
+ * nothing should prefetch it. In the browser it carries the device's time zone (?tz), so an account made with Google
+ * starts in it, as one made with the sign-up form does.
  */
 export function GoogleButton({ href, label = "Continue with Google", className = "" }: { href: string; label?: string; className?: string }) {
+  const zone = useDeviceZone();
+  const to = zone ? `${href}${href.includes("?") ? "&" : "?"}tz=${encodeURIComponent(zone)}` : href;
   return (
     <a
-      href={href}
+      href={to}
       className={`btn w-full gap-3 border border-[#747775] bg-white font-semibold text-[#1f1f1f] hover:bg-[#f3f3f3] ${className}`}
     >
       <GoogleMark className="size-5 shrink-0" />

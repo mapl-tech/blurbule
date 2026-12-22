@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { DateTime } from "luxon";
 import { adminZone, zoneAbbr } from "@/lib/zones";
 import { requireUser } from "@/lib/auth";
-import { one, parseJson } from "@/lib/db";
+import { nowIso, one, parseJson } from "@/lib/db";
 import { renderEmailHtml } from "@/lib/email";
 import {
   AUDIENCE_LABEL,
@@ -14,6 +14,7 @@ import {
   issueMessage,
   sampleReader,
   sendTo,
+  waitingForAddress,
   type Audience,
   type IssueItem,
   type IssueRow,
@@ -54,8 +55,8 @@ async function EditIssue({ params }: { params: PageProps<"/admin/newsletter/[id]
   ))!;
   const zone = adminZone(admin.timezone);
   const zoneName = zoneAbbr(zone);
-  // The zone's own short name (EST), which en-GB dates would print as "GMT-5".
-  const when = (iso: string) => `${DateTime.fromISO(iso).setZone(zone).setLocale("en-GB").toFormat("ccc d LLLL 'at' HH:mm")} ${zoneAbbr(zone, iso)}`;
+  // The zone's own short name (EST), which these dates would print as "GMT-5".
+  const when = (iso: string) => `${DateTime.fromISO(iso).setZone(zone).setLocale("en-US").toFormat("ccc, LLLL d 'at' h:mm a")} ${zoneAbbr(zone, iso)}`;
   const editable = issue.status === "ready" || issue.status === "paused";
   const approved = editable && !!issue.approved_at;
   const empty = issueEmpty(issue);
@@ -71,7 +72,7 @@ async function EditIssue({ params }: { params: PageProps<"/admin/newsletter/[id]
         <p className="text-small font-semibold text-ink-2">
           <span className="rounded-full bg-paper-2 px-2.5 py-0.5 text-tag font-semibold text-ink">{label} newsletter</span>
         </p>
-        <h2 className="display display-3 mt-3 text-ink">{issue.subject}</h2>
+        <h1 className="display display-3 mt-3 text-ink">{issue.subject}</h1>
         <p className="mt-3 text-small text-ink-2">
           {issue.status === "sent"
             ? `Sent ${issue.sent_at ? when(issue.sent_at) : ""} to ${people(issue.sent)}.`
@@ -81,6 +82,12 @@ async function EditIssue({ params }: { params: PageProps<"/admin/newsletter/[id]
                 ? `Approved${issue.approver ? ` by ${issue.approver.split(" ")[0]}` : ""}: goes out ${when(issue.send_at)} to everyone subscribed then in ${groupList} (${counts.reach} now).`
                 : `Waiting for your approval: nothing has been sent. It would go to ${people(counts.reach)} in ${groupList}.`}
         </p>
+        {issue.status !== "sent" && waitingForAddress() && (
+          <p className="notice mt-4">
+            It can’t go out until Blurbule’s mailing address is set (BUSINESS_ADDRESS): Canada’s anti-spam law asks every
+            newsletter for one. You can still approve it, and it waits until then.
+          </p>
+        )}
       </header>
 
       <div className="mt-10 grid gap-14 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] lg:gap-16">
@@ -149,11 +156,15 @@ async function EditIssue({ params }: { params: PageProps<"/admin/newsletter/[id]
           {editable && !approved && !empty && (
             <div className="flex flex-col gap-4">
               <h3 className="display display-4 text-ink">Approve it</h3>
-              <form action={approveIssue.bind(null, issue.id, "planned", undefined)}>
-                <button className="btn btn-primary w-full">Approve for {when(issue.send_at)}</button>
-              </form>
+              {/* Once its suggested time has passed, approving it sends it at once: Send now says that (design review,
+                  2026-12-19: "Approve for" a time already gone). */}
+              {issue.send_at > nowIso() && (
+                <form action={approveIssue.bind(null, issue.id, "planned", undefined)}>
+                  <button className="btn btn-primary w-full">Approve for {when(issue.send_at)}</button>
+                </form>
+              )}
               <form action={approveIssue.bind(null, issue.id, "now", undefined)}>
-                <button className="btn btn-secondary w-full">Send now</button>
+                <button className={`btn w-full ${issue.send_at > nowIso() ? "btn-secondary" : "btn-primary"}`}>Send now</button>
               </form>
               <form action={approveIssue.bind(null, issue.id, "at")} className="flex flex-col gap-2 border-t border-line pt-4">
                 <label htmlFor="n-at" className="field-label">

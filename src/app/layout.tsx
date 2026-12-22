@@ -4,10 +4,12 @@ import { Inter, Poppins } from "next/font/google";
 import { Suspense, type ReactNode } from "react";
 import { cacheLife } from "next/cache";
 import { NewsletterForm } from "@/components/NewsletterForm";
+import { SocialLinks } from "@/components/SocialLinks";
 import { SiteHeader, HeaderFallback } from "@/components/SiteHeader";
 import { SITE_GROUPS } from "@/lib/site-nav";
 import { BrandLogo } from "@/components/Logo";
 import { InPageFocus } from "@/components/InPageFocus";
+import { BrokenPhotos } from "@/components/BrokenPhotos";
 import { Flash } from "@/components/Flash";
 import { SITE_URL } from "@/lib/site-url";
 import { one } from "@/lib/db";
@@ -65,6 +67,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         </main>
         <SiteFooter />
         <InPageFocus />
+        <BrokenPhotos />
       </body>
     </html>
   );
@@ -73,17 +76,20 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
 function SiteFooter() {
   return (
     <footer data-site-footer className="border-t border-line bg-paper-2">
-      <div className="container-page grid gap-10 py-12 sm:grid-cols-3 md:grid-cols-[1.4fr_1fr_1fr_1fr] md:py-16">
-        <div className="flex max-w-[420px] flex-col gap-4 sm:col-span-3 md:col-span-1">
+      {/* The logo and newsletter have the full width above the three link columns until 1024px, so the email box is
+          never squeezed; side by side from there. */}
+      <div className="container-page grid gap-10 py-12 sm:grid-cols-3 md:py-16 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
+        <div className="flex max-w-[420px] flex-col gap-4 sm:col-span-3 lg:col-span-1">
           <Link href="/" aria-label="Blurbule home" className="inline-flex min-h-11 w-fit items-center text-ink">
             <BrandLogo className="h-24 w-auto" />
           </Link>
           <p className="text-small text-ink-2">
             Find your makeup crush. Steal their tricks.
           </p>
-          <div className="mt-4" id="newsletter">
+          <SocialLinks />
+          <div className="mt-4" id="newsletter" data-footer-newsletter>
             <h2 className="mb-1 text-small font-semibold text-ink">The Blurbule newsletter</h2>
-            <p className="mb-3 text-small text-ink-2">New guides from the blog and the latest tutorials from our artists.</p>
+            <p className="mb-3 text-small text-ink-2">New guides from the blog: shades, undertones, eye shapes and more.</p>
             <NewsletterForm tone="compact" />
           </div>
         </div>

@@ -20,7 +20,7 @@ import {
   UserCircle,
 } from "@/components/icons";
 
-/** The icon beside each place in a portal, in the side menu and on the phone's tabs. */
+/** The icon beside each place in a portal, in the side menu and the header's portal menu. */
 export const PORTAL_ICONS: Record<PortalIcon, (p: { className?: string }) => ReactElement> = {
   home: Home,
   matches: CardStack,

@@ -17,6 +17,9 @@ import { CheckCircle } from "@/components/icons";
 import { PageSkeleton, formatWhen } from "@/components/ui";
 import { LIVE_LOOK, type ReviewStatus } from "@/lib/queries";
 import { CARD_WORKS, TAX_GIVEN } from "@/lib/card-sql";
+import { PaymentNote } from "@/components/PaymentNote";
+import { CheckNudge } from "@/components/CheckNudge";
+import { checkOffer } from "@/lib/look-checks";
 
 export const metadata = { title: ARTIST_PORTAL };
 
@@ -33,11 +36,12 @@ type StudioLook = {
   /** The Verified badge (lib/badge.ts). */
   badge: number;
 };
-type Upcoming = Booking & { name: string };
+type Upcoming = Booking & { name: string; look_title: string | null };
 type Money = { id: string; type: "earning" | "reversal" | "payout" | "charge"; amount_cents: number; memo: string; available_at: string; created_at: string };
-type News = { id: string; read_at: string | null } & (
+/** `title` and `path`: a notice with its own words (a video ready, our team's check or action on a look). */
+type News = { id: string; created_at: string; read_at: string | null; title: string | null; path: string | null } & (
   | { kind: BookingNotice; booking_id: string; starts_at: string; minutes: number; status: string; name: string; look_id: null; look_title: null; review_note: null }
-  | { kind: LookNotice; booking_id: null; starts_at: null; minutes: null; status: null; name: null; look_id: string; look_title: string; review_note: string | null }
+  | { kind: LookNotice | "look_video" | "moderation"; booking_id: null; starts_at: null; minutes: null; status: null; name: null; look_id: string; look_title: string; review_note: string | null }
 );
 
 /** What the overview says about a published look: how it's taught, its tutorial sales, and its Verified badge. */
@@ -63,7 +67,7 @@ async function Studio() {
   const now = nowIso();
   // card_ok: an expired or removed card pauses new bookings until a new one is saved (the user, 2026-12-15).
   // hidden_missed: hidden after missing a session (bookings.hideArtist), not by our team after a report or a suspension.
-  // tax_ok: live sessions need their tax information (the user, 2026-12-15).
+  // tax_ok: learners can't find them or book them until their tax information is in (the user, 2026-12-15).
   const p = (await one<{ live_enabled: number; hidden_at: string | null; hidden_missed: number; card_ok: number; tax_ok: number }>(
     `SELECT live_enabled, hidden_at, hidden_booking_id IS NOT NULL AS hidden_missed, ${CARD_WORKS("e")} AS card_ok,
             ${TAX_GIVEN("e")} AS tax_ok
@@ -76,20 +80,26 @@ async function Studio() {
     user.id,
   ))!;
   const face = await one<{ ok: number }>("SELECT 1 AS ok FROM face_profiles WHERE user_id = ? AND side = 'artist'", user.id);
-  const looks = await all<StudioLook>(
-    `SELECT l.id, l.title, l.status, l.review_status, l.photo_front AS after, l.price_cents, l.sell_tutorial, l.sell_live,
+  // Looks they deleted after learners bought them (lib/look-spots.ts) still count in their sales, not in their looks.
+  const everyLook = await all<StudioLook & { deleted_at: string | null }>(
+    `SELECT l.id, l.title, l.status, l.review_status, l.photo_front AS after, l.price_cents, l.sell_tutorial, l.sell_live, l.deleted_at,
             ${BADGE_SQL} AS badge, (SELECT COUNT(*) FROM purchases pu WHERE pu.look_id = l.id) AS sales
        FROM looks l WHERE l.expert_id = ?
       ORDER BY l.status = 'published' DESC, l.review_status = 'changes' DESC, COALESCE(l.published_at, l.created_at) DESC`,
     user.id,
   );
+  const looks = everyLook.filter((l) => !l.deleted_at);
   const published = looks.filter((l) => l.status === "published").length;
   const verifiedCount = looks.filter((l) => l.status === "published" && l.badge).length;
   const toChange = looks.filter((l) => l.status === "published" && l.review_status === "changes").length;
-  const sales = looks.reduce((n, l) => n + l.sales, 0);
+  // A published tutorial our team could check now: offered under their looks (components/CheckNudge.tsx).
+  const toCheck = await checkOffer(user.id);
+  const sales = everyLook.reduce((n, l) => n + l.sales, 0);
   const balance = await expertBalance(user.id);
   const upcoming = await all<Upcoming>(
-    `SELECT b.*, u.display_name AS name FROM bookings b JOIN users u ON u.id = b.user_id
+    `SELECT b.*, u.display_name AS name,
+            COALESCE((SELECT s.title FROM look_snapshots s WHERE s.id = b.snapshot_id), (SELECT l.title FROM looks l WHERE l.id = b.look_id)) AS look_title
+       FROM bookings b JOIN users u ON u.id = b.user_id
       WHERE b.expert_id = ? AND b.status IN ('confirmed','requested') AND b.ends_at > ? ORDER BY b.starts_at LIMIT 3`,
     user.id,
     now,
@@ -100,7 +110,7 @@ async function Studio() {
   );
   const news = await all<News>(
     // The artist side's notices only: someone who also learns has theirs in the learner portal.
-    `SELECT n.id, n.kind, n.read_at, n.booking_id, b.starts_at, b.minutes, b.status, u.display_name AS name,
+    `SELECT n.id, n.kind, n.created_at, n.read_at, n.title, n.path, n.booking_id, b.starts_at, b.minutes, b.status, u.display_name AS name,
             n.look_id, lk.title AS look_title, lk.review_note
        FROM notifications n
        LEFT JOIN bookings b ON b.id = n.booking_id
@@ -112,19 +122,28 @@ async function Studio() {
   );
   const open = p.live_enabled && liveLooks.shortest ? (await openSlots(user.id, liveLooks.shortest)).length : 0;
 
-  const checklist = [
-    { done: true, label: "Create your account", href: "/studio" },
-    { done: !!face, label: "Make your face profile, for matching", href: "/studio/onboarding" },
-    { done: await hasArtistProfile(user.id), label: "Write your artist profile", href: "/studio/profile" },
-    // A card first: it's needed to publish (the user, 2026-12-12: "artists must save a card").
+  // Publishing also needs their face profile and artist profile (lib/studio.ts publishProblems): while one is missing,
+  // the last step says so and leads there.
+  const first = !face
+    ? { hint: "First, make your face profile.", href: "/studio/onboarding" }
+    : !(await hasArtistProfile(user.id))
+      ? { hint: "First, write your artist profile.", href: "/studio/profile" }
+      : null;
+  // Four steps, in this order (the user, 2026-12-17: "add a card on file, add tax information, add where we pay you, then
+  // publish your first look"; teaching live is no longer one).
+  const checklist: { done: boolean; label: string; href: string; hint?: string }[] = [
+    // Needed to publish (the user, 2026-12-12: "artists must save a card").
     { done: !!await usableCard(user.id), label: "Add a card on file", href: "/studio/payouts?tab=card" },
-    { done: published > 0, label: "Publish your first look", href: "/studio/looks" },
-    { done: !!await payoutAccount(user.id) && await taxReady(user.id), label: "Add where we pay you, and your tax information", href: "/studio/payouts" },
-    { done: !!p.live_enabled && liveLooks.n > 0, label: "Teach a look live (optional)", href: "/studio/live", optional: true },
+    // Learners can't find their looks until it's in (the user, 2026-12-15: "tutorials stop selling").
+    { done: await taxReady(user.id), label: "Add your tax information", href: "/studio/payouts?tab=tax" },
+    { done: !!await payoutAccount(user.id), label: "Add where we pay you", href: "/studio/payouts?tab=account" },
+    published > 0 || !first
+      ? { done: published > 0, label: "Publish your first look", href: "/studio/looks" }
+      : { done: false, label: "Publish your first look", href: first.href, hint: first.hint },
   ];
   const doneCount = checklist.filter((c) => c.done).length;
-  // Shown until every step that isn't optional is done (2026-12-15): an artist who doesn't teach live isn't kept on it.
-  const setUp = checklist.every((c) => c.done || c.optional);
+  // Shown until every step is done.
+  const setUp = checklist.every((c) => c.done);
   const stats: [string, string, string][] = [
     [formatUsd(balance.waiting), "Waiting to be sent", "/studio/earnings"],
     // What they owe, while they owe something (charged to their card, or off their future earnings); else what's been sent.
@@ -141,6 +160,9 @@ async function Studio() {
         <h1 className="display display-2 mt-4 text-ink [overflow-wrap:anywhere] lg:mt-0">Hey, {firstName(user.name)}</h1>
         <p className="mt-3 max-w-[36rem] text-body text-ink-2 md:text-[18px]">Your looks, sessions and earnings, all in one place.</p>
       </header>
+      {/* The set-up list below asks for a missing card, tax information and account itself: the note only says what else
+          needs them, like an expired card (components/PaymentNote.tsx). */}
+      <PaymentNote skip={setUp ? [] : ["no-card", "no-tax", "no-account"]} />
 
       {/* Hidden from learners after missing a session (bookings.hideArtist), or by our team after a report or a suspension,
           until our team shows them again. */}
@@ -149,7 +171,8 @@ async function Studio() {
           {p.hidden_missed
             ? "Learners can’t see or book you right now, because you didn’t join a session. Your other booked sessions still go ahead. Our team will be in touch, or "
             : "Our team has hidden your profile, so learners can’t see or book you right now. Your booked sessions still go ahead, and our team will be in touch. Questions? "}
-          <Link href="/contact?topic=live" className="link font-semibold">
+          {/* The topic it's about is chosen on the form already (lib/contact.ts). */}
+          <Link href={`/contact?topic=${p.hidden_missed ? "live" : "artist"}&from=/studio`} className="link font-semibold">
             {p.hidden_missed ? "tell us what happened" : "Contact us"}
           </Link>
           {p.hidden_missed ? "." : null}
@@ -178,7 +201,10 @@ async function Studio() {
                   ) : (
                     <span aria-hidden className="size-6 shrink-0 rounded-full border-2 border-line-strong" />
                   )}
-                  <span className={c.done ? "text-ink-2 line-through decoration-ink-3/50" : "font-medium text-ink"}>{c.label}</span>
+                  <span className="min-w-0">
+                    <span className={c.done ? "text-ink-2 line-through decoration-ink-3/50" : "font-medium text-ink"}>{c.label}</span>
+                    {c.hint && <span className="block text-small text-ink-2">{c.hint}</span>}
+                  </span>
                   <span className="sr-only">{c.done ? "(done)" : "(to do)"}</span>
                 </Link>
               </li>
@@ -204,6 +230,8 @@ async function Studio() {
         </ul>
       </section>
 
+      {/* Cards in a row as tall as each other, as they were (the user, 2026-12-19: "reverting this to the previous style,
+          boxes same height"). */}
       <div className="grid gap-5 xl:grid-cols-2">
         <Card id="next" title="Up next" more={{ href: "/sessions", label: "All sessions" }}>
           {upcoming.length ? (
@@ -211,7 +239,9 @@ async function Studio() {
               {upcoming.map((b) => (
                 <li key={b.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3 first:pt-0">
                   <Link href={`/sessions/${b.id}`} className="min-w-0 flex-1 hover:text-rose-700">
-                    <span className="block font-semibold text-ink">Live with {b.name}</span>
+                    {/* The look's title first, as booked (the user, 2026-12-18: "put the title here too"), as on Live sessions; two lines at most, ending in "…". */}
+                    <span title={b.look_title ?? undefined} className="line-clamp-2 font-semibold text-ink [overflow-wrap:anywhere]">{b.look_title ?? "Live session"}</span>
+                    <span className="block text-small text-ink-2">Live with {b.name}</span>
                     <span className="block text-small text-ink-2">{formatWhen(b.starts_at, user.timezone)}</span>
                     {/* A request, a new time or a move still waiting for someone's answer. */}
                     {(b.status === "requested" || b.proposed_at || b.move_asked_at) && (
@@ -259,7 +289,7 @@ async function Studio() {
                   <Link href={`/studio/looks/${l.id}`} className="group flex items-center gap-4">
                     <Thumb id={l.after} />
                     <span className="min-w-0">
-                      <span className="block font-semibold text-ink group-hover:text-rose-700">{l.title}</span>
+                      <span title={l.title} className="line-clamp-2 font-semibold text-ink [overflow-wrap:anywhere] group-hover:text-rose-700">{l.title}</span>
                       <span className="block text-small text-ink-2">
                         {lookLine(l)}
                       </span>
@@ -275,6 +305,7 @@ async function Studio() {
               label="Create your first look"
             />
           )}
+          {toCheck && <CheckNudge offer={toCheck} />}
         </Card>
 
         <Card id="money" title="Money in" more={{ href: "/studio/earnings", label: "Your earnings" }}>
@@ -289,8 +320,9 @@ async function Studio() {
                       {formatWhen(m.created_at, user.timezone, { hour: undefined, minute: undefined, timeZoneName: undefined })}
                     </span>
                   </span>
-                  <span className={`shrink-0 font-semibold tabular-nums ${m.amount_cents < 0 ? "text-danger" : "text-ink"}`}>
-                    {formatUsd(m.amount_cents)}
+                  {/* A payout is their money arriving in their bank (its memo says where), so it isn't shown as a loss. */}
+                  <span className={`shrink-0 font-semibold tabular-nums ${m.amount_cents < 0 && m.type !== "payout" ? "text-danger" : "text-ink"}`}>
+                    {formatUsd(m.type === "payout" ? Math.abs(m.amount_cents) : m.amount_cents)}
                   </span>
                 </li>
               ))}
@@ -311,7 +343,7 @@ async function Studio() {
                     : !p.card_ok
                       ? "New bookings are paused until you save a new card on your Payouts page."
                       : !p.tax_ok
-                        ? "New bookings are paused until you fill in your tax information on your Payouts page."
+                        ? "Learners can’t find you or book you until you fill in your tax information on your Payouts page."
                       : open === 0
                       ? "No open times right now, so nobody can book you."
                       : `${open} open time${open === 1 ? "" : "s"} learners can book.`
@@ -327,13 +359,16 @@ async function Studio() {
             <ul role="list" className="divide-y divide-line">
               {news.map((n) => (
                 <li key={n.id} className="py-3 first:pt-0">
-                  <Link href={n.look_id ? `/studio/looks/${n.look_id}` : `/sessions/${n.booking_id}`} className="group flex items-start gap-3">
+                  <Link href={n.path ?? (n.look_id ? `/studio/looks/${n.look_id}` : `/sessions/${n.booking_id}`)} className="group flex items-start gap-3">
                     {!n.read_at && <span className="mt-2 size-2 shrink-0 rounded-full bg-rose-700" aria-hidden />}
                     <span className="min-w-0 text-ink group-hover:text-rose-700">
                       {!n.read_at && <span className="sr-only">New: </span>}
-                      {n.look_id !== null
-                        ? lookNoticeText(n.kind, n.look_title, n.review_note).title
-                        : bookingNoticeText(n.kind, { starts_at: n.starts_at, minutes: n.minutes, status: n.status }, n.name, true, user.timezone).title}
+                      {/* A notice with its own words keeps them: a video ready, or our team's check of a look. */}
+                      {n.title
+                        ? n.title
+                        : n.look_id !== null
+                        ? lookNoticeText(n.kind === "look_verified" ? "look_verified" : "look_changes", n.look_title, n.review_note).title
+                        : bookingNoticeText(n.kind, { starts_at: n.starts_at, minutes: n.minutes, status: n.status }, n.name, true, user.timezone, n.created_at).title}
                     </span>
                   </Link>
                 </li>
@@ -399,9 +434,9 @@ function Thumb({ id }: { id: string | null }) {
   const url = mediaUrl(id);
   return url ? (
     // eslint-disable-next-line @next/next/no-img-element
-    <img src={url} srcSet={photoSrcSet(url)} sizes="64px" alt="" className="h-16 w-[52px] shrink-0 rounded-[12px] bg-blush-100 object-cover object-[50%_35%]" />
+    <img src={url} srcSet={photoSrcSet(url)} sizes="64px" alt="" className="h-16 w-12 shrink-0 rounded-[12px] bg-blush-100 object-cover object-[50%_35%]" />
   ) : (
-    <span aria-hidden className="h-16 w-[52px] shrink-0 rounded-[12px] bg-blush-100" />
+    <span aria-hidden className="h-16 w-12 shrink-0 rounded-[12px] bg-blush-100" />
   );
 }
 

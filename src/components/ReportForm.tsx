@@ -4,12 +4,15 @@ import Link from "next/link";
 import { useState } from "react";
 import { useActionForm } from "./useActionForm";
 import { sendReport, type ReportState } from "@/app/actions/report";
-import { DETAILS_NEEDED, REPORT_DETAILS_MAX, REPORT_REASONS, reasonsFor, type ReportReason, type ReportTargetKind } from "@/lib/report-reasons";
+import { DETAILS_NEEDED, REPORT_DETAILS_MAX, REPORT_REASONS, reasonHint, reasonsFor, type ReportReason, type ReportTargetKind } from "@/lib/report-reasons";
 
-/** Reporting a look or an artist: what's wrong, and anything that helps our team find it. */
+/**
+ * Reporting a look or an artist: what's wrong, as many reasons as fit (the user, 2026-12-17: "the options ... should
+ * work collectively"), and anything that helps our team look into it.
+ */
 export function ReportForm({ kind, look, artist, backHref, backLabel }: { kind: ReportTargetKind; look?: string; artist?: string; backHref: string; backLabel: string }) {
   const [state, action, pending] = useActionForm<ReportState, FormData>(sendReport.bind(null, { look, artist }), undefined);
-  const [reason, setReason] = useState<ReportReason | null>(null);
+  const [reasons, setReasons] = useState<readonly ReportReason[]>([]);
   // An error stays until the person changes what it was about, then goes until they send again.
   const [answered, setAnswered] = useState(state);
   const [fixed, setFixed] = useState<{ reason?: boolean; details?: boolean }>({});
@@ -18,7 +21,8 @@ export function ReportForm({ kind, look, artist, backHref, backLabel }: { kind: 
     setFixed({});
   }
   const fe = { reason: fixed.reason ? undefined : state?.fieldErrors?.reason, details: fixed.details ? undefined : state?.fieldErrors?.details };
-  const needsDetails = !!reason && DETAILS_NEEDED.includes(reason);
+  const needsDetails = reasons.some((r) => DETAILS_NEEDED.includes(r));
+  const copied = reasons.includes("copyright");
 
   if (state?.sent) {
     return (
@@ -36,8 +40,11 @@ export function ReportForm({ kind, look, artist, backHref, backLabel }: { kind: 
 
   return (
     <form onSubmit={action} className="flex flex-col gap-8" noValidate>
-      <fieldset aria-describedby={fe.reason ? "reason-err" : undefined}>
+      <fieldset aria-describedby={fe.reason ? "reason-hint reason-err" : "reason-hint"}>
         <legend className="field-label">What’s wrong?</legend>
+        <p id="reason-hint" className="field-hint !mt-0">
+          Choose all that apply.
+        </p>
         <div className="mt-3 grid gap-2">
           {reasonsFor(kind).map((r) => (
             <label
@@ -45,17 +52,21 @@ export function ReportForm({ kind, look, artist, backHref, backLabel }: { kind: 
               className="card flex cursor-pointer items-start gap-3 p-4 has-[:checked]:border-berry has-[:checked]:bg-berry-soft has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-berry"
             >
               <input
-                type="radio"
+                type="checkbox"
                 name="reason"
                 value={r}
-                checked={reason === r}
-                onChange={() => {
-                  setReason(r);
+                checked={reasons.includes(r)}
+                onChange={(e) => {
+                  const on = e.currentTarget.checked;
+                  setReasons((now) => (on ? [...now, r] : now.filter((x) => x !== r)));
                   setFixed({ reason: true, details: true });
                 }}
                 className="mt-0.5 size-5 shrink-0 accent-[var(--berry)]"
               />
-              <span className="font-semibold text-ink">{REPORT_REASONS[r].label}</span>
+              <span>
+                <span className="block font-semibold text-ink">{REPORT_REASONS[r].label}</span>
+                {reasonHint(r) && <span className="mt-0.5 block text-small text-ink-2">{reasonHint(r)}</span>}
+              </span>
             </label>
           ))}
         </div>
@@ -70,9 +81,9 @@ export function ReportForm({ kind, look, artist, backHref, backLabel }: { kind: 
           Tell us more{needsDetails ? "" : " (optional)"}
         </label>
         <p id="r-details-hint" className="field-hint !mt-0 mb-2">
-          {reason === "copyright"
-            ? "Whose work is it, and where’s the original? A link is best."
-            : "Anything that helps us find it, like the moment in the video or the words used."}
+          {copied
+            ? "Whose work is it, and where’s the original? A link is best. And any extra information that could help our investigation."
+            : "Any extra information that could help our investigation."}
         </p>
         <textarea
           id="r-details"
@@ -89,7 +100,7 @@ export function ReportForm({ kind, look, artist, backHref, backLabel }: { kind: 
             {fe.details}
           </p>
         )}
-        {reason === "copyright" && (
+        {copied && (
           <p className="field-hint">
             Sending a formal copyright notice?{" "}
             <Link href="/terms#reporting-content" className="link font-semibold">

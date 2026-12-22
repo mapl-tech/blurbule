@@ -4,7 +4,10 @@ import { all, one, run, tx, newId, nowIso } from "./db";
 import { DISPUTE_FEE_CENTS, formatUsd, processingFee } from "./money";
 import { notifyPayout } from "./notifications";
 import { mailTeamAlert } from "./mails";
-import { chargeArtist, chargeArtistCard, describePayment, getPayment, paymentWords, shareLeft, type CardCharge, type Payment } from "./payments";
+import {
+  chargeArtist, chargeArtistCard, chargeArtistFee, chargeStillOwed, closeCheckouts, describePayment, feeKeys, feeTax, feeTaxGivenBack, getPayment,
+  giveBackFeeTax, paymentWords, shareLeft, usableCard, type CardCharge, type Payment,
+} from "./payments";
 import { stopPayoutFor } from "./payouts";
 import { logAdmin } from "./admin-log";
 import { FIX_HOURS } from "./booking-rules";
@@ -29,6 +32,11 @@ import { TEAM_ZONE, formatInZone } from "./zones";
 //                     it's something they owe, off their next payouts, which our team can chase (recoverFromArtist).
 //                     Ruled by itself when the bank decides, once their time to fix it has run out.
 //   'nobody'        – Blurbule's own mistake (charging someone twice, say): Blurbule pays, and the artist keeps their pay.
+// A tutorial's artist can be ruled at fault without a fix when our team believes they took part in the payment (someone
+// they work with paying with a stolen card, say: the user, 2026-12-19, "yes"). A learner who owes after a lost dispute
+// can't watch what they paid for with it until it's paid (card-sql.PAUSED_SQL). An artist's own card payment (look
+// spots, our team's check, what they owed) disputed by their bank is theirs or Blurbule's: what it took back and the
+// bank's fees are owed again, and disputed look spots are owed like a renewal the card didn't pay (ownChargeDisputed).
 // ---------------------------------------------------------------------------------------------
 
 export type Dispute = {
@@ -68,6 +76,28 @@ const BANK_REASONS: Record<string, string> = {
 /** Why the bank says the payment was disputed, in plain words (lower case, to go in a sentence). */
 export const bankReasonWords = (reason: string | null) => BANK_REASONS[reason ?? "general"] ?? (reason ?? "no reason given").replaceAll("_", " ");
 
+/** A refund still owed on a payment whose dispute the bank decided for the learner: closed, as the bank paid them. */
+async function closeOwedRefund(paymentId: string, disputeId: string) {
+  const owed = await one<{ amount_cents: number | null }>("SELECT amount_cents FROM refund_retries WHERE payment_id = ? AND done_at IS NULL", paymentId);
+  if (!owed) return;
+  const closed = Number(
+    (await run(
+      "UPDATE refund_retries SET done_at = ?, last_error = ? WHERE payment_id = ? AND done_at IS NULL",
+      nowIso(), "Closed: the learner’s bank took the payment back in a dispute, so the refund isn’t sent too.", paymentId,
+    )).changes,
+  );
+  if (!closed) return;
+  const p = await getPayment(paymentId);
+  const what = p ? await describePayment(p) : `Payment ${paymentId}`;
+  await logAdmin(null, "refund_closed", `Automatically: closed the refund still owed on ${what}, as the learner’s bank took the payment back (dispute ${disputeId})`, { type: "payment", id: paymentId });
+  await mailTeamAlert(
+    "A refund we owed is closed: the bank paid the learner",
+    [`${what}: we still owed the learner a refund${owed.amount_cents ? ` of ${formatUsd(owed.amount_cents)}` : ""}, but their bank decided the dispute for them and gave them the money, so the refund is closed and won’t be sent too. Rule the dispute as usual.`],
+    "/admin/cases#disputes",
+    "orders",
+  ).catch(() => {});
+}
+
 /** A dispute Stripe told us about (charge.dispute.created, .updated, .closed): recorded, or brought up to date. */
 export async function recordStripeDispute(d: Stripe.Dispute) {
   const pi = typeof d.payment_intent === "string" ? d.payment_intent : d.payment_intent?.id;
@@ -86,6 +116,10 @@ export async function recordStripeDispute(d: Stripe.Dispute) {
      RETURNING (xmax = 0) AS inserted`,
     d.id, payment?.id ?? null, d.amount, d.reason ?? null, d.status, outcome, due, answered,
   ))?.inserted;
+  // Lost: the learner's bank has given them the money, so a refund we still owed them on the same payment is closed
+  // rather than sent too (the user, 2026-12-18: "A bank dispute we lose on a payment we already owed a refund on. Close
+  // the refund." -> "yes"). Our team hears, and the case file keeps it.
+  if (outcome === "lost" && payment) await closeOwedRefund(payment.id, d.id);
   if (!isNew) {
     // The bank's decision is in. The site doesn't rule whose it was, even when the artist didn't fix the tutorial in
     // time (the user, 2026-12-13: "the site should not make decisions by itself - anything urgent we should be sent
@@ -161,7 +195,7 @@ async function takeOverReport(p: Payment, disputeId: string) {
   const learner = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", p.user_id))?.name ?? "The learner";
   await notifyPayout(p.expert_id, {
     title: `“${title}” is now in a bank dispute`,
-    body: `${learner}’s bank has disputed their payment for it. You still have until the same time to fix it. If it isn’t fixed and their bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card payment’s cost and the bank’s fees, charged to your card.`,
+    body: `${learner}’s bank has disputed their payment for it. You still have until the same time to fix it. If it isn’t fixed and their bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card processing fee and the bank’s fees, charged to your card.`,
     path: `/studio/looks/${p.ref_id}#fix-h`,
     ref: p.id,
   });
@@ -179,28 +213,47 @@ async function settleReport(paymentId: string, outcome: "won" | "lost", ruling: 
     paymentId,
   );
   if (fix) await closeFix(fix.id, fix.ready_at ? "fixed" : "missed");
+  // A dispute's 'nobody' is Blurbule's own mistake, which a report calls 'blurbule' (its 'nobody' is a goodwill refund):
+  // the Cases tab shows the ruling as "our mistake" either way (logic audit 2026-12-18).
   await run(
     `UPDATE problem_reports SET status = 'resolved', outcome = ?, fault = ?, note = COALESCE(note, ?), resolved_at = ?, resolved_by = ?, claimed_at = NULL
       WHERE payment_id = ? AND status = 'open'`,
-    outcome === "lost" ? "refunded" : "paid", outcome === "lost" ? ruling : null, "Settled with the learner’s bank dispute.", nowIso(), adminId, paymentId,
+    outcome === "lost" ? "refunded" : "paid", outcome === "lost" ? (ruling === "nobody" ? "blurbule" : ruling) : null, "Settled with the learner’s bank dispute.", nowIso(), adminId, paymentId,
   );
 }
 
+/** An artist's own card payment, not a learner's: look spots, our team's check of a tutorial, or what they owed Blurbule. */
+export const ownCharge = (p: Pick<Payment, "kind" | "settle_side">) => p.kind === "spots" || p.kind === "check" || (p.kind === "settle" && p.settle_side !== "learner");
+
 /**
  * Our team rules whose fault a decided dispute was (the user, 2026-12-12). Once. The learner or the artist at fault is
- * charged and told; with 'nobody', Blurbule pays and the artist is paid as usual.
+ * charged and told; with 'nobody', Blurbule pays and the artist is paid as usual. `involved`: the artist's, for a
+ * tutorial whose artist our team believes took part in the payment, without a fix first (the user, 2026-12-19).
  */
-export async function ruleDispute(disputeId: string, adminId: string | null, ruling: "learner" | "artist" | "nobody"): Promise<{ ok: true } | { error: string }> {
+export async function ruleDispute(
+  disputeId: string,
+  adminId: string | null,
+  ruling: "learner" | "artist" | "nobody",
+  opts: { involved?: boolean } = {},
+): Promise<{ ok: true } | { error: string }> {
   const d = await one<Dispute>("SELECT * FROM disputes WHERE id = ?", disputeId);
   if (!d) return { error: "That dispute isn’t here." };
   if (!d.outcome) return { error: "Stripe hasn’t decided this dispute yet. Rule on it once it’s won or lost." };
   if (d.ruling) return { error: "This dispute has already been ruled on." };
-  if (d.outcome === "won" && ruling === "artist") return { error: "Blurbule won this one, so nothing is lost but the $15: it’s the learner’s, or Blurbule’s." };
   const p = d.payment_id ? await getPayment(d.payment_id) : undefined;
+  const own = !!p && ownCharge(p);
+  if (own && ruling === "learner") return { error: "This was the artist’s own card payment, so it’s theirs to pay, or Blurbule’s mistake." };
+  // A learner paying what they owed has no artist in it (the same payment kind as an artist's, with settle_side).
+  if (p?.kind === "settle" && p.settle_side === "learner" && ruling === "artist") {
+    return { error: "This was the learner paying what they owed, so it’s theirs to pay, or Blurbule’s mistake." };
+  }
+  if (d.outcome === "won" && ruling === "artist" && !own) return { error: "Blurbule won this one, so nothing is lost but the $15: it’s the learner’s, or Blurbule’s." };
   if (!p && ruling !== "nobody") return { error: "This dispute isn’t linked to a payment here, so only Blurbule can pay it." };
-  // A tutorial's artist gets their FIX_HOURS first (the user, 2026-12-12): theirs only when it wasn't fixed.
+  if (opts.involved && (ruling !== "artist" || own || d.outcome !== "lost")) return { error: "That ruling is only for a lost dispute of a learner’s payment." };
+  // A tutorial's artist gets their FIX_HOURS first (the user, 2026-12-12): theirs only when it wasn't fixed, or when our
+  // team believes they took part in the payment.
   const fix = await fixForDispute(d.id);
-  if (ruling === "artist" && p?.kind === "video" && !(fix?.outcome === "missed" || fix?.outcome === "not_fixed")) {
+  if (ruling === "artist" && !opts.involved && p?.kind === "video" && !(fix?.outcome === "missed" || fix?.outcome === "not_fixed")) {
     return { error: fix && !fix.closed_at ? "The artist still has time to fix it, or you still have to check their fix." : `Give the artist ${FIX_HOURS} hours to fix the tutorial first.` };
   }
   const done = Number((await run("UPDATE disputes SET ruling = ?, ruled_at = ?, ruled_by = ? WHERE id = ? AND ruling IS NULL", ruling, nowIso(), adminId, d.id)).changes);
@@ -216,17 +269,79 @@ export async function ruleDispute(disputeId: string, adminId: string | null, rul
       newId(), p.user_id, p.id, d.id, cents,
       d.outcome === "won" ? `The $15 bank fee for disputing the payment for ${sale}` : `What the bank took back when it disputed the payment for ${sale}, and the bank’s fees`,
     );
+    // They can't buy or book while they owe, so checkouts they still have open close, here and on Stripe's form, and a
+    // time kept for them while they paid is let go (the user, 2026-12-19: "they shouldnt be able to buy in the first place").
+    await closeCheckouts("user_id = ? AND kind IN ('video','live')", p.user_id);
+    await run("UPDATE bookings SET status = 'expired' WHERE user_id = ? AND status = 'pending_payment'", p.user_id);
+    // What the bank took back pays for nothing until it's paid again: the tutorial, or the session's recording, is paused.
+    const paused =
+      d.outcome !== "lost" ? "" : p.kind === "video" ? `, and ${sale} is paused` : p.kind === "live" ? `, and the recording of ${sale} is paused` : "";
     await notifyPayout(p.user_id, {
       title: `You owe Blurbule ${formatUsd(cents)}`,
-      body: `Your bank disputed the payment made on your account for ${sale}, and we found it wasn’t the artist’s fault or ours, so ${formatUsd(cents)} of what it cost Blurbule is yours to pay. Please pay it on your Payments page; until then you can’t buy tutorials or book sessions. If your card was used without your permission, your bank can help you get the money back.`,
+      body: `Your bank disputed the payment made on your account for ${sale}, and we found it wasn’t the artist’s fault or ours, so ${formatUsd(cents)} of what it cost Blurbule is yours to pay. Please pay it on your Payments page; until then you can’t buy tutorials or book sessions${paused}. If your card was used without your permission, your bank can help you get the money back.`,
       path: "/payments",
       ref: p.id,
     });
   }
-  if (p && ruling === "artist") await recoverFromArtist({ ...d, ruling }, p, faultWords(fix));
+  if (p && ruling === "artist") {
+    if (own) await ownChargeDisputed({ ...d, ruling }, p);
+    else await recoverFromArtist({ ...d, ruling }, p, opts.involved ? "our team found you took part in the payment" : faultWords(fix));
+  }
   const whose = ruling === "learner" ? "the learner’s" : ruling === "artist" ? "the artist’s" : "Blurbule’s";
-  await logAdmin(adminId, "dispute_ruled", `${adminId ? "" : "Automatically: "}Dispute of ${what} (${d.outcome}): ${whose} to pay`, p ? { type: "payment", id: p.id } : undefined);
+  await logAdmin(
+    adminId,
+    "dispute_ruled",
+    `${adminId ? "" : "Automatically: "}Dispute of ${what} (${d.outcome}): ${whose} to pay${opts.involved ? ", as our team believes they took part in the payment" : ""}`,
+    p ? { type: "payment", id: p.id } : undefined,
+  );
   return { ok: true };
+}
+
+/**
+ * An artist's own card payment (look spots, our team's check of a tutorial, or what they owed) that their bank disputed,
+ * ruled theirs (the user, 2026-12-19: "the amount plus the bank's fee goes back on what they owe", disputed look spots
+ * "like an unpaid renewal"). Lost: what the bank took back is owed again, without tax (its taxes were counted with the
+ * payment), and the bank's fees as a fee, with GST/HST for an artist in Canada; look spots for the month running are
+ * owed like a renewal the card didn't pay (look-spots.spotsDisputed). Won: only the bank's $15 is theirs. Charged to
+ * their card, or off their next payouts, and they're told. Once (each charge has its key).
+ */
+async function ownChargeDisputed(d: Dispute, p: Payment) {
+  const lost = d.outcome === "lost";
+  const back = lost ? d.amount_cents : 0;
+  const fees = DISPUTE_FEE_CENTS + (lost && d.answered ? DISPUTE_FEE_CENTS : 0);
+  const what = await paymentWords(p);
+  const backKey = `dispute-back:${d.id}`;
+  if (back > 0) await chargeArtist(p.expert_id, { key: backKey, cents: back, memo: `Your bank took back your card payment for ${what}`, paymentId: p.id }, { collect: false });
+  await chargeArtistFee(p.expert_id, { key: `dispute:${d.id}`, cents: fees, memo: `Your bank disputed your card payment for ${what}: the bank’s fees`, paymentId: p.id, fee: "dispute" }, { collect: false });
+  const feesGst = await feeTax(p.expert_id, fees);
+  const card = await chargeArtistCard(p.expert_id, { quiet: true });
+  // Look spots for the month running are owed like a renewal the card didn't pay, so only when their card didn't pay
+  // it just now: hidden looks would come straight back (spotsPaidCheck), their waiting requests declined for nothing.
+  const spots = lost && p.kind === "spots" && (await chargeStillOwed(p.expert_id, feeKeys(backKey)))
+    ? await (await import("./look-spots")).spotsDisputed(p.id, backKey)
+    : null;
+  const owes = back + fees + feesGst;
+  const withGst = feesGst ? `, with ${formatUsd(feesGst)} in taxes on the fees` : "";
+  const hidden = spots?.hidden ?? [];
+  await notifyPayout(p.expert_id, {
+    title: `You owe ${formatUsd(owes)} for a bank dispute`,
+    body:
+      (lost
+        ? `Your bank took back your card payment for ${what}, and our team found it was a payment you agreed to. So what it took back (${formatUsd(back)}) is owed again, with the bank’s fees (${formatUsd(fees)}${withGst}). `
+        : `Your bank disputed your card payment for ${what}, and it was decided for Blurbule, so the bank’s fee (${formatUsd(fees)}${withGst}) is yours to pay. `) +
+      (hidden.length
+        ? `Until it’s paid, ${hidden.length === 1 ? "this look is" : "these looks are"} hidden: ${hidden.map((l) => `“${l.title}”`).join(", ")}. If it isn’t paid by ${spots!.until}, ${hidden.length === 1 ? "it’s" : "they’re"} deleted. `
+        : "") +
+      cardWords(card, owes),
+    path: "/studio/payouts?tab=card#owed",
+    ref: p.id,
+  });
+  const recovery =
+    `${lost ? `What their bank took back (${formatUsd(back)}) and the bank’s fees are owed again` : "The bank’s fee is theirs"}` +
+    `${hidden.length ? `, and ${hidden.length === 1 ? "1 look is" : `${hidden.length} looks are`} hidden until it’s paid` : ""}. ` +
+    teamCardWords(card, owes);
+  await run("UPDATE disputes SET recovery = ?, recovered_at = ? WHERE id = ?", recovery, nowIso(), d.id);
+  await logAdmin(null, "dispute_recovered", `Dispute of ${await describePayment(p)}: ${recovery}`, { type: "payment", id: p.id });
 }
 
 /**
@@ -277,39 +392,63 @@ async function recoverHeld(d: Dispute, p: Payment, why: string): Promise<boolean
   const sent = stop === "sent";
   const key = `dispute-share:${d.id}`;
   const share = await tx(async () => {
+    // What they had of the sale: the reversal also took back the GST/HST on our fees given back with it (below).
     const before = (await one<{ c: number }>("SELECT -amount_cents AS c FROM ledger WHERE charge_key = ?", key))?.c;
-    if (before !== undefined) return before;
+    if (before !== undefined) return before - (await feeTaxGivenBack(p.id));
     const left = Math.max(0, await shareLeft(p.id));
     if (left > 0) {
+      // All of their share goes back before it was sent, so the GST/HST on our fees taken from it does too
+      // (payments.giveBackFeeTax). Sent, they owe back what they were sent.
+      const back = sent ? 0 : await giveBackFeeTax(p, nowIso());
       await run(
         "INSERT INTO ledger (id, expert_id, payment_id, type, amount_cents, memo, available_at, charge_key) VALUES (?, ?, ?, 'reversal', ?, ?, ?, ?)",
-        newId(), p.expert_id, p.id, -left, `A learner’s bank took back their payment for ${sale}`, nowIso(), key,
+        newId(), p.expert_id, p.id, -(left + back), `A learner’s bank took back their payment for ${sale}`, nowIso(), key,
       );
     }
     if (!sent && (!now.transfer_ref || now.transfer_ref === "none")) await run("UPDATE payments SET transfer_ref = 'none' WHERE id = ?", p.id);
     return left;
   });
   const fees = rulingCost(d, p, "artist");
-  await chargeArtist(p.expert_id, { key: `dispute:${d.id}`, cents: fees, memo: `A dispute that was your fault: the card fee and the bank’s fees (${sale})`, paymentId: p.id }, { collect: false });
+  // With GST/HST on the fees for an artist who lives in Canada (payments.chargeArtistFee), never on their pay taken back.
+  const feesGst = await feeTax(p.expert_id, fees);
+  await chargeArtistFee(p.expert_id, { key: `dispute:${d.id}`, cents: fees, memo: `A dispute that was your fault: the card processing fee and the bank’s fees (${sale})`, paymentId: p.id, fee: "dispute" }, { collect: false });
   const card = await chargeArtistCard(p.expert_id, { quiet: true });
-  const owes = (sent ? share : 0) + fees;
+  const owes = (sent ? share : 0) + fees + feesGst;
+  const withGst = feesGst ? `, with ${formatUsd(feesGst)} in taxes on the fees` : "";
+  // An artist who deleted their artist profile, with no card to charge (artistGone): Blurbule covers it. Their payouts
+  // page isn't theirs any more, so the notice links elsewhere.
+  const leftOwing = card.kind === "no-card" && (await artistGone(p.expert_id)) ? card.owed : null;
   await notifyPayout(p.expert_id, {
-    title: sent ? `You owe ${formatUsd(owes)} for a bank dispute` : `A disputed sale won’t be paid, and you owe ${formatUsd(fees)}`,
+    title: sent ? `You owe ${formatUsd(owes)} for a bank dispute` : `A disputed sale won’t be paid, and you owe ${formatUsd(fees + feesGst)}`,
     body:
       `The learner’s bank took back their payment for ${sale}, and ${why}. ` +
       (sent
-        ? `Your pay for it had already been sent, so you owe what you were sent (${formatUsd(share)}), the card payment’s cost and the bank’s fees. `
-        : `${stop === "stopped" ? "We stopped your payout for it before it was sent" : "It won’t be paid"}${share > 0 ? ` (${formatUsd(share)})` : ""}, and you owe the card payment’s cost and the bank’s fees (${formatUsd(fees)}). `) +
-      cardWords(card, owes),
-    path: "/studio/payouts?tab=card#owed",
+        ? `Your pay for it had already been sent, so you owe what you were sent (${formatUsd(share)}), the card processing fee and the bank’s fees${withGst}. `
+        : `${stop === "stopped" ? "We stopped your payout for it before it was sent" : "It won’t be paid"}${share > 0 ? ` (${formatUsd(share)})` : ""}, and you owe the card processing fee and the bank’s fees (${formatUsd(fees + feesGst)}${withGst}). `) +
+      (leftOwing !== null
+        ? `You’ve deleted your artist profile and we have no card of yours to charge, so ${allOwed(leftOwing, owes, true)} stays on your record. It comes off your pay if you teach on Blurbule again.`
+        : cardWords(card, owes)),
+    path: leftOwing !== null ? "/notifications" : "/studio/payouts?tab=card#owed",
     ref: p.id,
   });
   const recovery =
     (sent ? `Their pay (${formatUsd(share)}) had already been sent, so it’s owed with the fees. ` : `Their pay${share > 0 ? ` (${formatUsd(share)})` : ""} ${stop === "stopped" ? "was stopped before it was sent" : "wasn’t sent"}. `) +
-    teamCardWords(card, owes);
+    (leftOwing !== null
+      ? `They’ve deleted their artist profile and there’s no card of theirs to charge, so Blurbule covers ${allOwed(leftOwing, owes, false)}. It stays on their record and comes off their pay if they teach again.`
+      : teamCardWords(card, owes));
   await run("UPDATE disputes SET recovery = ?, recovered_at = ? WHERE id = ?", recovery, nowIso(), d.id);
   await logAdmin(null, "dispute_recovered", `Dispute of ${what}: ${recovery}`, { type: "payment", id: p.id });
   return true;
+}
+
+/**
+ * An artist who deleted their artist profile and has no card we can charge: theirs is removed CARD_KEEP_DAYS after
+ * (lib/profile-delete.ts), or it expired. What a dispute that was their fault cost can't be got back, so Blurbule covers
+ * it (the user, 2026-12-15, a learner's fault still being theirs to pay). It stays on their record, and comes off their
+ * pay if they teach again.
+ */
+export async function artistGone(expertId: string) {
+  return !!(await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND left_at IS NOT NULL", expertId)) && !(await usableCard(expertId));
 }
 
 /** Why a dispute was the artist's, to follow "and" in a sentence to them. */
@@ -333,7 +472,7 @@ const declineWords = (why: string) => {
 function cardWords(c: CardCharge, thisOne: number) {
   switch (c.kind) {
     case "charged":
-      return `We’ve charged ${formatUsd(c.total)} to your card ending ${c.last4}: ${allOwed(c.owed, thisOne, true)} and the card fee for charging it.`;
+      return `We’ve charged ${formatUsd(c.total)} to your card ending ${c.last4}: ${allOwed(c.owed, thisOne, true)} and the cost of charging your card.`;
     case "declined":
       return `We tried your card ending ${c.last4}, but ${declineWords(c.why)}, so ${allOwed(c.owed, thisOne, true)} will come off your next payouts. If you update your card on the Payouts page, we’ll charge it then.`;
     case "no-card":
@@ -349,7 +488,7 @@ function cardWords(c: CardCharge, thisOne: number) {
 function teamCardWords(c: CardCharge, thisOne: number) {
   switch (c.kind) {
     case "charged":
-      return `Their card ending ${c.last4} was charged ${formatUsd(c.total)}: ${allOwed(c.owed, thisOne, false)}, plus the card fee.`;
+      return `Their card ending ${c.last4} was charged ${formatUsd(c.total)}: ${allOwed(c.owed, thisOne, false)}, plus the cost of charging it.`;
     case "declined":
       return `Their card ending ${c.last4} was declined, so ${allOwed(c.owed, thisOne, false)} comes off their next payouts.`;
     case "no-card":
@@ -411,7 +550,7 @@ export async function checkDisputeFix(disputeId: string, adminId: string, fixed:
   } else {
     await notifyPayout(p.expert_id, {
       title: `Your fix to “${title}” isn’t right yet`,
-      body: `${words ? `${words} ` : ""}If the learner’s bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card payment’s cost and the bank’s fees, charged to your card.`,
+      body: `${words ? `${words} ` : ""}If the learner’s bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card processing fee and the bank’s fees, charged to your card.`,
       path: `/studio/looks/${p.ref_id}`,
       ref: p.id,
     });
@@ -436,7 +575,7 @@ export async function expireDisputeFixes() {
     const title = (await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", p.ref_id))?.title ?? "your tutorial";
     await notifyPayout(p.expert_id, {
       title: `“${title}” wasn’t fixed in time`,
-      body: `You had ${FIX_HOURS} hours to fix it. If the learner’s bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card payment’s cost and the bank’s fees, charged to your card.`,
+      body: `You had ${FIX_HOURS} hours to fix it. If the learner’s bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card processing fee and the bank’s fees, charged to your card.`,
       path: `/studio/looks/${p.ref_id}`,
       ref: p.id,
     });

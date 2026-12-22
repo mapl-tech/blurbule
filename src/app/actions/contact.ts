@@ -9,6 +9,7 @@ import { one, run, newId } from "@/lib/db";
 import { CONTACT_TOPICS, type ContactTopic } from "@/lib/contact";
 import { mailContactMessage } from "@/lib/mails";
 import { logEvent } from "@/lib/events";
+import { asTyped, formFields } from "@/lib/form-text";
 
 export type ContactState = { error?: string; fieldErrors?: Record<string, string>; sent?: { name: string; email: string } } | undefined;
 
@@ -31,7 +32,7 @@ const schema = z.object({
 export async function sendContactMessage(_prev: ContactState, formData: FormData): Promise<ContactState> {
   // People never see the "website" field, so anything in it came from a bot: look sent, save nothing.
   if (String(formData.get("website") ?? "")) return { sent: { name: "", email: "" } };
-  const parsed = schema.safeParse(Object.fromEntries(formData));
+  const parsed = schema.safeParse(formFields(formData));
   if (!parsed.success) {
     const fieldErrors: Record<string, string> = {};
     for (const i of parsed.error.issues) fieldErrors[String(i.path[0])] ??= i.message;
@@ -66,7 +67,7 @@ export async function sendTroubleJoining(bookingId: string, _prev: TroubleState,
   if (!user) return { error: "You’ve been logged out. Log in again, then send it." };
   const b = await one<{ user_id: string; expert_id: string }>("SELECT user_id, expert_id FROM bookings WHERE id = ?", bookingId);
   if (!b || (b.user_id !== user.id && b.expert_id !== user.id)) return { error: "This isn’t one of your sessions." };
-  const message = String(formData.get("message") ?? "").trim();
+  const message = asTyped(String(formData.get("message") ?? "")).trim();
   if (message.length < 10) return { error: "Tell us what’s happening: at least 10 characters." };
   if (message.length > 4000) return { error: "Keep it to 4,000 characters." };
   const recent = (await one<{ n: number }>(

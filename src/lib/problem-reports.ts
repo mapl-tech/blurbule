@@ -59,13 +59,16 @@ export async function reportDeadline(p: Payment): Promise<string | null> {
   if (p.status !== "paid" || !p.paid_at) return null;
   if (p.kind === "video") return reportWindowEnd(p.paid_at);
   if (p.kind !== "live") return null;
-  const b = await one<{ status: string; ends_at: string; expert_seen_at: string | null }>(
-    "SELECT status, ends_at, expert_seen_at FROM bookings WHERE id = ?",
+  const b = await one<{ status: string; ends_at: string; expert_seen_at: string | null; ended_at: string | null }>(
+    "SELECT status, ends_at, expert_seen_at, ended_at FROM bookings WHERE id = ?",
     p.ref_id,
   );
   if (!b || (b.status !== "completed" && b.status !== "no_show_user")) return null;
   return reportWindowEnd(sessionEnd(b));
 }
+
+/** Whether the learner has sent this payment's checklist (lib/learner-checks.ts). */
+const checkSent = async (paymentId: string) => !!(await one("SELECT 1 FROM learner_checks WHERE payment_id = ?", paymentId));
 
 export async function reportFor(paymentId: string) {
   return await one<ProblemReport>("SELECT * FROM problem_reports WHERE payment_id = ?", paymentId);
@@ -84,10 +87,14 @@ export async function reportStage(r: Pick<ProblemReport, "id" | "status">): Prom
 }
 
 /** Whether the learner can report a problem with this payment now. */
-export async function canReport(p: Payment, userId: string) {
+export async function canReport(p: Payment, userId: string, fromChecklist = false) {
   if (p.user_id !== userId || p.kind === "settle" || await reportFor(p.id)) return false;
   // Once the artist has been paid, it's too late: what's sent can't be taken back.
   if (p.transfer_ref && p.transfer_ref !== "none") return false;
+  // The learner's checklist is their say on it (the user, 2026-12-17: "the checklist is what determines if/when the artist
+  // gets paid, the learner cant report a problem after"). Sent with everything ticked, the artist is paid at once
+  // (lib/learner-checks.ts); with something not ticked, it's the report itself, made from the checklist.
+  if (!fromChecklist && await checkSent(p.id)) return false;
   const until = await reportDeadline(p);
   return !!until && until > nowIso();
 }
@@ -98,7 +105,10 @@ export async function reportProblem(paymentId: string, userId: string, reason: s
   if (!p || p.user_id !== userId) return { error: "We couldn’t find that payment." };
   if (p.kind === "settle") return { error: "There’s nothing to report on this payment." };
   if (await reportFor(p.id)) return { error: "You’ve already reported a problem with this. Our team will be in touch." };
-  if (!await canReport(p, userId)) {
+  // Made from their checklist: what they didn't tick (lib/learner-checks.ts). Otherwise, once that's sent, it's too late.
+  const fromChecklist = missed.length > 0;
+  if (!fromChecklist && await checkSent(p.id)) return { error: "You’ve sent its checklist, so it can’t be reported now. For anything else, use Contact us." };
+  if (!await canReport(p, userId, fromChecklist)) {
     return { error: `Problems can be reported for ${REPORT_HOURS} hours after you buy a tutorial, or after your session. For anything else, use Contact us.` };
   }
   const kind = p.kind === "video" ? "video" : "live";
@@ -117,7 +127,7 @@ export async function reportProblem(paymentId: string, userId: string, reason: s
   await Promise.all([
     notifyPayout(userId, {
       title: "We’ve got your report",
-      body: `Thanks for telling us about ${sale}. Our team will look into it and get back to you, usually within 2 working days. The artist isn’t paid for it until we have.`,
+      body: `Thanks for telling us about ${sale}. Our team will look into it and get back to you as soon as we can. The artist isn’t paid for it until we have.`,
       path: `/payments/${p.id}`,
     }),
     notifyPayout(p.expert_id, {
@@ -218,6 +228,9 @@ export async function decideReport(reportId: string, adminId: string | null, d: 
   const title = await lookTitle(p);
   const fix = await fixForReport(r.id);
   const fixing = !!fix;
+  // Only a fix the artist sent us with a new video, still open, is one "fixed" and checked when the artist is paid. A fix
+  // still being made, one they answered without a new video, or one whose time ran out: they hear it was looked into.
+  const fixed = !!fix && !fix.closed_at && !!fix.ready_at && !!fix.new_video;
   try {
     if (d.outcome === "refunded") {
       const res = await staffRefund(p.id, {
@@ -239,8 +252,10 @@ export async function decideReport(reportId: string, adminId: string | null, d: 
       "UPDATE problem_reports SET status = 'resolved', outcome = ?, fault = ?, note = ?, resolved_at = ?, resolved_by = ?, claimed_at = NULL WHERE id = ? AND status = 'open'",
       d.outcome, d.outcome === "refunded" ? d.fault : null, note || null, nowIso(), adminId, r.id,
     );
-    // Paid: it was right, or put right. Refunded: not fixed, or no answer in time (decided automatically).
-    if (fix) await closeFix(fix.id, d.outcome === "paid" ? "fixed" : adminId ? "not_fixed" : "missed");
+    // "fixed" only when the artist sent a fix with a new video and the artist is paid. Paid without one (nothing needed
+    // fixing after all, or a fix that never came) isn't a fix, so the case file mustn't say "fixed in time" (logic audit,
+    // 2026-12-18): it's "not_fixed", like a refund our team decides. No answer in time, decided automatically: "missed".
+    if (fix) await closeFix(fix.id, d.outcome === "paid" && fixed ? "fixed" : adminId ? "not_fixed" : "missed");
   } catch (err) {
     await release();
     throw err;
@@ -250,13 +265,13 @@ export async function decideReport(reportId: string, adminId: string | null, d: 
     adminId,
     "report_decided",
     d.outcome === "paid"
-      ? `${how}Problem report on ${what}: the artist is paid${fixing ? " (fixed)" : ""}`
+      ? `${how}Problem report on ${what}: the artist is paid${fixed ? " (fixed)" : ""}`
       : `${how}Problem report on ${what}: refunded ${formatUsd(d.amountCents)} (${d.fault === "artist" ? "the artist’s fault" : d.fault === "blurbule" ? "Blurbule covered it" : "nobody’s fault"})`,
     { type: "payment", id: p.id },
   );
   const words = note ? ` ${note}` : "";
   if (d.outcome === "paid") {
-    if (fixing) {
+    if (fixed) {
       await notifyPayout(r.user_id, {
         title: "The tutorial has been fixed",
         body: `${await firstName(p.expert_id, "The artist")} has fixed “${title ?? "the tutorial"}”, and we’ve checked it. Watch it again from your library.${words}`,
@@ -270,7 +285,7 @@ export async function decideReport(reportId: string, adminId: string | null, d: 
     if (await shareLeft(p.id) > 0) {
       await notifyPayout(p.expert_id, {
         title: "Your payment is no longer on hold",
-        body: fixing
+        body: fixed
           ? `We’ve checked your fix to “${title ?? "your tutorial"}”, and you’ll be paid for the sale as usual.${words}`
           : `Our team looked into the problem reported with ${sale}, and you’ll be paid for it as usual.${words}`,
         path: "/studio/earnings",

@@ -303,7 +303,7 @@ export function ReportDetails({ r, tz }: { r: ReportItem; tz: string }) {
               ) : r.stage === "missed" ? (
                 <p className="font-semibold">
                   The artist didn’t fix it by {when(r.fix.dueAt, tz)}. Nothing has been refunded: decide it below. The terms give the learner a full refund, with the
-                  artist paying the card payment’s cost.
+                  artist paying the card processing fee.
                 </p>
               ) : (
                 <p className="font-semibold">The artist has until {when(r.fix.dueAt, tz)} to fix it. If they don’t, we email you to decide, and the terms give the learner everything back.</p>

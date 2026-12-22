@@ -7,7 +7,7 @@
 
 /**
  * Blurbule's own clock (the user, 2026-12-13: "my time zone is EST"): the blog's weekly slot and post dates, and the months
- * the newsletter and round-up go by. Eastern Time, so it reads EST in winter and EDT in summer.
+ * the newsletter goes by. Eastern Time, so it reads EST in winter and EDT in summer.
  */
 export const TEAM_ZONE = "America/New_York";
 
@@ -175,7 +175,8 @@ export function zoneLabel(zone: string, at: Date = new Date()) {
   return `${offsetShort(off)} (${placeOf(zone)})`;
 }
 
-export type ZoneChoice = { value: string; label: string };
+/** places: a named zone's best-known places, shown under the picker once it's chosen. */
+export type ZoneChoice = { value: string; label: string; places?: string };
 
 /**
  * Every time zone for the picker: the named ones (EST, CET, IST…) and then every other place by its UTC offset, each
@@ -188,8 +189,10 @@ export function zoneChoices(): { named: ZoneChoice[]; other: ZoneChoice[] } {
   const now = new Date();
   const named = NAMED_ZONES.map((z) => {
     const off = offsetMinutes(z.id, now);
-    const label = z.id === "UTC" ? "UTC (Coordinated Universal Time)" : `${zoneAbbr(z.id, now)} (${z.name}): ${offsetShort(off)} · ${z.places}`;
-    return { value: z.id, label, off, sort: z.name };
+    // The user's format (2026-12-12: "PST (Pacific): UTC−8"). The places go under the picker, not in it: in the closed
+    // picker on a phone they cut the label off mid-word (design review, 2026-12-19).
+    const label = z.id === "UTC" ? "UTC (Coordinated Universal Time)" : `${zoneAbbr(z.id, now)} (${z.name}): ${offsetShort(off)}`;
+    return { value: z.id, label, places: z.id === "UTC" ? undefined : z.places, off, sort: z.name };
   });
   const all = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
   const other = all
@@ -199,7 +202,7 @@ export function zoneChoices(): { named: ZoneChoice[]; other: ZoneChoice[] } {
       return { value: id, label: `${offsetShort(off)} (${placeOf(id)})`, off, sort: placeOf(id) };
     });
   const order = (a: { off: number; sort: string }, b: { off: number; sort: string }) => a.off - b.off || a.sort.localeCompare(b.sort);
-  const strip = (l: { value: string; label: string }[]) => l.map(({ value, label }) => ({ value, label }));
+  const strip = (l: { value: string; label: string; places?: string }[]) => l.map(({ value, label, places }) => (places ? { value, label, places } : { value, label }));
   cache = { hour, named: strip(named.sort(order)), other: strip(other.sort(order)) };
   return cache;
 }

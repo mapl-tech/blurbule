@@ -87,7 +87,7 @@ If your crease is hidden most of the time, or you don't have one, the same eyes-
 
 ## Where Blurbule fits in
 
-On Blurbule, you're matched with makeup artists who share your eye shape, lids and other features, and you can book a recorded one-to-one live session where the look is done on the artist's own face while you ask questions. It's a lot easier to copy a fold you share.
+On Blurbule, you're matched with makeup artists who share your eye shape, lids and other features, and you can book a recorded one-to-one live session on a video call, where the look is done on the artist's face while you ask questions. It's a lot easier to copy a fold you share.
 
 ## References
 

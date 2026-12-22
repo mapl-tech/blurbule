@@ -5,18 +5,32 @@ import { useActionForm } from "./useActionForm";
 import { ChecklistBoxes, useTicks } from "./Checklists";
 import { clearSent, markSent } from "./FocusAfterSend";
 import { sendLearnerChecklist, type ProblemState } from "@/app/actions/problem-report";
-import { CHECKLIST_NOTE_MAX, LEARNER_RECORDING_CHECKLIST, LEARNER_SESSION_CHECKLIST, LEARNER_TUTORIAL_CHECKLIST } from "@/lib/checklist-items";
+import { CHECKLIST_NOTE_MAX, learnerSessionChecklist, learnerTutorialChecklist } from "@/lib/checklist-items";
 
 /**
  * A learner's checklist for a tutorial they bought or a session they had (lib/learner-checks.ts): they tick what was true.
  * Anything not ticked goes to our team as a problem, with their words on what was missing.
  */
-export function LearnerCheckForm({ paymentId, kind, recorded = false }: { paymentId: string; kind: "video" | "live"; recorded?: boolean }) {
+export function LearnerCheckForm({
+  paymentId,
+  kind,
+  recorded = false,
+  lookKind = null,
+}: {
+  paymentId: string;
+  kind: "video" | "live";
+  recorded?: boolean;
+  /** The kind of look bought or booked, which its 'complete' line names (lib/checklist-items.ts learnerTutorialChecklist). */
+  lookKind?: string | null;
+}) {
   const action = useMemo(() => sendLearnerChecklist.bind(null, paymentId), [paymentId]);
   const [state, onSubmit, pending] = useActionForm<ProblemState, FormData>(action, undefined);
   const [ticked, toggle] = useTicks();
   // A session the learner wasn't at is checked as its recording (the user, 2026-12-13).
-  const items = kind === "video" ? LEARNER_TUTORIAL_CHECKLIST : recorded ? LEARNER_RECORDING_CHECKLIST : LEARNER_SESSION_CHECKLIST;
+  const items = useMemo(
+    () => (kind === "video" ? learnerTutorialChecklist(lookKind) : learnerSessionChecklist(lookKind, recorded)),
+    [kind, recorded, lookKind],
+  );
   const missed = items.some((i) => !ticked.has(i.id));
   // Until they tick something or start telling us what was wrong, it's a checklist like any other; from then on, if any
   // aren't ticked, the button says where it's going. (An untouched form can't be sent: the note is needed.)
@@ -77,6 +91,14 @@ export function LearnerCheckForm({ paymentId, kind, recorded = false }: { paymen
           {ticked.size} of {items.length} ticked
         </p>
       </div>
+      {/* The checklist is the learner's say on it (the user, 2026-12-17): everything ticked pays the artist, and closes it; so
+          does its time running out ("if they dont respond in 72h, it is assumed there were no problems"). */}
+      {!toTeam && (
+        <p className="-mt-2 text-small text-ink-2">
+          When you send it with everything ticked, or if you don’t send it in time, the artist is paid, and you can’t report a problem with this{" "}
+          {kind === "video" ? "tutorial" : "session"} later.
+        </p>
+      )}
     </form>
   );
 }

@@ -24,8 +24,9 @@ export const SITE_GROUPS: SiteGroup[] = [
     id: "artists",
     title: "For makeup artists",
     links: [
-      { href: "/signup?role=expert", label: "Start teaching", note: "Create your artist account" },
-      { href: "/#teach", label: "Why teach here", note: "Reach learners who share your features" },
+      // "Start teaching" opens the artists' own page, which has the sign-up on it (the user, 2026-12-20: “Clicking start your teaching takes you to sign up page for artist, it needs to link to a landing page for artists”).
+      { href: "/for-artists", label: "Start teaching", note: "What you earn and how it works" },
+      { href: "/faq#artists", label: "Artist questions", note: "Fees, payouts and look spots" },
     ],
   },
   {
@@ -38,4 +39,17 @@ export const SITE_GROUPS: SiteGroup[] = [
       { href: "/contact", label: "Contact us", note: "Send a message and we’ll reply by email" },
     ],
   },
+];
+
+export type SocialName = "Facebook" | "Instagram" | "TikTok";
+/**
+ * Blurbule's social accounts, in the order the user named them (2026-12-20: "add facebook, instagram, and tiktok"), shown
+ * in the footer (components/SocialLinks.tsx). The addresses below are PLACEHOLDERS until the user gives the real ones:
+ * `confirmed: false` keeps each out of every build, so only the preview (next dev) shows it. Set the address the user
+ * gives and `confirmed: true`.
+ */
+export const SOCIAL_LINKS: { name: SocialName; url: string; confirmed: boolean }[] = [
+  { name: "Facebook", url: "https://www.facebook.com/", confirmed: false },
+  { name: "Instagram", url: "https://www.instagram.com/", confirmed: false },
+  { name: "TikTok", url: "https://www.tiktok.com/", confirmed: false },
 ];

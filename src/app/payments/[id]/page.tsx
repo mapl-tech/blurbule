@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { one, nowIso } from "@/lib/db";
-import { formatDay, learnerPayment, paymentHref, paymentState, paymentWhat } from "@/lib/learner-payments";
+import { costLines, formatDay, learnerPayment, paymentHref, paymentLine, paymentWhat } from "@/lib/learner-payments";
 import { formatUsd } from "@/lib/money";
 import { getPayment, refundOwed } from "@/lib/payments";
 import { reportDeadline } from "@/lib/problem-reports";
@@ -13,25 +13,34 @@ import { ProductRow } from "@/components/ProductList";
 import { getSnapshot } from "@/lib/snapshots";
 import { PrintButton } from "@/components/PrintButton";
 import { lengthWords } from "@/lib/booking-rules";
-import { receiptTax, taxLabel } from "@/lib/sales-tax";
+import { provincialLabel, receiptTax, taxLabel } from "@/lib/sales-tax";
+import { artistTaxNumberFor } from "@/lib/tax";
+import { orderNumber } from "@/lib/order-number";
 
 export const metadata = { title: "Receipt" };
 
-/** One payment's receipt: what it was for, what was paid (the all-in price), and any refund. */
+/**
+ * One payment's receipt: what it was for, what was paid (itemised: learner-payments.costLines), and any refund, or what their bank took back
+ * when they disputed it. Or, for what they owed Blurbule after a bank dispute, what that was and the card fee added.
+ */
 async function Receipt({ params }: { params: PageProps<"/payments/[id]">["params"] }) {
   const { id } = await params;
   const user = await requireUser(undefined, `/payments/${id}`);
   const p = await learnerPayment(user.id, id);
   if (!p) notFound();
-  const state = paymentState(p);
+  const settle = p.kind === "settle";
+  const href = paymentHref(p);
   const session = p.kind === "live" ? await one<{ status: string }>("SELECT status FROM bookings WHERE id = ?", p.ref_id) : undefined;
   // Neither of them joined (or the learner said they couldn't make it and the artist didn't join): what's kept is our
-  // card and service fees, not a cancellation fee.
+  // card and platform fees, not a cancellation fee.
   const missed = session?.status === "no_show_both";
+  // A learner who cancelled within 24 hours paid the late cancellation fee, as the session page and its email name it.
+  const late = session?.status === "cancelled_by_user_late";
   // The look as it was when they paid, kept if its artist has changed it since (lib/snapshots.ts; the user, 2026-12-15,
-  // after Etsy). A session's products come once the artist has confirmed it, as on its page; a tutorial's at once.
+  // after Etsy). A session's products come once it's over, as on its page (the user, 2026-12-17: "Learners see a live
+  // session's products once it's over"); a tutorial's at once.
   const snap = await getSnapshot(p.snapshot_id);
-  const productsShown = p.kind === "video" || ["confirmed", "completed", "no_show_user"].includes(session?.status ?? "");
+  const productsShown = p.kind === "video" || ["completed", "no_show_user"].includes(session?.status ?? "");
   // A refund Stripe hasn't taken yet (payments.refundPayment): it's tried again until it does, and shown as refunded then.
   const owed = await refundOwed(p.id);
   // The learner's checklist, and reporting a problem (components/LearnerCheckSection.tsx): within 72 hours of buying a
@@ -42,22 +51,57 @@ async function Receipt({ params }: { params: PageProps<"/payments/[id]">["params
     p.kind === "live" && !until && (payment.status === "paid" || payment.status === "authorized") && !!p.session_starts && p.session_starts > nowIso();
   // GST/HST, when any was charged (lib/sales-tax.ts), with who sold it; and what of it went back with a refund (a credit note).
   const tax = receiptTax(payment);
-  const artistGst = tax?.artistTaxCents
-    ? (await one<{ gst_number: string | null }>("SELECT gst_number FROM tax_profiles WHERE expert_id = ?", payment.expert_id))?.gst_number
-    : null;
-  const taxBack = tax ? Number((await one<{ c: number }>("SELECT COALESCE(SUM(tax_cents), 0) AS c FROM refunds WHERE payment_id = ?", p.id))!.c) : 0;
+  // The artist's number as it was at the sale, not as it is now (lib/tax.ts artistTaxNumberFor).
+  const artistGst = tax?.artistTaxCents ? await artistTaxNumberFor(payment) : null;
+  const back = tax
+    ? (await one<{ c: number; a: number; pt: number }>(
+        "SELECT COALESCE(SUM(tax_cents), 0) AS c, COALESCE(SUM(artist_tax_cents), 0) AS a, COALESCE(SUM(ptax_cents), 0) AS pt FROM refunds WHERE payment_id = ?",
+        p.id,
+      ))!
+    : { c: 0, a: 0, pt: 0 };
+  // Our tax that went back, GST/HST and the province's own (QST, PST or RST) apart.
+  const ptaxBack = Number(back.pt);
+  const taxBack = Number(back.c) - ptaxBack;
+  // A registered artist's own GST/HST that went back with their share (option B).
+  const artistTaxBack = Number(back.a);
+  const taxName = payment.tax_province ? taxLabel(payment.tax_province) : "GST/HST";
+  const ours = [
+    taxBack > 0 ? `${formatUsd(taxBack)} of ${artistTaxBack > 0 ? "our " : ""}${taxName}` : null,
+    ptaxBack > 0 && tax?.provincial ? `${formatUsd(ptaxBack)} of ${tax.provincial.label}` : null,
+  ].filter(Boolean);
+  // A refund our team made by hand, which keeps nothing on purpose; else a session's refund that kept a fee (a
+  // cancellation, or the fees kept when nobody joined): it gave back all the tax the learner paid, and the fee has our
+  // tax in it at the same rates (payments.keptFeeTax; the user, 2026-12-20), so this receipt is the credit note for the
+  // one and says what's in the other.
+  const byTeam = !!(await one("SELECT 1 FROM refunds WHERE payment_id = ? AND admin_id IS NOT NULL", p.id));
+  const feeKept = p.kind === "live" && !byTeam && p.refunded_cents > 0 && p.refunded_cents < p.total_cents;
+  const keptGst = feeKept ? payment.tax_cents - payment.ptax_cents - taxBack : 0;
+  const keptPtax = feeKept ? payment.ptax_cents - ptaxBack : 0;
+  const ownTaxName = `${payment.tax_artist_cents > 0 ? "our " : ""}${taxName}`;
+  const provincial = payment.tax_province ? provincialLabel(payment.tax_province, payment.ptax_name) : "provincial sales tax";
+  const paidTax = [
+    payment.tax_artist_cents > 0 ? `${formatUsd(payment.tax_artist_cents)} of ${p.artist}’s ${taxName}` : null,
+    payment.tax_cents - payment.ptax_cents > 0 ? `${formatUsd(payment.tax_cents - payment.ptax_cents)} of ${ownTaxName}` : null,
+    payment.ptax_cents > 0 ? `${formatUsd(payment.ptax_cents)} of ${provincial}` : null,
+  ].filter(Boolean);
+  const keptTax = [
+    keptGst > 0 ? `${formatUsd(keptGst)} of ${ownTaxName}` : null,
+    keptPtax > 0 ? `${formatUsd(keptPtax)} of ${provincial}` : null,
+  ].filter(Boolean);
 
   return (
     <div className="container-page max-w-[40rem] pt-8 md:pt-12">
       <BackLink href="/payments">Payments</BackLink>
-      <h1 className="display display-3 text-ink">Receipt</h1>
-      <p className="mt-2 text-ink-2">
-        {p.kind === "video" ? "Tutorial" : "Live session"} with {p.artist}, paid{" "}
-        {formatDay(p.paid_at ?? p.created_at, user.timezone)}
-      </p>
+      <h1 className="display display-2 text-ink">Receipt</h1>
+      <p className="mt-2 text-ink-2">{paymentLine(p, user.timezone)}</p>
 
       <div className="card mt-8 p-6 md:p-8">
-        <p className="display display-4 text-ink">{paymentWhat(p)}</p>
+        <p className="display display-4 text-ink [overflow-wrap:anywhere]">{paymentWhat(p)}</p>
+        {settle && (
+          <p className="mt-1 text-small text-ink-2">
+            After a bank dispute that wasn’t the artist’s fault or ours. It’s settled, so you can unlock tutorials and book sessions again.
+          </p>
+        )}
         {p.kind === "live" && p.session_starts && (
           <p className="mt-1 text-small text-ink-2">
             {formatWhen(p.session_starts, user.timezone)}
@@ -66,12 +110,11 @@ async function Receipt({ params }: { params: PageProps<"/payments/[id]">["params
         )}
         {snap ? (
           <div className="mt-5 flex flex-wrap items-start gap-x-5 gap-y-3">
-            <div className="w-44 shrink-0">
-              <BeforeAfter before={snap.photo_before} after={snap.photo_front} name={p.artist} size="sm" />
+            <div className="w-36 shrink-0">
+              <BeforeAfter before={snap.photo_before} after={snap.photo_front} name={p.artist} size="sm" sizes="144px" />
             </div>
             <div className="min-w-0 flex-1 basis-[12rem] text-small text-ink-2">
-              {p.kind === "live" ? <p className="font-semibold text-ink">{snap.title}</p> : null}
-              <p className={p.kind === "live" ? "mt-1" : undefined}>
+              <p>
                 {p.kind === "video"
                   ? "The look as it was when you bought it."
                   : `The look as it was when you booked it. It’s the one ${p.artist} teaches you, even if they change it later.`}
@@ -79,34 +122,43 @@ async function Receipt({ params }: { params: PageProps<"/payments/[id]">["params
             </div>
           </div>
         ) : null}
+        {/* Itemised as checkout and the Payments drop-down itemise it (learner-payments.costLines; the user, 2026-12-19: "yes",
+            receipts itemised rather than the all-in price): the price, the platform and processing fees, a subtotal, the taxes. */}
         <dl className="receipt mt-6">
-          <div>
-            <dt>{p.kind === "video" ? "Tutorial" : "Session"}</dt>
-            <dd>{formatUsd(tax ? tax.beforeTaxCents : p.total_cents)}</dd>
-          </div>
-          {tax && tax.taxCents > 0 ? (
-            <div>
-              <dt>{tax.label}</dt>
-              <dd>{formatUsd(tax.taxCents)}</dd>
+          {costLines(p).map((l) => (
+            <div key={l.label} className={l.total ? "receipt-total" : undefined}>
+              <dt>{l.label}</dt>
+              <dd>{formatUsd(l.cents)}</dd>
             </div>
-          ) : null}
-          <div className="receipt-total">
-            <dt>You paid</dt>
-            <dd>{formatUsd(p.total_cents)}</dd>
-          </div>
+          ))}
         </dl>
-        {state.refunded && (
+        {p.bank_taken_cents > 0 ? (
+          <p className="notice notice-info mt-5">
+            Your bank took {formatUsd(p.bank_taken_cents)} of this payment back when you disputed it.
+          </p>
+        ) : p.bank_disputing ? (
+          <p className="notice notice-info mt-5" role="status">
+            You’ve disputed this payment with your bank. This receipt shows what they decide.
+          </p>
+        ) : null}
+        {p.refunded_cents > 0 && (
           <p className="notice notice-success mt-5">
-            {state.label === "Refunded"
+            {p.refunded_cents >= p.total_cents
               ? `Refunded in full: ${formatUsd(p.refunded_cents)}`
-              : await one("SELECT 1 FROM refunds WHERE payment_id = ? AND admin_id IS NOT NULL", p.id)
+              : byTeam
                 ? `Refunded: ${formatUsd(p.refunded_cents)}`
                 : missed
-                  ? `Refunded: ${formatUsd(p.refunded_cents)}, what you paid less the ${formatUsd(p.total_cents - p.refunded_cents)} card processing fee and service fee`
-                  : `Refunded: ${formatUsd(p.refunded_cents)}, what you paid less the ${formatUsd(p.total_cents - p.refunded_cents)} cancellation fee`}
+                  ? `Refunded: ${formatUsd(p.refunded_cents)}, what you paid less the ${formatUsd(p.total_cents - p.refunded_cents)} card processing fee and platform fee${keptTax.length > 0 ? ", with the tax on them" : ""}`
+                  : `Refunded: ${formatUsd(p.refunded_cents)}, what you paid less the ${formatUsd(p.total_cents - p.refunded_cents)} ${late ? "late " : ""}cancellation fee`}
             {p.refunded_at ? `, on ${formatDay(p.refunded_at, user.timezone)}.` : "."} It goes back to the card you paid with, and can
             take 5 to 10 working days to show.
-            {taxBack > 0 ? ` It includes ${formatUsd(taxBack)} of ${payment.tax_province ? taxLabel(payment.tax_province) : "GST/HST"}: this receipt is also your credit note for it.` : null}
+            {feeKept && paidTax.length > 0
+              ? ` This receipt is also your credit note for all the tax you paid: ${paidTax.join(" and ")}.${keptTax.length > 0 ? ` The ${missed ? "fees" : "fee"} kept ${missed ? "have" : "has"} ${keptTax.join(" and ")} in ${missed ? "them" : "it"}.` : ""}`
+              : artistTaxBack > 0 || ours.length > 0
+                ? ` It includes ${[artistTaxBack > 0 ? `${formatUsd(artistTaxBack)} of ${p.artist}’s ${taxName}` : null, ...ours]
+                    .filter(Boolean)
+                    .join(" and ")}: this receipt is also your credit note for ${artistTaxBack > 0 && ours.length > 0 || ours.length > 1 ? "them" : "it"}.`
+                : null}
           </p>
         )}
         {owed && (
@@ -129,25 +181,28 @@ async function Receipt({ params }: { params: PageProps<"/payments/[id]">["params
         ) : null}
         {tax ? (
           <p className="mt-6 text-small text-ink-2">
-            Sold by {tax.seller}, to {user.name}.
             {tax.artistTaxCents > 0
-              ? ` ${p.artist}’s price includes their own GST/HST, ${formatUsd(tax.artistTaxCents)}${artistGst ? ` (registration number ${artistGst})` : ""}.`
-              : null}
+              ? `${p.artist} sells the ${p.kind === "video" ? "tutorial" : "session"} and charges their own GST/HST${artistGst ? `, registration number ${artistGst}` : ""}. Our fees are charged by ${tax.seller}, to ${user.name}.`
+              : `Sold by ${tax.seller}, to ${user.name}.`}
           </p>
         ) : null}
+        {/* Every receipt says how and when it was paid (the user, 2026-12-15: the payment terms a receipt of $500 or more needs). */}
         <p className={tax ? "mt-2 text-small text-ink-2" : "mt-6 text-small text-ink-2"}>
-          Receipt number <span className="font-semibold text-ink [overflow-wrap:anywhere]">{p.id}</span>
-          {p.provider === "test" ? ". Paid in test mode: no real money moved." : p.provider === "paypal" ? ". Paid with PayPal." : "."}
+          Order number <span className="font-semibold text-ink">{orderNumber(p.id)}</span>. Paid in full by card on{" "}
+          {formatDay(p.paid_at ?? p.created_at, user.timezone)}.
+          {p.provider === "test" ? " In test mode: no real money moved." : null}
         </p>
       </div>
 
       <div className="mt-6 flex flex-wrap items-center gap-3">
-        <Link href={paymentHref(p)} className="btn btn-secondary">
-          {p.kind === "video" ? "Open the tutorial" : "Open the session"}
-        </Link>
+        {href && (
+          <Link href={href} className="btn btn-secondary">
+            {p.kind === "video" ? "Open the tutorial" : "Open the session"}
+          </Link>
+        )}
         <PrintButton />
       </div>
-      <LearnerCheckSection payment={payment} userId={user.id} timezone={user.timezone} where="receipt" upcoming={upcoming} />
+      {!settle && <LearnerCheckSection payment={payment} userId={user.id} timezone={user.timezone} where="receipt" upcoming={upcoming} />}
     </div>
   );
 }

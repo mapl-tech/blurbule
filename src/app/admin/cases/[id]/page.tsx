@@ -82,7 +82,7 @@ function Timeline({ cf, tz }: { cf: CaseFile; tz: string }) {
       {cf.timeline.length === 0 ? (
         <p className="mt-5 border-y border-line py-5 text-small text-ink-2">Nothing recorded yet.</p>
       ) : (
-        <ol className="mt-5 border-l-2 border-line pl-5">
+        <ol role="list" className="mt-5 border-l-2 border-line pl-5">
           {/* Newest first (the user, 2026-12-13): the case file keeps it oldest first, so this is its mirror image. */}
           {[...cf.timeline].reverse().map((e, i) => (
             <li key={i} className="relative pb-5 last:pb-0">
@@ -123,7 +123,7 @@ async function Case({ params }: { params: PageProps<"/admin/cases/[id]">["params
       </Link>
       <header className="mt-4 flex flex-wrap items-start justify-between gap-x-8 gap-y-3">
         <div className="min-w-0">
-          <h2 className="display display-3 text-ink">{cf.title}</h2>
+          <h1 className="display display-3 text-ink">{cf.title}</h1>
           <p className="mt-2 text-ink-2">
             Everything about this {cf.kind === "live" ? "session" : "sale"} in one place: who, the money, what was agreed, what each of them
             did and was told, and the evidence. Decide from here, and add a note for the records.
@@ -225,6 +225,15 @@ async function Case({ params }: { params: PageProps<"/admin/cases/[id]">["params
                 Money
               </h3>
               <Facts rows={cf.money} />
+            </section>
+          )}
+          {cf.joining.length > 0 && (
+            // When it was meant to start and when each of them came in (the user, 2026-12-19), in the admin's time zone.
+            <section className="card p-5" aria-labelledby="joining-h">
+              <h3 id="joining-h" className="font-semibold text-ink">
+                Joining the room
+              </h3>
+              <Facts rows={cf.joining} />
             </section>
           )}
           <section className="card p-5" aria-labelledby="agreed-h">

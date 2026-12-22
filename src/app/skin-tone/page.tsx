@@ -6,17 +6,20 @@ import { getCurrentUser, profileSide } from "@/lib/auth";
 import { getFaceProfile } from "@/lib/queries";
 import { SkinToneFinder, type FinderAccount } from "@/components/SkinToneFinder";
 
-export const metadata = { title: "Find your skin tone" };
+export const metadata = { title: "Find your shade" };
 
 export default function SkinTonePage(props: PageProps<"/skin-tone">) {
   return (
-    <div className="container-page pt-8 pb-16 md:pt-14 md:pb-24">
+    // No bottom padding of its own: the 96px every page ends with is the space above the footer.
+    <div className="container-page pt-8 md:pt-14">
       <header className="max-w-[44rem]">
+        {/* The words in the skin gradient the home page's "fair to very deep" wears, not the coral one: on a page about
+            shade, one quiet accent (the user, 2026-12-20: "award winning and not distracting"). */}
         <h1 className="display display-2 text-ink">
-          What&apos;s <span className="grad-words">your shade</span>?
+          What’s <span className="grad-words grad-words-skin">your shade</span>?
         </h1>
         <p className="lede mt-4">
-          Add a photo and we&apos;ll find it, or pick it yourself. Skin tone counts most when we match you with artists.
+          Add a photo and we’ll find it, or pick it yourself. Skin tone counts most when we match you with artists.
         </p>
       </header>
       <Suspense fallback={<FinderSkeleton />}>
@@ -51,10 +54,10 @@ async function Finder({ searchParams }: { searchParams: PageProps<"/skin-tone">[
  */
 function MoreThanShade({ shades, matched }: { shades: number[]; matched: boolean }) {
   return (
-    <div className="mt-16 flex flex-col items-start gap-5 border-t border-line pt-10 md:mt-20 md:flex-row md:items-end md:justify-between md:gap-12 md:pt-12">
+    <div className="sf-more">
       <div className="max-w-[38rem]">
         <h2 className="display display-3 text-ink">Your shade is just the start</h2>
-        <p className="mt-3 text-body text-ink-2">
+        <p className="mt-2 text-body text-ink-2">
           Matching also reads your eyelids, eye shape, face shape, lips, brows and more.
         </p>
       </div>
@@ -73,11 +76,13 @@ function MoreThanShade({ shades, matched }: { shades: number[]; matched: boolean
 
 function FinderSkeleton() {
   return (
-    <div className="mt-10 grid gap-12 md:mt-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,25rem)] lg:gap-14" aria-busy="true" aria-label="Loading">
-      <div className="min-h-[340px] animate-pulse rounded-[16px] bg-blush-100" />
-      <div className="flex flex-col gap-4">
-        <div className="h-5 w-32 animate-pulse rounded bg-blush-100" />
-        <div className="h-48 animate-pulse rounded-[14px] bg-blush-100" />
+    <div className="sf mt-10 md:mt-12" aria-busy="true" aria-label="Loading">
+      <div className="sf-panes">
+        <div className="sf-photo animate-pulse" />
+        <div className="sf-shades flex flex-col gap-4">
+          <div className="h-6 w-36 animate-pulse rounded-full bg-blush-100" />
+          <div className="h-40 animate-pulse rounded-[18px] bg-blush-100" />
+        </div>
       </div>
     </div>
   );

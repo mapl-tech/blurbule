@@ -92,7 +92,7 @@ export function PushToggle({ publicKey, variant = "settings" }: { publicKey: str
         {state === "denied" && (
           <p className="max-w-[30rem] text-small text-pretty text-ink-2">
             Notifications are blocked for this site, so new matches will wait on your Notifications page. To hear straight
-            away, allow them in your browser&apos;s site settings.
+            away, allow them in your browser’s site settings.
           </p>
         )}
         {state === "unsupported" && (
@@ -120,16 +120,19 @@ export function PushToggle({ publicKey, variant = "settings" }: { publicKey: str
         </div>
       )}
       {state === "off" && (
-        <button type="button" className="btn btn-secondary" onClick={turnOn} disabled={busy}>
-          {busy ? "Turning on…" : "Turn on notifications for this device"}
-        </button>
+        <div className="flex flex-col gap-1.5">
+          <button type="button" className="btn btn-secondary w-fit" onClick={turnOn} disabled={busy}>
+            {busy ? "Turning on…" : "Turn on notifications"}
+          </button>
+          <p className="text-label text-ink-2">Just for this device: each phone or computer has its own switch.</p>
+        </div>
       )}
       {state === "denied" && (
-        <p className="text-small text-ink-2">Notifications are blocked for this site. Allow them in your browser&apos;s site settings, then reload this page.</p>
+        <p className="text-small text-ink-2">Notifications are blocked for this site. Allow them in your browser’s site settings, then reload this page.</p>
       )}
       {state === "unsupported" && (
         <p className="text-small text-ink-2">
-          This browser can&apos;t show notifications. On an iPhone, add Blurbule to your Home Screen first (Share, then Add to
+          This browser can’t show notifications. On an iPhone, add Blurbule to your Home Screen first (Share, then Add to
           Home Screen) and open it from there.
         </p>
       )}

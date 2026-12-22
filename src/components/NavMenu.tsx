@@ -41,6 +41,9 @@ export function NavMenu({ label, align = "left", children }: { label: string; al
     <div
       ref={box}
       className="relative"
+      // Open: the page behind the header blurs (globals.css, [data-menu-veil]).
+      data-nav-menu
+      data-open={open || undefined}
       onBlur={(e) => {
         if (open && !box.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
       }}

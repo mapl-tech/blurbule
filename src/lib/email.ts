@@ -54,6 +54,13 @@ export type Message = {
 
 const REF_IN_LINK = /\/(?:sessions|payments|checkout)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
+/**
+ * The key in a one-use link (confirming an address, a new password, approving a big change, the newsletter). The links
+ * themselves are kept only hashed (email_tokens, confirmations), so the copy in email_log keeps the words, not the key.
+ */
+const LINK_KEY = /(\/(?:verify-email|reset-password)\/|[?&]token=)[A-Za-z0-9_-]{16,}/g;
+const withoutLinkKeys = (text: string) => text.replace(LINK_KEY, "$1…");
+
 export function emailProvider(): "resend" | "postmark" | "log" | null {
   const p = process.env.EMAIL_PROVIDER?.trim().toLowerCase();
   if ((p === "resend" || !p) && process.env.RESEND_API_KEY) return "resend";
@@ -89,7 +96,7 @@ function sender(provider: "resend" | "postmark", orders = false) {
     const name = from.includes("<") ? from.slice(0, from.indexOf("<")).trim() : "";
     return `${name || "Blurbule"} <${ORDERS_EMAIL}>`;
   }
-  return from || (provider === "resend" ? "Blurbule <onboarding@resend.dev>" : "Blurbule <hello@blurbule.example>");
+  return from || (provider === "resend" ? "Blurbule <onboarding@resend.dev>" : "Blurbule <hello@blurbule.com>");
 }
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -122,8 +129,9 @@ const LOGO_CID = "blurbule-logo";
  * preview shown on the site, such as the admin's newsletter preview).
  */
 export function renderEmailHtml(m: Message, logo: "inline" | "link" = "link") {
+  // A paragraph's own line breaks stay (a receipt's lines, a credit note's), as they do in the plain-text copy.
   const paragraphs = m.paragraphs
-    .map((t) => `<p style="margin:0 0 16px;font-size:16px;line-height:1.55;color:#3a1d19">${esc(t)}</p>`)
+    .map((t) => `<p style="margin:0 0 16px;font-size:16px;line-height:1.55;color:#3a1d19">${esc(t).replace(/\n/g, "<br>")}</p>`)
     .join("");
   const items = (m.items ?? [])
     .map(
@@ -189,7 +197,7 @@ export async function sendEmail(m: Message): Promise<boolean> {
       await run(
         `INSERT INTO email_log (id, to_email, user_id, subject, body, status, provider, ref_id, reminder_id, provider_id)
          VALUES (?, ?, (SELECT id FROM users WHERE email = ?), ?, ?, ?, ?, ?, ?, ?)`,
-        newId(), m.to, m.to, m.subject, toText(m).slice(0, 8000), !provider ? "not_sent" : ok ? "sent" : "failed", provider || null,
+        newId(), m.to, m.to, m.subject, withoutLinkKeys(toText(m)).slice(0, 8000), !provider ? "not_sent" : ok ? "sent" : "failed", provider || null,
         m.ref ?? REF_IN_LINK.exec(m.action?.url ?? "")?.[1] ?? null, m.reminder ?? null, id ?? null,
       );
     } catch (err) {

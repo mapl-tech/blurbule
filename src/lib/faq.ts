@@ -1,12 +1,13 @@
 /**
- * Every question on /faq, grouped by topic, in the order people tend to ask them. The home page shows six of these
- * (HOME_FAQ), so an answer is only ever written once. Each answer must match what the site really does and what the
+ * Every question on /faq, grouped by topic, in the order people tend to ask them; an answer is only ever written
+ * once (the home page's six moved back here alone, the user, 2026-12-20). Each answer must match what the site really does and what the
  * Terms and Privacy Policy say; change them together.
  */
 
 // Fees an artist might owe are named by their percentages, never in dollars (the user, 2026-12-15: "keep this simple,
 // it shouldnt have exact numbers, percentages and stuff are fine"); taken from the fee rules, so they always match.
-import { CANCEL_PERCENT, NO_SHOW_FEE_PERCENT } from "./booking-rules";
+import { CANCEL_PERCENT, LEARNER_SERVICE_PERCENT } from "./booking-rules";
+import { FREE_LOOKS, SPOT_BUNDLE_WORDS, SPOT_PRICE_WORDS } from "./look-spot-rules";
 
 export type FaqItem = {
   id: string;
@@ -76,7 +77,7 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "who-sees",
         q: "Who can see my photo?",
-        a: "Only you, and a few of our staff when their work needs it, such as helping you with your matches or looking into a report. Artists and other learners never see your photo or your results. Artists’ face profile photos stay private too: what you see are the before and after photos they take for each look.",
+        a: "It stays private: artists and other learners never see your photo or your results. Artists’ face profile photos stay private too: what you see are the before and after photos they take for each look.",
       },
       {
         id: "delete",
@@ -98,23 +99,23 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "unlock",
         q: "What do I get when I unlock a tutorial?",
-        a: "The artist’s video, with timestamps to jump between steps when the artist adds them, and a list of every product and shade used in the look. Some artists add captions too. You pay once, and the tutorial stays in your library to rewatch whenever you like.",
+        a: "The artist’s video, with timestamps to jump between steps when the artist adds them, and a list of every product and shade used in the look. Some artists add captions too. It plays uninterrupted, with no ads. You pay once, and the tutorial stays in your library to rewatch whenever you like.",
       },
       {
         id: "verified",
         q: "What does the Verified badge mean?",
-        a: "A learner who bought the tutorial ticked every item on their checklist after watching it, and reported no problem: the video plays all the way through, it’s in English with clear sound and a sharp picture, it shows the complete look from bare skin to finished, and every product is listed with its shade. Only video tutorials can have the badge. Verified tutorials are shown first on an artist’s page. Artists can’t pay for the badge, or for a better spot.",
+        a: "A learner who bought the tutorial ticked every item on their checklist after watching it and reported no problem, or our team checked it against the same checklist: the video plays all the way through, it’s in English with clear sound and a sharp picture, it shows the complete look from bare to finished, and every product is listed with its shade. Only video tutorials can have the badge. Verified tutorials are shown first on an artist’s page. Artists can pay for our team’s check, but only a tutorial that meets every item passes: nobody can buy the badge itself, or a better spot.",
       },
       {
         id: "tutorial-refund",
         q: "Can I get a refund on a tutorial?",
-        a: "A tutorial opens as soon as you’ve paid, so once it’s unlocked it can’t be cancelled for a refund. You agree to this before you pay. After you buy it, we send you its checklist: you have 72 hours to tick it and tell us if anything’s missing. Our team looks into what you told us before the artist is paid: they may ask the artist to fix the tutorial, or refund you.",
+        a: "A tutorial opens as soon as you’ve paid, so once it’s unlocked it can’t be cancelled for a refund. You agree to this before you pay. After you buy it, we send you its checklist: you have 72 hours to tick it and tell us if anything’s missing. Once it’s sent with everything ticked, or if you don’t send it within 72 hours, the artist is paid, and you can’t report a problem with the tutorial later. If something’s missing, our team looks into it before the artist is paid: they may ask the artist to fix the tutorial, or refund you. Tutorials and live sessions aren’t promised to be perfect: if one meets every item on its checklist, small mistakes aren’t refunded, and our team looks at every report case by case.",
         link: { href: "/terms#buying-tutorials", label: "Read the Terms" },
       },
       {
         id: "product-links",
         q: "Where do the product links go?",
-        a: "To online stores that sell the product. We check that each link goes to the product the artist named.",
+        a: "To online stores that sell the product. We check links against the product the artist named, and the ones we’ve confirmed show “Link verified”.",
       },
     ],
   },
@@ -125,12 +126,12 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "what-happens",
         q: "What happens in a live session?",
-        a: "You book a session for one of your artist’s looks, at its own length and price. They teach it in English, and the look is done on their own face, by them or by someone they work with, while you watch and ask questions as they go. Once they confirm, you get the look’s full product list, with shades and where to buy, so you can follow along. If the look takes longer than booked, they finish it anyway, at no extra cost to you. It’s recorded, so you can rewatch it from your library. Afterwards we send you its checklist, so you can tell us within 72 hours if anything was missing.",
+        a: "You book a session for one of your artist’s looks, at its own length and price. They teach it in English, one to one on a video call, and the look is done on their face, by them or by someone they work with, while you watch and ask questions as they go. Once the session is over, you get the look’s full product list, with shades and where to buy. If the look takes longer than booked, they finish it anyway, at no extra cost to you. Your artist records it, so you can rewatch it from your library. Afterwards we send you its checklist, so you can tell us within 72 hours if anything was missing. If you don’t send it by then, we take it that nothing was.",
       },
       {
         id: "cancel",
         q: "Can I cancel or move a live session?",
-        a: `Up to 24 hours before it starts, you can move it once, to one of your artist’s free times, or cancel for a fee of ${CANCEL_PERCENT}% of the session price, plus processing fees and any applicable taxes, and get the rest back. Within 24 hours it can’t be moved or cancelled: if you can’t make it, or don’t join within 15 minutes of the start, your artist records the session for you to watch, and there’s no refund. If your artist can’t make it, they can ask for the times you’re free and pick one, or cancel. If you’re not free at another time, your booked time stands, and it’s up to them to keep it or cancel it. If they cancel, you get all your money back. The same goes if they don’t show when you join. If neither of you joins, or you told them you couldn’t make it and they don’t join, the session doesn’t go ahead, and you get back what you paid less the card processing fee and the service fee.`,
+        a: `More than 24 hours before it starts, you can move it once, to one of your artist’s free times, or cancel and get back what you paid, less the ${LEARNER_SERVICE_PERCENT}% platform fee, the card processing fee and any applicable taxes on them. Within 24 hours it can’t be moved, but you can have your artist record the session for you to watch whenever you like, with no refund, or cancel and get back what you paid, less ${CANCEL_PERCENT}% of the session price, the card processing fee and any applicable taxes on them. If you don’t join within 15 minutes of the start, your artist records it for you, with no refund. If your artist can’t make it, they can ask for the times you’re free and pick one, or cancel. If you’re not free at another time, your booked time stands, and it’s up to them to keep it or cancel it. If they cancel, at any time, you get all your money back. The same goes if they don’t show when you join. If neither of you joins, or you asked for a recording and they don’t join, or nothing is recorded for you, the session doesn’t go ahead, and you get back what you paid, less the platform fee, the card processing fee and any applicable taxes on them.`,
       },
       {
         id: "charged",
@@ -156,7 +157,7 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "cost",
         q: "How much does it cost?",
-        a: "Seeing your matches is free. Each artist sets the price of their tutorials and live sessions, and you see the full price before you pay. If you live in Canada, GST/HST is added at checkout.",
+        a: "Seeing your matches is free. Each artist sets the price of their tutorials and live sessions. Prices include all platform and processing fees, and any applicable taxes are added at checkout.",
       },
       {
         id: "how-pay",
@@ -166,7 +167,12 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "subscription",
         q: "Is there a subscription?",
-        a: "No. You pay once for each tutorial you unlock and each live session you book, and nothing renews.",
+        a: `Not for learners: you pay once for each tutorial you unlock and each live session you book, and nothing renews. Artists publish their first ${FREE_LOOKS} looks for free, and pay ${SPOT_PRICE_WORDS} a month for each look above that, or less in bundles.`,
+      },
+      {
+        id: "ads",
+        q: "Are there ads?",
+        a: "No. Tutorials and live sessions play uninterrupted, with no ads, and so do their replays.",
       },
     ],
   },
@@ -177,23 +183,39 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "start-teaching",
         q: "I’m a makeup pro. How do I start teaching?",
-        a: "Create an artist account and fill in your profile: how long you’ve been doing makeup, your styles and a short bio. Then add your looks: full looks, or parts like an eye look or a lip combo. Teach each one as a video tutorial, live, or both, each with its own price, and save it as a draft until it’s ready. Only full looks are used to match you with learners. Tutorials are in English, with clear sound and a sharp picture from a good camera. A tutorial earns the Verified badge when a learner who bought it confirms it had everything, and Verified tutorials are listed first.",
-        link: { href: "/signup?role=expert", label: "Start teaching" },
+        a: "Create an artist account and fill in your profile: how long you’ve been doing makeup, your styles and a short bio. Then add your looks: full looks, or parts like an eye look or a lip combo. Teach each one as a video tutorial, live, or both, each with its own price, and save it as a draft until it’s ready. Only full looks are used to match you with learners. Tutorials are in English, with clear sound and a sharp picture from a good camera. A tutorial earns the Verified badge when a learner who bought it confirms it had everything, or when our team checks it and finds everything there. Verified tutorials are listed first.",
+        link: { href: "/for-artists", label: "Start teaching" },
+      },
+      {
+        // The user, 2026-12-18: "teach from the comfort of your home" / "make money straight from your couch", then "shouldnt be exact and redundant, use common sense and creativty": each place says it its own way.
+        id: "from-home",
+        q: "Do I need a studio?",
+        a: "No. Your living room will do nicely, couch included. Film your tutorials and join your live sessions wherever you like, as long as the picture is sharp and the sound is clear. For live sessions, you’ll also need a steady internet connection.",
       },
       {
         id: "own-face",
         q: "Do I have to do my own makeup?",
-        a: "No. Every look you sell, as a tutorial or live, must be done on your own face, the one in your face profile photo, because that’s what learners are matched on. You can apply the makeup yourself, or someone else can apply it on you.",
+        a: "No. Every look you sell, as a tutorial or live, must be done on your face, the one in your face profile photo, because that’s what learners are matched on. You can apply the makeup yourself, or someone else can apply it on you.",
       },
       {
         id: "earn",
         q: "How much do I earn?",
-        a: "You set your own prices. From each tutorial or live session you sell, we deduct a 10% service fee and your share of the card processing fee (the learner pays the other share), and any taxes that apply: if you live in Canada, GST/HST on our fees. The rest is what you earn. Wise’s fee comes off each transfer to you.",
+        a: "You set your own prices. From each tutorial or live session you sell, we deduct a 10% platform fee and your share of the card processing fee (the learner pays the other share), and any applicable taxes on our fees. The rest is what you earn. Wise’s fee comes off each transfer to you.",
       },
       {
         id: "payouts",
         q: "How do I get paid?",
-        a: `Through Wise, to a US bank account in your name, or to a Wise account if you don’t have a US bank account. Each sale is sent 72 hours after it (for a live session, after it ends and you’ve sent its checklist), unless the learner tells us something was wrong, and Wise’s fee comes off each transfer. A sale too small to cover the fee on its own goes with your next one. Before your first payout, and before you offer live sessions, you fill in your tax information on your Payouts page. To publish tutorials or offer live sessions, you also save a card on file there, for any fees you might owe: if you cancel a live session, a cancellation fee of ${CANCEL_PERCENT}% of the session price, plus processing fees, and if the learner joins a session and you don’t, a no-show fee of ${NO_SHOW_FEE_PERCENT}% of the session price, plus processing fees.`,
+        a: `Through Wise, to an account in your name. You choose where: a bank account, in your own currency, like Canadian dollars or euros, which Wise changes your earnings into at the mid-market rate (what arrives depends on the rate that day), or in US dollars at a US bank; or a Wise account, in US dollars, which may cost less than being paid in another currency. Each sale is sent once the learner sends its checklist with everything ticked, or 72 hours after it if they don’t send one (for a live session, once it’s over and you’ve sent your checklist too), unless the learner tells us something was wrong, and Wise’s fee comes off each transfer. A sale too small to cover the fee on its own goes with your next one. Fill in your tax information on your Payouts page too: until it’s in, learners can’t find your looks and we can’t pay you out. To publish tutorials or offer live sessions, you also save a card on file there, for anything you might owe: if you cancel a live session, the card processing fee that refunding the learner costs us and the cost of charging your card, or within 24 hours of it, a late cancellation fee of ${CANCEL_PERCENT}% of the price you set for the session, plus the card processing fee and what charging your card costs; if the learner joins a session and you don’t, a no-show fee, the same as a late cancellation fee; look spots, for your looks above the free 3; and our team’s check of a tutorial, when you ask for one. Any applicable taxes are added to each. Anything the card doesn’t cover comes off your future earnings.`,
+      },
+      {
+        id: "look-spots",
+        q: "Does it cost anything to list my looks?",
+        a: `Your first ${FREE_LOOKS} published looks are free, and a look you teach both as a tutorial and live counts as 2. Drafts are free: you can have one at a time, so publish or delete it to start another. Each look above 3 takes a look spot: ${SPOT_PRICE_WORDS} a month, or less in bundles (${SPOT_BUNDLE_WORDS}), charged to your card on file with the card processing fee and any applicable taxes. Any number costs the cheapest mix of bundles and single look spots. Look spots renew on the same date each month for each look above 3 you have then, and we remind you 3 days before. They aren’t refunded, used or not. To stop paying for a look, cancel its renewal on your Looks page: it stays until they renew, then it’s deleted. Learners who bought or booked it keep it. If a renewal can’t be charged, it’s owed, your newest looks above 3 are hidden until it’s paid, and they’re deleted if it’s still unpaid when the next month starts.`,
+      },
+      {
+        id: "team-check",
+        q: "Can your team check my tutorial for the Verified badge?",
+        a: "Yes. A Verified badge gives learners more confidence to buy your look, and you don’t have to wait for a learner’s checklist. Open a published tutorial in your studio and choose to have it checked: it’s $1.99, charged to your card on file with the card processing fee and any applicable taxes. Our team watches it and ticks the same checklist learners do. If every item is met, it gets the badge. If not, we tell you what to change, and check it again for free once you ask. While a check is waiting for us, or for your changes, learners’ checklists don’t give it the badge: only our check can. The badge goes with the video, so a new video needs its own check or a learner’s fully ticked checklist. A check isn’t refunded, even if you delete the look before it’s checked.",
       },
       {
         id: "running-over",
@@ -203,17 +225,17 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "change-look",
         q: "Can I change a look after someone buys or books it?",
-        a: "Yes, at any time: its name, photos, products and prices. Learners who’ve already bought or booked it keep it as it was when they paid, on their receipt, and in a live session you teach it the way they booked it. The session’s page shows you that version. A tutorial’s video can’t be replaced once it’s bought, unless our team asks you to fix it.",
+        a: "Yes, at any time: its name, photos, products and prices. Learners who’ve already bought or booked it keep it as it was when they paid, on their receipt, and in a live session you teach it the way they booked it. The session’s page shows you that version. You can put up a new tutorial video at any time too: learners who already bought it keep the video they bought, and new learners get the new one. A fix our team asks you for goes to everyone who bought the video being fixed.",
       },
       {
         id: "artist-face",
         q: "Who can see my face?",
-        a: "Your face profile photo is only for matching, so learners never see it, and only a few of our staff can open it, when their work needs it. Everyone who visits sees your skin tone, undertone, skin type and features, on your profile and next to your looks, and the before and after photos of each look you publish, so learners can see how close your face is to theirs. Your measurements aren’t shown.",
+        a: "Your face profile photo is only for matching, so learners never see it. Learners see your skin tone, undertone, skin type and features, on your profile and next to your looks, and the before and after photos of each look you publish, so they can see how close your face is to theirs. Someone who scans their face before making an account sees only their three closest matches: if you’re one of them, your first name and one look’s before and after photos. Your measurements aren’t shown.",
       },
       {
         id: "affiliate",
         q: "Can I use my own affiliate links?",
-        a: "No. Product links can’t earn you anything: affiliate, referral and discount codes are taken out, shortened and affiliate links are turned away, and links to a shop of your own aren’t allowed. We check that each link goes to the product you named.",
+        a: "No. We take any affiliate, referral or discount code out of your links for you, and shortened and affiliate links are turned away. You can link to your own online store, if that’s where you got the product. We check each link against the product you named, and learners see “Link verified” on the ones we’ve confirmed.",
       },
     ],
   },
@@ -235,11 +257,6 @@ export const FAQ_GROUPS: FaqGroup[] = [
     ],
   },
 ];
-
-/** The six the home page asks, in its order: the questions people have before they start. */
-const HOME_IDS = ["account", "photos", "how-matching", "cost", "cancel", "start-teaching"];
-
-export const HOME_FAQ: FaqItem[] = HOME_IDS.map((id) => FAQ_GROUPS.flatMap((g) => g.items).find((i) => i.id === id)!);
 
 /** The anchor a question opens at on /faq. */
 export const faqAnchor = (item: FaqItem) => `q-${item.id}`;

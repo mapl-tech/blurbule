@@ -165,7 +165,7 @@ async function AdminMessages({ searchParams }: { searchParams: PageProps<"/admin
             ))}
           </ul>
       )}
-          <div className="card mt-4 hidden overflow-x-auto lg:block">
+          <div className="relative card mt-4 hidden overflow-x-auto lg:block">
             <table className="w-full text-small">
               <thead className="border-b border-line text-left text-label text-ink-2">
                 <tr>

@@ -139,7 +139,7 @@ export function LegalContents({ items, variant }: { items: Item[]; variant: "rai
               onClick={() => fold.current?.removeAttribute("open")}
               className={
                 variant === "rail"
-                  ? `-ml-px flex min-h-10 items-center border-l-2 py-1.5 pl-4 text-small leading-snug transition-colors ${
+                  ? `-ml-px flex min-h-10 items-center border-l-2 py-1.5 pl-4 text-small leading-snug transition-colors focus-visible:[outline-offset:-3px] ${
                       on ? "border-transparent font-semibold text-ink" : "border-transparent text-ink-2 hover:border-line-strong hover:text-ink"
                     }`
                   : "flex min-h-11 items-center border-b border-line py-2 text-small text-ink-2 hover:text-ink"
@@ -191,7 +191,7 @@ export function LegalContents({ items, variant }: { items: Item[]; variant: "rai
           d.scrollIntoView({ block: "start" });
           d.querySelector("summary")?.focus({ preventScroll: true });
         }}
-        className="pinned-contents btn btn-sm fixed right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(var(--tabs-h)+max(1rem,var(--safe-b)))] z-30 border border-line-strong bg-card text-ink shadow-lift"
+        className="pinned-contents btn btn-sm fixed right-[max(1rem,env(safe-area-inset-right))] bottom-[max(1rem,env(safe-area-inset-bottom))] z-30 border border-line-strong bg-card text-ink shadow-lift"
       >
         <svg aria-hidden width="16" height="16" viewBox="0 0 16 16" className="text-rose-700">
           <path d="M3.5 10l4.5-4.5L12.5 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />

@@ -106,7 +106,7 @@ type Phase = "starting" | "live" | "taken" | "failed";
 
 /**
  * The camera in a window over the page, on a computer. The camera runs only while the window is open, and the picture
- * is mirrored, like a mirror; the photo it takes isn't, like a camera's. The photo is the middle of the picture at 4:5,
+ * is mirrored, like a mirror; the photo it takes isn't, like a camera's. The photo is the middle of the picture at 3:4 (a phone selfie's shape),
  * exactly what the window shows.
  */
 function CameraWindow({
@@ -183,8 +183,8 @@ function CameraWindow({
     const v = video.current;
     if (!v?.videoWidth) return;
     const { videoWidth: vw, videoHeight: vh } = v;
-    const sw = Math.min(vw, vh * 0.8);
-    const sh = Math.min(vh, vw / 0.8);
+    const sw = Math.min(vw, vh * 0.75);
+    const sh = Math.min(vh, vw / 0.75);
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(sw);
     canvas.height = Math.round(sh);
@@ -236,7 +236,7 @@ function CameraWindow({
       </div>
 
       {/* As tall as fits: the window never needs scrolling to reach its buttons. */}
-      <div className="relative mx-auto mt-3 aspect-[4/5] w-full max-w-[calc((100dvh-250px)*0.8)] overflow-hidden rounded-[20px] bg-blush-100">
+      <div className="relative mx-auto mt-3 aspect-[3/4] w-full max-w-[calc((100dvh-250px)*0.75)] overflow-hidden rounded-[20px] bg-blush-100">
         <video
           ref={video}
           muted

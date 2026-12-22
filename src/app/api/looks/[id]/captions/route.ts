@@ -1,5 +1,6 @@
 import { getCurrentUser } from "@/lib/auth";
 import { getLook, hasPurchased, lookTranscript } from "@/lib/queries";
+import { tutorialFor } from "@/lib/snapshots";
 
 /** Captions longer than this are split, so they fit two lines under the video. */
 const CUE_MAX = 84;
@@ -37,13 +38,15 @@ function cues(start: number, end: number, text: string) {
 }
 
 // The look's transcript as WebVTT captions, for the video player's captions menu. Only for people who can watch the
-// video: the artist, an admin, or a learner who unlocked the look.
+// video: the artist, an admin, or a learner who unlocked the look, who gets the captions of the video they bought (it
+// may have been replaced since: lib/snapshots.ts tutorialFor).
 export async function GET(_req: Request, ctx: RouteContext<"/api/looks/[id]/captions">) {
   const { id } = await ctx.params;
   const viewer = await getCurrentUser();
   const look = await getLook(id);
-  const allowed = !!look && !!viewer && (look.expert_id === viewer.id || viewer.role === "admin" || await hasPurchased(viewer.id, look.id));
-  const lines = allowed ? lookTranscript(look) : null;
+  const staff = !!look && !!viewer && (look.expert_id === viewer.id || viewer.role === "admin");
+  const bought = !!look && !!viewer && !staff && (await hasPurchased(viewer.id, look.id));
+  const lines = !look ? null : staff ? lookTranscript(look) : bought ? (await tutorialFor(viewer!.id, look)).transcript : null;
   if (!lines) return new Response("Not found", { status: 404 });
 
   let n = 0;

@@ -14,7 +14,7 @@ import { timeUp } from "./job-runs";
 // they should be notified on the site and by email to update their payment method"): the account they're paid into
 // (their bank sent a payout back, or Wise refused one), and the card for what they owe (declined, expired, expiring),
 // plus an account they haven't added while their earnings wait for one, or a card they haven't saved while they sell.
-// Each shows at the top of every Artist portal page (PaymentNote) and beside its form on the Payouts page, and is
+// Each shows under the title of every Artist portal page (PaymentNote) and beside its form on the Payouts page, and is
 // emailed once when it starts: a refused or returned payout and a declined card where they happen (payouts.ts,
 // payments.collectArtistDebt), a card's expiry and waiting earnings by checkPaymentDetails, run with the money jobs.
 // ---------------------------------------------------------------------------------------------
@@ -22,7 +22,7 @@ import { timeUp } from "./job-runs";
 export type PaymentIssue = {
   key:
     | "account-returned" | "account-refused" | "no-account" | "no-tax" | "tax-hold" | "tax-renew" | "tax-renew-soon"
-    | "card-declined" | "card-expired" | "card-expiring" | "no-card";
+    | "gst-limit" | "card-declined" | "card-expired" | "card-expiring" | "no-card";
   /** Which form on the Payouts page fixes it. */
   about: "account" | "tax" | "card";
   title: string;
@@ -32,6 +32,12 @@ export type PaymentIssue = {
   /** Payouts or charges are stopped until it's fixed; otherwise a heads-up. */
   urgent: boolean;
 };
+
+/**
+ * The account we pay an artist into (about: "account"): missing, or a payout it sent back. Not on their Looks page,
+ * where only what stops publishing shows (the user, 2026-12-20: its reminder taken off that page).
+ */
+export const ACCOUNT_ISSUES: readonly PaymentIssue["key"][] = ["no-account", "account-returned", "account-refused"];
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -75,6 +81,50 @@ const selling = async (expertId: string) =>
     expertId,
   );
 
+/**
+ * Canada's small-supplier limit (Excise Tax Act 148): past C$30,000 of sales in a calendar quarter, or over four in a
+ * row, a business must register for GST/HST. An artist living in Canada who says they aren't registered is told when
+ * their Blurbule sales pass it (the user, 2026-12-15: "yes"): a reminder, as only their sales here are known to us.
+ */
+const SMALL_SUPPLIER_CAD = 30_000;
+/**
+ * Canadian dollars to the US dollar for that limit: near recent rates, so the reminder says "about". The tax reports take
+ * the year's own rate, typed in; a reminder doesn't need it to the cent.
+ */
+const CAD_PER_USD = 1.4;
+
+/** The start of the calendar quarter three before this one (UTC): with this one, the four quarters the limit counts. */
+export function fourQuartersFrom(now = new Date()) {
+  return new Date(Date.UTC(now.getUTCFullYear(), Math.floor(now.getUTCMonth() / 3) * 3 - 9, 1)).toISOString();
+}
+
+/**
+ * An artist's sales on Blurbule since `from`, in cents (US dollars): their prices on what learners paid for, less the
+ * part of each refunded, without GST/HST or our fees. Sales to learners outside Canada count too, as the limit counts them.
+ */
+export async function salesSince(expertId: string, from: string) {
+  const rows = await all<{ price: number; pre: number; back: number }>(
+    `SELECT p.price_cents AS price, p.total_cents - COALESCE(p.tax_cents, 0) - COALESCE(p.tax_artist_cents, 0) AS pre,
+            COALESCE((SELECT SUM(r.amount_cents - COALESCE(r.tax_cents, 0) - COALESCE(r.artist_tax_cents, 0)) FROM refunds r WHERE r.payment_id = p.id), 0) AS back
+       FROM payments p WHERE p.expert_id = ? AND p.kind IN ('video','live') AND p.status IN ('paid','refunded') AND p.paid_at >= ?`,
+    expertId, from,
+  );
+  return rows.reduce((sum, r) => {
+    const pre = Number(r.pre);
+    return sum + (pre > 0 ? Math.round(Number(r.price) * Math.max(0, 1 - Number(r.back) / pre)) : 0);
+  }, 0);
+}
+
+/** Past the small-supplier limit on their Blurbule sales alone: an artist living in Canada, not registered for GST/HST. */
+async function pastSmallSupplierLimit(expertId: string, tax: { country: string; gst_number: string | null } | null | undefined, now = new Date()) {
+  if (!tax || tax.country !== "CA" || tax.gst_number) return false;
+  return (await salesSince(expertId, fourQuartersFrom(now))) * CAD_PER_USD >= SMALL_SUPPLIER_CAD * 100;
+}
+
+const GST_LIMIT_TITLE = "You may need to register for GST/HST";
+const GST_LIMIT_BODY =
+  "Your Blurbule sales over the last four calendar quarters come to about C$30,000 or more. Past C$30,000, Canada says you must register for GST/HST, and your sales elsewhere count too, so check with the Canada Revenue Agency or an accountant. Once you’re registered, add your GST/HST number to your tax information: learners in Canada then pay your GST/HST on top of your price.";
+
 // Each on its own tab of the Payouts page (the user, 2026-12-15).
 const ACCOUNT_HREF = "/studio/payouts?tab=account";
 const TAX_HREF = "/studio/payouts?tab=tax";
@@ -103,19 +153,24 @@ export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
         about: "account",
         urgent: true,
         title: "Add the account we pay you into",
-        body: `${formatUsd(waiting)} of your earnings is waiting for it. Add a US bank account, or a Wise account if you don’t have one.`,
+        body: `${formatUsd(waiting)} of your earnings is waiting for it. Add a bank account in your own currency, or a Wise account.`,
         href: ACCOUNT_HREF,
         cta: "Add your account",
       });
     }
   }
   // Their tax information on the current form (the user, 2026-12-15: the Seller Tax Information form, in place of the
-  // W-9 and W-8BEN): payouts wait for it, and so do new live bookings.
+  // W-9 and W-8BEN): payouts wait for it, and until it's in learners can't find the artist or anything they sell (the
+  // user, 2026-12-15: "tutorials stop selling"; queries.VISIBLE).
   const tax = await taxProfile(expertId);
   if (!isCurrentTaxForm(tax)) {
     const waiting = await unsentShares(expertId);
-    const live = !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1", expertId);
-    if (waiting > 0 || live) {
+    const selling = !!await one(
+      `SELECT 1 FROM expert_profiles e WHERE e.user_id = ?
+          AND (e.live_enabled = 1 OR EXISTS (SELECT 1 FROM looks l WHERE l.expert_id = e.user_id AND l.status = 'published'))`,
+      expertId,
+    );
+    if (waiting > 0 || selling) {
       out.push({
         key: "no-tax",
         about: "tax",
@@ -124,13 +179,24 @@ export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
         body: [
           tax ? "We’ve changed our tax form, so the W-9 or W-8BEN you signed no longer counts." : "",
           waiting > 0 ? `${formatUsd(waiting)} of your earnings is waiting for it.` : "",
-          live ? "New live-session bookings wait for it too." : "",
+          selling ? "Until it’s in, learners can’t find your looks or book you." : "",
           "It takes a few minutes.",
         ].filter(Boolean).join(" "),
         href: TAX_HREF,
         cta: "Add your tax information",
       });
     }
+  }
+  if (isCurrentTaxForm(tax) && await pastSmallSupplierLimit(expertId, tax)) {
+    out.push({
+      key: "gst-limit",
+      about: "tax",
+      urgent: false,
+      title: GST_LIMIT_TITLE,
+      body: GST_LIMIT_BODY,
+      href: TAX_HREF,
+      cta: "Update your tax information",
+    });
   }
   const card = await artistCard(expertId);
   if (card) {
@@ -174,7 +240,7 @@ export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
       about: "card",
       urgent: true,
       title: "Add a card on file",
-      body: "It’s only charged if you owe Blurbule something, like a fee for cancelling a live session. Until you add one, learners can’t book new live sessions with you and you can’t publish looks.",
+      body: "It’s charged for any look spots or team checks you pay for, and anything you owe Blurbule. Until you add one, learners can’t book new live sessions with you and you can’t publish looks.",
       href: CARD_HREF,
       cta: "Add a card",
     });
@@ -218,6 +284,23 @@ export async function checkPaymentDetails(now = new Date()) {
     );
     await forgetUnsent(reminder);
   }
+  // Past the small-supplier limit: emailed once a year at most while it lasts (their notice stays on the site meanwhile).
+  for (const t of await all<{ expert_id: string; country: string; gst_number: string | null }>(
+    `SELECT t.expert_id, t.country, t.gst_number FROM tax_profiles t JOIN expert_profiles e ON e.user_id = t.expert_id
+      WHERE t.form = 'seller' AND t.country = 'CA' AND t.gst_number IS NULL AND e.left_at IS NULL`,
+  )) {
+    if (timeUp()) break;
+    if (!(await pastSmallSupplierLimit(t.expert_id, t, now))) continue;
+    const reminder = await claimReminder({ kind: "gst_limit", refId: t.expert_id, userId: t.expert_id, step: String(now.getUTCFullYear()) });
+    if (!reminder) continue;
+    // Let go when nothing was emailed (an error on the way, say), so the next run sends it (logic audit 2026-12-18).
+    await notifyPayout(t.expert_id, {
+      title: GST_LIMIT_TITLE,
+      body: `${GST_LIMIT_BODY} You can add it on the Payouts page.`,
+      path: TAX_HREF,
+      reminder,
+    }).finally(() => forgetUnsent(reminder));
+  }
   const weekAgo = new Date(now.getTime() - 7 * 86_400_000).toISOString();
   for (const a of await all<{ expert_id: string }>(
     `SELECT DISTINCT p.expert_id FROM payments p JOIN expert_profiles e ON e.user_id = p.expert_id
@@ -239,9 +322,9 @@ export async function checkPaymentDetails(now = new Date()) {
       reminder: reminder ?? undefined,
       title: `${formatUsd(cents)} is ready to send you`,
       body: !account && !tax
-        ? "Add the account we pay you into (a US bank account, or a Wise account if you don’t have one) and your tax information on the Payouts page. We’ll send it as soon as both are in."
+        ? "Add the account we pay you into (a bank account in your own currency, or a Wise account) and your tax information on the Payouts page. We’ll send it as soon as both are in."
         : !account
-          ? "Add the account we pay you into on the Payouts page: a US bank account, or a Wise account if you don’t have one. We’ll send it as soon as it’s there."
+          ? "Add the account we pay you into on the Payouts page: a bank account in your own currency, or a Wise account. We’ll send it as soon as it’s there."
           : "Fill in your tax information on the Payouts page. We’ll send it as soon as it’s in.",
       path: !account ? ACCOUNT_HREF : TAX_HREF,
     });

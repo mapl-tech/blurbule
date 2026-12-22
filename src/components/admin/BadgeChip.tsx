@@ -3,7 +3,8 @@ import { formatInZone } from "@/lib/zones";
 
 /*
  * Whether a tutorial has been awarded the Verified badge (lib/admin-checklists.ts verifiedBadgeState), in the same words
- * on every admin page: "Awarded", with when and whose checklist, or "Not awarded", with why. A last line says when an
+ * on every admin page: "Awarded", with when and whose checklist (or our team's check, lib/look-checks.ts), or "Not
+ * awarded", with why. A last line says when an
  * awarded badge isn't on show because the look isn't on sale as a tutorial. "Removed": our team took it off (the user,
  * 2026-12-13), with when, who and why. The words carry it;
  * the colour only backs them up.
@@ -20,7 +21,7 @@ export function BadgeChip({ b, tz }: { b: BadgeState; tz: string }) {
         {awarded ? "Awarded" : b.state === "removed" ? "Removed" : "Not awarded"}
       </span>
       <span className="text-tag text-ink-2">
-        {awarded ? `${date(b.at, tz)}, from ${b.learner}’s checklist` : b.state === "removed" ? `${date(b.at, tz)}, by ${b.by}` : b.why}
+        {awarded ? `${date(b.at, tz)}, from ${b.from}` : b.state === "removed" ? `${date(b.at, tz)}, by ${b.by}` : b.why}
       </span>
       {b.state === "removed" && b.note && (
         <span className="line-clamp-3 text-tag text-ink-2" title={b.note}>

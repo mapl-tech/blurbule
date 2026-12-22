@@ -3,7 +3,6 @@ import { Suspense } from "react";
 import { hasPassword, requireUser } from "@/lib/auth";
 import { pendingEmail } from "@/lib/account";
 import { CONFIRM_MINUTES, confirmedWithGoogle, googleConfigured, googleLinkOf, googleProblemText, googleStartHref } from "@/lib/google";
-import { logout } from "@/app/actions/auth";
 import { settleUp } from "@/app/actions/account";
 import { artistOwes } from "@/lib/payments";
 import { blockersFor, deleteChoices, deleteWords, type DeleteChoice } from "@/lib/profile-delete";
@@ -60,14 +59,9 @@ async function Account({ searchParams }: { searchParams: PageProps<"/account">["
 
   return (
     <div className="container-page flex max-w-[820px] flex-col gap-8 pt-8 md:pt-14">
-      <header className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4 pb-2">
-        <div>
-          <h1 className="display display-2 text-ink">Your account</h1>
-          <p className="lede mt-4">The backstage bits: your name, email address and password.</p>
-        </div>
-        <form action={logout}>
-          <button className="btn btn-secondary btn-sm">Log out</button>
-        </form>
+      <header className="pb-2">
+        <h1 className="display display-2 text-ink">Your account</h1>
+        <p className="lede mt-4">The backstage bits: your name, email address and password.</p>
       </header>
 
       {justDeleted && (

@@ -66,6 +66,7 @@ export function RefundForm({
   total,
   most,
   fee,
+  feeGst = 0,
   sent,
   video,
   noteLabel = "Your words to the learner (optional)",
@@ -77,6 +78,8 @@ export function RefundForm({
   total: number;
   most: number;
   fee: number;
+  /** The GST/HST on `fee` for an artist who lives in Canada. */
+  feeGst?: number;
   sent: boolean;
   video: boolean;
   noteLabel?: string;
@@ -92,6 +95,7 @@ export function RefundForm({
   const full = valid && cents >= left;
   const share = valid && fault === "artist" ? Math.min(cents, most) : 0;
   const cardFee = valid && fault === "artist" && full ? fee : 0;
+  const cardFeeGst = cardFee > 0 ? feeGst : 0;
   const blurbule = valid ? cents - share : 0;
   const radio = "mt-0.5 size-5 shrink-0 accent-[var(--rose-700)]";
   return (
@@ -145,7 +149,7 @@ export function RefundForm({
         ) : fault === "artist" ? (
           <>
             <p className="font-semibold">
-              The artist pays {usd(share + cardFee)}
+              The artist pays {usd(share + cardFee + cardFeeGst)}
               {sent ? ", charged to their card (or taken off their next payouts)" : ""}
             </p>
             <ul role="list" className="mt-1 flex flex-col gap-0.5 text-ink-2">
@@ -153,11 +157,14 @@ export function RefundForm({
                 {sent ? `${usd(share)} of the share they were sent, back from them` : `${usd(share)} of their share isn’t sent to them`}
               </li>
               {cardFee > 0 ? (
-                <li>{usd(cardFee)}, Stripe’s card fee, which isn’t given back on a refund</li>
+                <li>
+                  {usd(cardFee)}, the card processing fee, which isn’t given back on a refund
+                  {cardFeeGst > 0 ? `, and ${usd(cardFeeGst)} GST/HST on it, as they live in Canada` : ""}
+                </li>
               ) : (
-                <li>No card fee: that’s only on a full refund</li>
+                <li>No card processing fee: that’s only on a full refund</li>
               )}
-              {blurbule > 0 && <li>Blurbule covers the other {usd(blurbule)} (its service fees and the card processing)</li>}
+              {blurbule > 0 && <li>Blurbule covers the other {usd(blurbule)} (its platform fees and the card processing)</li>}
             </ul>
           </>
         ) : (

@@ -1,11 +1,10 @@
 import Image, { type StaticImageData } from "next/image";
 import type { CSSProperties } from "react";
-import type { MatchReason } from "@/lib/face";
 import { BrandLogo } from "@/components/Logo";
 import { ScaledScreen } from "@/components/ScaledScreen";
 import { Drift } from "@/components/HomeMotion";
-import { DECK_CARD_LAST, DeckCardChevron, DeckCardFrame } from "@/components/DeckCard";
-import { Bell, Bookmark, CardStack, Cross, Heart, Home, MoreDots, PlaySquare, UndoArrow } from "@/components/icons";
+import { DeckCardFrame } from "@/components/DeckCard";
+import { Bell, Bookmark, Cross, UndoArrow } from "@/components/icons";
 import oneBare from "@/assets/sample/deck-1-bare.jpg";
 import oneAfter from "@/assets/sample/deck-1-after.jpg";
 import twoBare from "@/assets/sample/deck-2-bare.jpg";
@@ -19,15 +18,12 @@ type SampleCard = {
   score: number;
   before: StaticImageData;
   after: StaticImageData;
-  /** What you share, as the match lists it: skin tone first, then the strong matches. */
-  shared: MatchReason[];
-  offer: string;
 };
 
 /**
  * Sample cards, not anyone's account: the faces are the site's own photos, never an artist's, under made-up names.
- * Each sits in the deck's own card frame (DeckCardFrame): before beside after, the match, what you share, what
- * they teach.
+ * Each sits in the deck's own card frame (DeckCardFrame): the finished look whole with the bare face in its corner and
+ * the match in a chip, then the name.
  */
 const CARDS: [SampleCard, SampleCard] = [
   {
@@ -35,24 +31,12 @@ const CARDS: [SampleCard, SampleCard] = [
     score: 94,
     before: oneBare,
     after: oneAfter,
-    shared: [
-      { label: "Same skin tone (Tan)", strong: true },
-      { label: "Warm undertone", strong: true },
-      { label: "Almond eyes", strong: false },
-    ],
-    offer: "3 looks, live sessions too",
   },
   {
     name: "Anjali",
     score: 91,
     before: twoBare,
     after: twoAfter,
-    shared: [
-      { label: "Same skin tone (Medium–tan)", strong: true },
-      { label: "Warm undertone", strong: true },
-      { label: "Hooded eyes", strong: false },
-    ],
-    offer: "2 looks",
   },
 ];
 
@@ -61,16 +45,18 @@ const CARDS: [SampleCard, SampleCard] = [
  * Save button leaning in, the next match coming up underneath. Drawn with the deck's own styles at a phone's size and
  * scaled to fit, so it reads like the app. A picture: inert, and described for screen readers by its caption.
  */
-export function DeckPhone() {
+export function DeckPhone({ still = false, lead = false }: { still?: boolean; lead?: boolean }) {
+  const phone = (
+    <div className="drop-shadow-phone">
+      <ScaledScreen {...PHONE}>
+        <PhoneScreen lead={lead} />
+      </ScaledScreen>
+    </div>
+  );
+  // `still`: without the drift against the scroll, beside a form on a page that hardly scrolls (AuthLayout).
   return (
     <figure className="w-full">
-      <Drift from={40} to={-24}>
-        <div className="drop-shadow-phone">
-          <ScaledScreen {...PHONE}>
-            <PhoneScreen />
-          </ScaledScreen>
-        </div>
-      </Drift>
+      {still ? phone : <Drift from={40} to={-24}>{phone}</Drift>}
       <figcaption className="sr-only">
         The matches page on a phone, with sample cards. The top card is being swiped right to save it, and the next match
         waits underneath.
@@ -79,10 +65,12 @@ export function DeckPhone() {
   );
 }
 
-function PhoneScreen() {
+function PhoneScreen({ lead }: { lead: boolean }) {
   const [top, next] = CARDS;
-  // How far the top card has gone (0 to 1): the cards beneath rise with it, as they do in the deck (globals.css).
-  const swipe = { "--progress": 0.55 } as CSSProperties;
+  // How far the top card has gone (0 to 1): the cards beneath rise with it, as they do in the deck (globals.css). And
+  // as wide as lets a whole card, its name and match included, show above the buttons, as the deck's fit makes it on a
+  // phone this size (SwipeDeck): with no tab bar, a wider card would have its match cut by the buttons.
+  const swipe = { "--progress": 0.55, "--deck-w": "288px" } as CSSProperties;
   return (
     <div className="h-full rounded-[64px] bg-[#2b1512] p-3">
       <div className="relative flex h-full flex-col overflow-hidden rounded-[52px] bg-paper">
@@ -114,30 +102,36 @@ function PhoneScreen() {
           </div>
           <p className="mt-2 text-small text-ink-2">Closest match first. Save your crushes, pass on the rest.</p>
 
-          <div className="deck mt-4" style={swipe}>
+          {/* The pile a little left of the middle and the top card a little right of it, so the top card covers most
+              of the next (the user, 2026-12-20: "use this overlap", on a picture with the pile 8px left and the top
+              card 40px right). Before that the top card sat 112px right to show part of the next card's finished look
+              (2026-12-19: "the card overlap should partially show both after photos", "shift a bit more"). */}
+          <div className="deck mt-4" style={{ ...swipe, translate: "-8px 0" } as CSSProperties}>
             <div
               className="deck-slot"
               data-pos="0"
-              style={{ transform: "translate(118px, -6px) rotate(9deg)", "--save": 1 } as CSSProperties}
+              // On its way off the screen to the right, as a card being saved is.
+              style={{ transform: "translate(40px, -6px) rotate(6deg)", "--save": 1 } as CSSProperties}
             >
               <span className="deck-stamp deck-stamp-save">
-                <Heart filled className="size-4" />
+                <Bookmark filled className="size-4" />
                 Save
               </span>
-              <Card c={top} />
+              <Card c={top} lead={lead} />
             </div>
             <div className="deck-slot" data-pos="1">
               <Card c={next} />
             </div>
-            <div className="deck-slot" data-pos="2">
-              <div className="h-full rounded-[24px] border border-line bg-card shadow-lift" />
+            <div className="deck-slot [container-type:inline-size]" data-pos="2">
+              <div className="h-full rounded-[6.8cqw] border border-line bg-card shadow-lift" />
             </div>
           </div>
         </div>
 
-        {/* Pass, Undo and Save over a fade of the page, as they sit above the tab bar on a phone; Save leans in. */}
+        {/* Pass, Undo and Save over a fade of the page at the foot of the screen, as on a phone (the user,
+            2026-12-19: "remove the bottom footer here"); Save leans in. */}
         <div
-          className="relative z-10 -mt-14 grid shrink-0 grid-cols-[1fr_auto_1fr] items-start gap-3 bg-gradient-to-t from-paper from-70% to-transparent pt-4 pb-2"
+          className="relative z-10 -mt-14 grid shrink-0 grid-cols-[1fr_auto_1fr] items-start gap-3 bg-gradient-to-t from-paper from-70% to-transparent pt-4 pb-[34px]"
           style={{ "--lean-save": 0.7 } as CSSProperties}
         >
           <span className="deck-btn justify-self-end">
@@ -154,60 +148,38 @@ function PhoneScreen() {
           </span>
           <span className="deck-btn justify-self-start">
             <span className="deck-btn-face deck-btn-save bg-rose-700 text-white">
-              <Heart className="size-6" />
+              <Bookmark className="size-6" />
             </span>
             Save
           </span>
         </div>
 
-        <div className="grid shrink-0 grid-cols-5 border-t border-line bg-paper px-2 pb-5">
-          {(
-            [
-              ["Overview", <Home key="i" />],
-              ["Matches", <CardStack key="i" />],
-              ["Saved", <Bookmark key="i" />],
-              ["Library", <PlaySquare key="i" />],
-              ["More", <MoreDots key="i" />],
-            ] as const
-          ).map(([label, icon]) => (
-            <span key={label} className="app-tab" data-current={label === "Matches" ? "" : undefined}>
-              <span>{icon}</span>
-              {label}
-            </span>
-          ))}
-        </div>
+        {/* The phone's home bar, in the 34px a phone keeps clear at its foot. */}
+        <span className="absolute bottom-2 left-1/2 z-20 h-[5px] w-[134px] -translate-x-1/2 rounded-full bg-ink" />
       </div>
     </div>
   );
 }
 
-/** One sample card in the deck's own frame (DeckCardFrame): the photos side by side, the match, and what they teach. */
-function Card({ c }: { c: SampleCard }) {
+/** One sample card in the deck's own frame (DeckCardFrame): the finished look whole with the bare face in its corner,
+ * as on the real deck (ui.BeforeAfter, size "deck": corners in shares of the card's width), then the name with the
+ * match in a chip under it. */
+function Card({ c, lead = false }: { c: SampleCard; lead?: boolean }) {
+  // `lead`: the page's main picture, the top card beside the log-in and sign-up forms (DeckAside), so its photos load
+  // first rather than lazily (measured 2026-12-21: the largest paint there at 1440px, and it waited as a lazy image).
+  // Shown only from 1024px up there, so narrower screens fetch the smallest size.
+  const first = lead ? ({ loading: "eager", fetchPriority: "high" } as const) : {};
   return (
     <DeckCardFrame
       heading="p"
       name={c.name}
       score={c.score}
-      reasons={c.shared}
       photos={
-        <div className="grid grid-cols-2 gap-1.5">
-          {(
-            [
-              ["Before", c.before, "22px 6px 6px 22px"],
-              ["After", c.after, "6px 22px 22px 6px"],
-            ] as const
-          ).map(([label, src, radius]) => (
-            <span key={label} className="relative block aspect-[4/5] overflow-hidden bg-blush-100" style={{ borderRadius: radius }}>
-              <Image src={src} alt="" fill sizes="(min-width: 1024px) 150px, 120px" className="object-cover" />
-              <span className="photo-tag">{label}</span>
-            </span>
-          ))}
-        </div>
-      }
-      last={
-        <span className={DECK_CARD_LAST}>
-          {c.offer}
-          <DeckCardChevron />
+        <span className="relative block aspect-[3/4] overflow-hidden rounded-[6.2cqw] bg-blush-100">
+          <Image src={c.after} alt="" fill sizes={lead ? "(min-width: 1024px) 320px, 1px" : "(min-width: 1024px) 320px, 260px"} className="object-cover" {...first} />
+          <span className="ba-before bottom-[2.8cqw] left-[2.8cqw] w-1/4 rounded-[3.4cqw]">
+            <Image src={c.before} alt="" fill sizes={lead ? "(min-width: 1024px) 80px, 1px" : "80px"} className="object-cover" {...first} />
+          </span>
         </span>
       }
     />

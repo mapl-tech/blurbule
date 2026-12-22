@@ -1,6 +1,5 @@
 import "server-only";
-import { draftMonthlyRoundup } from "./blog";
-import { mailAdmins, newsletterTick } from "./newsletter";
+import { newsletterTick } from "./newsletter";
 import { getSetting, setSetting } from "./settings";
 import { runJob, withTimeLimit } from "./job-runs";
 
@@ -41,8 +40,8 @@ export async function timerState(now = Date.now()) {
 }
 
 /**
- * Everything that runs on a timer: the booking and money steps, the clean-up (lib/cleanup.ts), then the mail steps (the
- * blog's monthly round-up draft, and the newsletter's step). Opened every 5 minutes by Netlify's timer through
+ * Everything that runs on a timer: the booking and money steps, the clean-up (lib/cleanup.ts), then the mail step (the
+ * newsletter's). Opened every 5 minutes by Netlify's timer through
  * /api/cron (netlify/functions/scheduled-jobs.mts). Visits run it too (housekeeping), but only where there's no timer,
  * or the timer has gone silent, so nothing stalls if it isn't set up or stops. Each job runs on one copy of the site
  * at a time, when it's due (lib/job-runs.ts).
@@ -64,23 +63,16 @@ export async function runScheduledJobs(from: JobCaller, now = new Date()) {
   });
 }
 
-/** The monthly round-up draft for the blog, then the newsletter's step (this month's issue, and the next batch of sends). */
+/** The newsletter's step: this month's issue, and the next batch of sends. (The blog's monthly round-up of newly verified
+ * tutorials stopped, the user, 2026-12-17.) */
 async function mailSteps(now: Date) {
-  const roundup = await draftMonthlyRoundup(now);
-  if (roundup) {
-    await mailAdmins(
-      "A new blog draft is ready to check",
-      ["Last month's round-up of newly verified tutorials is waiting for you. It isn't published until you approve it."],
-      { label: "Check the draft", path: "/admin/blog" },
-    );
-  }
-  return { roundup, ...(await newsletterTick(now)) };
+  return newsletterTick(now);
 }
 
 /**
  * The booking and money steps (the user, 2026-12-12): sessions someone didn't join in time and sessions that are over,
- * reminders, tutorials not fixed in time (lib/fixes.ts), then the artists' payments that are due, and tutorial videos
- * the video worker has finished with. Each step goes ahead if one before it fails. Imported when run: these modules lead back to the log-in code that runs housekeeping.
+ * reminders, tutorials not fixed in time (lib/fixes.ts), then the artists' payments that are due, tutorial videos the
+ * video worker has finished with, and session recordings Cloudflare has saved. Each step goes ahead if one before it fails. Imported when run: these modules lead back to the log-in code that runs housekeeping.
  */
 async function moneySteps() {
   const steps: [string, () => Promise<unknown>][] = [
@@ -91,15 +83,28 @@ async function moneySteps() {
     // 2026-12-15: "Retry by itself, email the team").
     ["refunds to try again", async () => (await import("./payments")).retryRefunds()],
     ["holds to let go again", async () => (await import("./payments")).retryReleases()],
+    // Charges to artists' saved cards whose answer from Stripe was lost: what Stripe has decides (logic audit 2026-12-18, #2).
+    ["card charges to check", async () => (await import("./payments")).settleCardCharges()],
+    // Tutorial checkouts nobody finished within a day: closed, here and at Stripe (logic audit 2026-12-18, #11).
+    ["old checkouts", async () => (await import("./payments")).expireOldCheckouts()],
     // What needs our team, as reminders: the site doesn't decide for us (the user, 2026-12-13).
     ["reminders for our team", async () => (await import("./team-reminders")).remindTeam()],
     ["payouts", async () => (await import("./payouts")).releaseDuePayouts()],
+    // Wise's messages about payouts that couldn't be acted on at once (lib/wise-events.ts), tried again.
+    ["messages from Wise", async () => (await import("./wise-events")).processWiseEvents()],
+    // Look spots (the user, 2026-12-15 and 2026-12-18): renewals every calendar month, their reminders, and hidden looks back once paid.
+    ["look spots", async () => (await import("./look-spots")).settleLookSpots()],
     ["disputes waiting on a payout", async () => (await import("./disputes")).finishDisputeRecoveries()],
     ["payment details", async () => (await import("./payment-issues")).checkPaymentDetails()],
     // Artists' cards kept after they deleted their profile, whose 120 days are up (the user, 2026-12-15).
     ["cards kept after a deleted profile", async () => (await import("./profile-delete")).forgetKeptCards()],
+    // Learners' saved cards whose removal at Stripe failed when they left (lib/learner-cards.ts), tried again.
+    ["saved cards of learners who left", async () => (await import("./learner-cards")).forgetLeftLearnerCards()],
     // Tutorial videos the video worker has made ready, or couldn't use (it asks the site straight away too).
     ["tutorial videos", async () => (await import("./video-jobs")).settleVideoJobs()],
+    // Session recordings Cloudflare has saved, copied into our storage a few pieces at a time (lib/call-recordings.ts).
+    // Last, as it takes whatever time this run has left.
+    ["session recordings", async () => (await import("./call-recordings")).settleCallRecordings()],
   ];
   for (const [name, step] of steps) {
     try {

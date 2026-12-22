@@ -74,7 +74,7 @@ async function Confirm({ searchParams }: { searchParams: PageProps<"/newsletter/
     <>
       <h1 className="display display-2 text-ink">Confirming your newsletter</h1>
       <p className="lede mt-4" role="status">
-        Adding {sub.email}, for new guides from the blog and the latest looks from our artists.
+        Adding {sub.email}, for new guides from the blog and news from Blurbule.
       </p>
       <form action={confirmNewsletter.bind(null, t)} className="mt-8">
         <SubmitOnOpen />

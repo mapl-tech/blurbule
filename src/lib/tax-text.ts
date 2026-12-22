@@ -89,10 +89,13 @@ function businessNumberOk(bn: string) {
 }
 
 /**
- * A GST/HST registration number written the usual way ("123456789 RT 0001"), or null when it isn't one: the 9-digit
- * business number, which must pass its check digit, "RT" for the GST/HST account, and its 4-digit reference.
+ * A GST/HST registration number in its one standard form, with no spaces ("123456789RT0001"), or null when it isn't one:
+ * the 9-digit business number, which must pass its check digit, "RT" for the GST/HST account, and its 4-digit reference.
+ * Typed with spaces or dashes, it's accepted and stored without them (the user, 2026-12-17: "Standardize SIN and GST
+ * number formatting for storage and retrieval"), so every page and report shows it the same way. Numbers saved before
+ * with spaces read the same through this (db/16_artist_portal.sql took the spaces out of those kept).
  */
 export function gstNumber(text: string) {
   const t = text.replace(/[\s-]+/g, "").toUpperCase();
-  return looksLikeGstNumber(t) && businessNumberOk(t.slice(0, 9)) ? `${t.slice(0, 9)} RT ${t.slice(11)}` : null;
+  return looksLikeGstNumber(t) && businessNumberOk(t.slice(0, 9)) ? t : null;
 }

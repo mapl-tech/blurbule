@@ -6,6 +6,7 @@ import type { Portal, PortalLink } from "@/lib/portal";
 import { logout } from "@/app/actions/auth";
 import { LogOut } from "@/components/icons";
 import { PORTAL_ICONS } from "@/components/portal-icons";
+import { useMarkPortalShown } from "@/components/portal-shown";
 
 /** The link that's lit for a page: the longest one the address starts with, so /studio/looks/… is Looks, not Overview. */
 export function currentHref(links: { href: string }[], pathname: string) {
@@ -25,6 +26,8 @@ export const isBare = (pathname: string) => BARE.some((re) => re.test(pathname))
  */
 export function PortalSideNav({ portal, name }: { portal: Portal; name: string }) {
   const pathname = usePathname();
+  // The header lights its portal button while this menu is on the page (MemberNav).
+  useMarkPortalShown(!isBare(pathname));
   if (isBare(pathname)) return null;
   const current = currentHref([...portal.main, ...portal.you], pathname);
   return (
@@ -32,7 +35,6 @@ export function PortalSideNav({ portal, name }: { portal: Portal; name: string }
       {/* No "Artist portal" / "Learner portal" label above the name (the user, 2026-12-12): the nav's name says it for screen readers. */}
       <div className="px-3 pt-1 pb-4">
         <p className="display text-[22px] leading-tight text-cocoa [overflow-wrap:anywhere]">{name}</p>
-        {portal.other?.join && <JoinLink link={portal.other} />}
       </div>
       <PortalLinks links={portal.main} current={current} />
       <hr className="mx-3 my-3 border-line" />
@@ -40,7 +42,7 @@ export function PortalSideNav({ portal, name }: { portal: Portal; name: string }
       <hr className="mx-3 my-3 border-line" />
       {/* Someone who learns and teaches: the other portal sits just above Log out (the user's placement, 2026-12-11), a
           row like the ones above it with a thin line under it (the user, 2026-12-11). */}
-      {portal.other && !portal.other.join && (
+      {portal.other && (
         <>
           <SwitchLink link={portal.other} />
           <hr className="mx-3 my-3 border-line" />
@@ -56,20 +58,6 @@ export function PortalSideNav({ portal, name }: { portal: Portal; name: string }
   );
 }
 
-/** For someone on one side: adding the other to the same account, with what it's for. Filled, so it's seen. */
-export function JoinLink({ link, large }: { link: PortalLink & { note?: string }; large?: boolean }) {
-  const Icon = PORTAL_ICONS[link.icon];
-  return (
-    <Link href={link.href} className={`portal-join ${large ? "portal-join-lg" : ""}`}>
-      <Icon className="size-6 shrink-0 text-rose-700" />
-      <span className="min-w-0">
-        <span className="block font-semibold text-rose-800">{link.label}</span>
-        {link.note && <span className="mt-0.5 block text-label text-ink-2">{link.note}</span>}
-      </span>
-    </Link>
-  );
-}
-
 /** To the other portal, for someone who learns and teaches: spaced like every other row of the menu. */
 export function SwitchLink({ link }: { link: PortalLink }) {
   const Icon = PORTAL_ICONS[link.icon];
@@ -81,7 +69,7 @@ export function SwitchLink({ link }: { link: PortalLink }) {
   );
 }
 
-function PortalLinks({ links, current }: { links: PortalLink[]; current: string | undefined }) {
+export function PortalLinks({ links, current }: { links: PortalLink[]; current: string | undefined }) {
   return (
     <ul role="list" className="flex flex-col gap-1">
       {links.map((l) => {

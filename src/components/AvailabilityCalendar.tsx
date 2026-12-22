@@ -372,7 +372,7 @@ function HoursPanel({
       <div className={box}>
         <h3 className="text-title font-semibold text-ink">Choose dates</h3>
         <p className="mt-2 text-small text-ink-2">
-          Tap the dates you&apos;re free, then set the hours for each one. Tap a weekday to choose all its open dates this month.
+          Tap the dates you’re free, then set the hours for each one. Tap a weekday to choose all its open dates this month.
         </p>
         {!zoneSet && <ZoneNotice className="mt-4" />}
         {notice && (
@@ -588,7 +588,7 @@ function DayHours({
         </h4>
         {others > 0 && rows.length > 0 && (
           <button type="button" onClick={onCopy} className="btn btn-ghost btn-sm -mr-3 text-rose-700">
-            Copy to all<span className="sr-only"> dates: {day}&apos;s hours</span>
+            Copy to all<span className="sr-only"> dates: {day}’s hours</span>
           </button>
         )}
       </div>

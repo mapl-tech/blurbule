@@ -11,7 +11,7 @@ export function FaqList({ items, anchors, openFirst }: { items: FaqItem[]; ancho
   return (
     <div>
       {items.map((item, i) => (
-        <details key={item.id} id={anchors ? faqAnchor(item) : undefined} className="s-faq scroll-mt-24" open={openFirst && i === 0}>
+        <details key={item.id} id={anchors ? faqAnchor(item) : undefined} className="s-faq" open={openFirst && i === 0}>
           <summary>
             {item.q}
             <span className="s-faq-chevron" aria-hidden>

@@ -135,6 +135,28 @@ export function parseBody(body: string): ParsedBody {
 export const readingTime = (words: number) => `${Math.max(1, Math.round(words / READING_SPEED))} min read`;
 
 /**
+ * The opening of a post as plain text, for the blog's list: its first paragraphs, up to the first heading, cut at a
+ * word once past `chars`, and always ending in "…" since there's more to read.
+ */
+export function excerpt(blocks: BlogBlock[], chars = 260): string {
+  let text = "";
+  for (const b of blocks) {
+    if (b.kind !== "p") {
+      if (text) break;
+      continue;
+    }
+    text = text ? `${text} ${plain(b.text)}` : plain(b.text);
+    if (text.length >= chars) break;
+  }
+  text = text.replace(/\s+/g, " ").trim();
+  if (text.length > chars) {
+    const cut = text.lastIndexOf(" ", chars);
+    text = text.slice(0, cut > chars / 2 ? cut : chars);
+  }
+  return text ? `${text.replace(/[\s.,;:!?…—–-]+$/u, "")}…` : "";
+}
+
+/**
  * What to fix before a post goes out: citations with no source, sources nobody cites, a missing summary. Empty when
  * there's nothing to fix.
  */
@@ -150,7 +172,7 @@ export function checkPost(meta: { title: string; summary: string }, body: string
   for (const b of blocks) {
     for (const t of "items" in b ? b.items : [b.text]) for (const m of t.matchAll(/\[(\d{1,2})\](?!\()/g)) cited.add(Number(m[1]));
   }
-  for (const n of [...cited].sort((a, b) => a - b)) if (!listed.has(n)) problems.push(`[${n}] is cited, but there's no source [${n}] under References.`);
+  for (const n of [...cited].sort((a, b) => a - b)) if (!listed.has(n)) problems.push(`[${n}] is cited, but there’s no source [${n}] under References.`);
   for (const r of refs) {
     if (!cited.has(r.n)) problems.push(`Source [${r.n}] is listed under References but never cited.`);
     if (!r.url) problems.push(`Source [${r.n}] has no link.`);

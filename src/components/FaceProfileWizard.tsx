@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { readSkinPhoto, scanPhoto, type SkinPhoto } from "@/lib/faceScan";
 import {
+  FEATURES,
   FEATURE_KEYS,
   type FeatureKey,
   type Measurements,
@@ -13,6 +14,7 @@ import {
 } from "@/lib/face";
 import { PhotoSlot, prepareImage, type SlotStatus } from "./PhotoSlot";
 import { FeaturePicker } from "./FeaturePicker";
+import { andList, focusChoiceGroup } from "./ChoiceGroup";
 import { ShadePicker, UndertonePicker } from "./SkinTonePicker";
 import { noFaceNote, SkinSpotPhoto, SPOT_NOTE_TONE, spotNote, wholeFaceNote, type Spot, type SpotNote } from "./SkinSpotPhoto";
 import { SkinTypePicker, type SkinTypeChoice } from "./SkinTypePicker";
@@ -29,6 +31,9 @@ type Step = "photos" | "features" | "tone" | "preview";
 /** The one photo a face profile starts from: accepted once it has a blob to save. */
 type Photo = { blob: Blob | null; url: string | null; status: SlotStatus };
 const noPhoto = (): Photo => ({ blob: null, url: null, status: { tone: "idle", message: "" } });
+
+/** The most matches shown before signing up: the closest ones (the user, 2026-12-17: "3 closest matches at most"). */
+const PREVIEW_MATCHES = 3;
 
 type Preview = {
   count: number;
@@ -82,6 +87,8 @@ export function FaceProfileWizard({
   const [nudge, setNudge] = useState(false);
   const consentBox = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
+  // The step whose Continue was pressed with questions unanswered: they're flagged, and named under the step.
+  const [nudged, setNudged] = useState<Step | null>(null);
   const [saving, setSaving] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -193,8 +200,28 @@ export function FaceProfileWizard({
   }
 
   const photosReady = !!photo.blob && consent;
-  const featuresReady = FEATURE_KEYS.every((k) => features[k]);
-  const toneReady = shades.length > 0 && undertone !== null && skinType !== null;
+  const featureGap = FEATURE_KEYS.filter((k) => !features[k]);
+  const featuresReady = featureGap.length === 0;
+  const toneGap = [
+    ...(shades.length === 0 ? ["skin tone"] : []),
+    ...(undertone === null ? ["undertone"] : []),
+    ...(skinType === null ? ["skin type"] : []),
+  ];
+  const toneReady = toneGap.length === 0;
+  /** What's still to choose on this step, said plainly, until it's chosen (named, so nobody hunts for it). */
+  const gapMessage =
+    step === "features" && featureGap.length
+      ? `Choose your ${andList(featureGap.map((k) => FEATURES[k].label.toLowerCase()))} to continue.`
+      : step === "tone" && toneGap.length
+        ? toneGap.length === 1 && toneGap[0] === "skin type"
+          ? "Choose your skin type, or “Not sure yet”, to continue."
+          : toneGap.length === 1 && toneGap[0] === "undertone"
+            ? "Choose your undertone, or “Not sure”, to continue."
+            : `Choose your ${andList(toneGap)} to continue.${toneGap.includes("skin tone") ? "" : " “Not sure” is one of the choices for each."}`
+        : null;
+  /** How many of this step's questions are answered, shown by Continue. */
+  const counted =
+    step === "features" ? { done: FEATURE_KEYS.length - featureGap.length, of: FEATURE_KEYS.length } : step === "tone" ? { done: 3 - toneGap.length, of: 3 } : null;
   const skinTypeValue = skinType === "unsure" ? null : skinType;
 
   function goNext() {
@@ -209,18 +236,19 @@ export function FaceProfileWizard({
       );
       return;
     }
+    // Questions still open: each is flagged where it is, the first is brought into view and focused, and the line
+    // under the step names them all.
     if (step === "features" && !featuresReady) {
-      setError("Choose an option for every feature, including your eyelids.");
+      setNudged("features");
+      focusChoiceGroup(featureGap[0]);
       return;
     }
     if (step === "tone" && !toneReady) {
-      setError(
-        skinType === null && shades.length > 0 && undertone !== null
-          ? "Choose your skin type, or “Not sure yet”."
-          : "Choose your skin tone, undertone and skin type.",
-      );
+      setNudged("tone");
+      focusChoiceGroup(shades.length === 0 ? "depth" : undertone === null ? "undertone" : "skinType");
       return;
     }
+    setNudged(null);
     if (step === "tone" && !steps.includes("preview")) {
       void save();
       return;
@@ -308,13 +336,25 @@ export function FaceProfileWizard({
       <h1 ref={headingRef} tabIndex={-1} className="display display-2 text-ink outline-none">
         {titles[step]}
       </h1>
-      <p className={`lede mt-4 max-w-[640px] ${step === "photos" && note ? "mb-5" : "mb-10"}`}>{intros[step]}</p>
+      <p className={`lede mt-4 max-w-[640px] ${step === "photos" && note ? "mb-5" : step === "photos" ? "mb-6 sm:mb-10" : "mb-10"}`}>{intros[step]}</p>
       {step === "photos" && note && <p className="notice notice-info mb-10 max-w-[640px]">{note}</p>}
 
       {step === "photos" && (
         <>
-          {/* Agreeing comes first: nothing is measured, and nothing leaves this device, until the box is ticked. */}
-          <div className={`card mb-8 p-4 md:p-5 ${nudge && !consent ? "ring-2 ring-rose-700" : ""}`}>
+          <PhotoSlot
+            previewUrl={photo.url}
+            status={photo.status}
+            onFile={handleFile}
+            locked={!consent}
+            onLocked={() => {
+              setNudge(true);
+              consentBox.current?.focus();
+              consentBox.current?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+            }}
+          />
+          {/* The agreement sits under the photo buttons (the user, 2026-12-17), and still comes first: the buttons stay
+              locked, nothing is measured, and nothing leaves this device, until the box is ticked. */}
+          <div className={`card mt-8 p-4 md:p-5 ${nudge && !consent ? "ring-2 ring-rose-700" : ""}`}>
             <label className="flex cursor-pointer items-start gap-3">
               <input
                 ref={consentBox}
@@ -335,28 +375,23 @@ export function FaceProfileWizard({
                 Tick this box first. Nothing is measured until you agree.
               </p>
             )}
-            <p className="mt-3 ml-8 text-label">
-              <Link href="/privacy#biometric-data" target="_blank" className="link">
+            <p className="mt-1 ml-8 text-label">
+              <Link href="/privacy#biometric-data" target="_blank" className="link inline-flex min-h-11 items-center">
                 How we handle face data<span className="sr-only"> (opens in a new tab)</span>
               </Link>
             </p>
           </div>
-          <PhotoSlot
-            previewUrl={photo.url}
-            status={photo.status}
-            onFile={handleFile}
-            locked={!consent}
-            onLocked={() => {
-              setNudge(true);
-              consentBox.current?.focus();
-              consentBox.current?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-            }}
-          />
         </>
       )}
 
       {step === "features" && (
-        <FeaturePicker value={features} detected={detected} onChange={(k: FeatureKey, v) => setFeatures((f) => ({ ...f, [k]: v }))} />
+        <FeaturePicker
+          value={features}
+          detected={detected}
+          onChange={(k: FeatureKey, v) => setFeatures((f) => ({ ...f, [k]: v }))}
+          nudged={nudged === "features"}
+          photoUrl={photo.url}
+        />
       )}
 
       {step === "tone" && (
@@ -400,13 +435,18 @@ export function FaceProfileWizard({
               }
             />
           </div>
-          <UndertonePicker value={undertone} onChange={setUndertone} depth={shades[0] ?? null} />
-          <SkinTypePicker value={skinType} onChange={setSkinType} />
+          <UndertonePicker value={undertone} onChange={setUndertone} depth={shades[0] ?? null} nudged={nudged === "tone"} />
+          <SkinTypePicker value={skinType} onChange={setSkinType} nudged={nudged === "tone"} depth={shades[0] ?? null} />
         </div>
       )}
 
       {step === "preview" && <PreviewStep preview={preview} onSignedUp={save} saving={saving} />}
 
+      {nudged === step && gapMessage && (
+        <p className="notice notice-error mt-6" role="alert">
+          {gapMessage}
+        </p>
+      )}
       {error && (
         <p className="notice notice-error mt-6" role="alert">
           {error}
@@ -414,25 +454,45 @@ export function FaceProfileWizard({
       )}
 
       {step !== "preview" && (
-        <div className="mt-8 flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
+        <div className="mt-8 flex flex-col-reverse gap-3 sm:flex-row sm:items-start sm:justify-between">
           {stepIndex > 0 ? (
-            <button type="button" className="btn btn-secondary" onClick={() => setStep(steps[stepIndex - 1])}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setNudged(null);
+                setStep(steps[stepIndex - 1]);
+              }}
+            >
               Back
             </button>
           ) : (
             <span />
           )}
-          <button type="button" className="btn btn-primary sm:min-w-56" onClick={goNext} disabled={saving}>
-            {saving
-              ? "Saving…"
-              : step === "tone" && !steps.includes("preview")
-                ? mode === "expert" || next !== "/matches"
-                  ? "Save and continue"
-                  : "Save and see my matches"
-                : step === "tone"
-                  ? "See my matches"
-                  : "Continue"}
-          </button>
+          <div className="flex flex-col items-center gap-3 sm:flex-row sm:flex-wrap sm:justify-end sm:gap-x-5">
+            {counted && (
+              <p className="wiz-count" data-done={counted.done === counted.of ? "" : undefined}>
+                {counted.done === counted.of && (
+                  <svg viewBox="0 0 16 16" aria-hidden focusable="false">
+                    <path d="M3.5 8.4l2.9 2.9L12.6 5" />
+                  </svg>
+                )}
+                {counted.done} of {counted.of} chosen
+              </p>
+            )}
+            <button type="button" className="btn btn-primary w-full sm:w-auto sm:min-w-56" onClick={goNext} disabled={saving}>
+              {saving
+                ? "Saving…"
+                : step === "tone" && !steps.includes("preview")
+                  ? mode === "expert" || next !== "/matches"
+                    ? "Save and continue"
+                    : "Save and see my matches"
+                  : step === "tone"
+                    ? "See my matches"
+                    : "Continue"}
+            </button>
+            {step === "features" && mode === "learner" && <p className="wiz-later">You can change these later in your face profile.</p>}
+          </div>
         </div>
       )}
     </div>
@@ -465,16 +525,16 @@ function PreviewStep({ preview, onSignedUp, saving }: { preview: Preview | null;
         </h2>
         {preview?.count === 0 && (
           <p className="text-ink-2">
-            Save your profile and we&apos;ll let you know when a new artist matches you.
+            Save your profile and we’ll let you know when a new artist matches you.
           </p>
         )}
         {!!preview?.top.length && (
           <ul role="list" className="border-t border-line">
-            {preview.top.map((m) => (
+            {preview.top.slice(0, PREVIEW_MATCHES).map((m) => (
               <li key={m.id} className="flex items-center gap-4 border-b border-line py-4 sm:gap-5">
-                {/* The artist's top look, before and after: front on, side by side, as on every match. */}
+                {/* The artist's top look: the finished photo with the bare face in its corner, as on every match. */}
                 <div className="w-32 shrink-0 sm:w-40">
-                  <BeforeAfter before={m.before} after={m.after} name={m.name} size="sm" />
+                  <BeforeAfter before={m.before} after={m.after} name={m.name} size="sm" sizes="(min-width: 640px) 160px, 128px" />
                 </div>
                 <div className="min-w-0">
                   <p className="display text-[22px] leading-tight text-ink">{m.name}</p>
@@ -490,14 +550,14 @@ function PreviewStep({ preview, onSignedUp, saving }: { preview: Preview | null;
         <h2 id="save-h" className="display display-4 text-ink">
           Save your profile
         </h2>
-        <p className="mt-1 mb-5 text-small text-ink-2">It&apos;s free. You only pay when you unlock a tutorial or book a live session.</p>
+        <p className="mt-1 mb-5 text-small text-ink-2">It’s free. You only pay when you unlock a tutorial or book a live session.</p>
         <form onSubmit={action} className="flex flex-col gap-4" noValidate>
           <input type="hidden" name="side" value="learner" />
           <input type="hidden" name="timezone" value={tz} />
           <NameFields role="learner" errors={fe} />
           <Field label="Email" name="email" type="email" autoComplete="email" inputMode="email" error={fe.email} />
           <NewPasswordField error={fe.password} />
-          <NewsletterTick />
+          <NewsletterTick boxed />
           <AgreementNote />
           <button className="btn btn-primary w-full" disabled={pending || saving}>
             {pending || saving ? "Saving your profile…" : "Create account and see matches"}

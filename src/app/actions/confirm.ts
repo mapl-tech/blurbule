@@ -5,12 +5,13 @@ import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { endSession, getCurrentUser } from "@/lib/auth";
 import { one, run } from "@/lib/db";
-import { pendingChange, restoreChange, spendChange, storedAccountWords } from "@/lib/confirmations";
+import { CONFIRM_LINK_MINUTES, pendingChange, restoreChange, spendChange, storedAccountWords } from "@/lib/confirmations";
 import { blockersFor, deleteChoices, deleteProfile } from "@/lib/profile-delete";
 import { inSentence, storePayoutAccount } from "@/lib/payout-account";
 import { releaseDuePayouts } from "@/lib/payouts";
+import { giveUpShares } from "@/lib/payments";
 import { deleteFace } from "@/lib/queries";
-import { sendVerification } from "@/lib/account";
+import { confirmEmail, sendEmailChangedNotice, sendVerification } from "@/lib/account";
 import { siteOrigin } from "@/lib/site";
 import { SIDE_COOKIE } from "@/lib/sides";
 
@@ -37,9 +38,11 @@ export async function confirmChange(token: string, _prev: ConfirmState): Promise
 
   if (d.kind === "delete") {
     if (!deleteChoices(user).includes(d.choice)) return { expired: true };
-    const blockers = await blockersFor(user, d.choice);
+    // Earnings they ticked to give up (lib/profile-delete.ts), as long as they still come to no more than they agreed to.
+    const blockers = (await blockersFor(user, d.choice)).filter((b) => !(b.giveUp && d.giveUp !== undefined && b.giveUp.cents <= d.giveUp));
     if (blockers.length) return { error: `Nothing was deleted: ${blockers.length === 1 ? blockers[0].text : "there are things to sort out first. Your Account page lists them."}` };
     if (!(await spendChange(c.tokenHash))) return { expired: true };
+    if (d.giveUp) await giveUpShares(user.id, d.giveUp);
     await deleteProfile(user.id, d.choice);
     if (d.choice === "account") {
       if (here) await endSession();
@@ -87,5 +90,21 @@ export async function confirmChange(token: string, _prev: ConfirmState): Promise
     await restoreChange(c.tokenHash, d);
     return { error: "The email didn’t go through just now. Try again in a few minutes." };
   }
-  return { done: `Approved. Now open the link we sent to ${d.newEmail} to start using it. Until then, we’ll keep using ${user.email}.` };
+  return { done: `Approved. Now open the link we sent to ${d.newEmail} within ${CONFIRM_LINK_MINUTES} minutes and press “Use this email address” to start using it. Until then, we’ll keep using ${user.email}.` };
+}
+
+/**
+ * The button on the page a new address's link opens (app/verify-email/use): moves the account to that address, and
+ * tells the old one. Like the link used to, it works whether or not they're logged in on this device, and the result
+ * shows on /verify-email.
+ */
+export async function confirmNewEmail(token: string, _prev: ConfirmState): Promise<ConfirmState> {
+  const result = await confirmEmail(token);
+  if (result.ok && result.changedFrom) {
+    const user = (await one<{ email: string; display_name: string }>("SELECT email, display_name FROM users WHERE id = ?", result.userId))!;
+    const old = result.changedFrom;
+    const confirmed = result.oldConfirmed !== false;
+    after(() => sendEmailChangedNotice(old, user.email, user.display_name, confirmed));
+  }
+  redirect(`/verify-email?status=${result.ok ? (result.changedFrom ? "changed" : "confirmed") : result.reason}`);
 }

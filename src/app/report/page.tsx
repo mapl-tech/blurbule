@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
@@ -28,9 +29,21 @@ async function Report({ searchParams }: { searchParams: PageProps<"/report">["se
       <p className="lede mt-4 max-w-[36rem]">
         {target.kind === "look"
           ? `“${target.title}” by ${target.artistName}. Tell us what’s wrong and our team will look into it.`
-          : `Tell us what’s wrong with ${target.artistName}’s page or how they’ve behaved, and our team will look into it.`}{" "}
+          : `Tell us what’s wrong with ${target.artistName}’s page, its photos or words, and our team will look into it.`}{" "}
         It stays between you and us.
       </p>
+      {/* An artist's page is reported for what's on it (the user, 2026-12-17): what happened in a tutorial or a live
+          session is reported from there, with the tutorial or session it was in (components/LearnerCheckSection.tsx). */}
+      {target.kind === "artist" && (
+        <p className="mt-3 max-w-[36rem] text-small text-ink-2">
+          Something about a tutorial you bought or a live session you had? Tell us from that tutorial’s or session’s page,
+          or write to us on our{" "}
+          <Link href="/contact" className="link font-semibold">
+            Contact us page
+          </Link>
+          .
+        </p>
+      )}
       <div className="mt-10 border-t border-line pt-8 md:pt-10">
         {own ? (
           <p className="notice notice-info">{target.kind === "look" ? "This is your own look, so you can’t report it." : "This is your own page, so you can’t report it."}</p>

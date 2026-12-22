@@ -188,7 +188,7 @@ function LinksToCheck({ rows, tz }: { rows: LinkToCheck[]; tz: string }) {
       </ul>
 
       {/* Wider screens: the table. */}
-      <div role="region" aria-label="Table of store links to check, scrolls sideways" tabIndex={0} className="card mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
+      <div role="region" aria-label="Table of store links to check, scrolls sideways" tabIndex={0} className="relative card scroll-shadows-x mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
         <table className="w-full min-w-[64rem] border-separate border-spacing-0 text-small">
           <thead>
             <tr>
@@ -264,7 +264,7 @@ function StoreTable({ rows, tz }: { rows: StoreRow[]; tz: string }) {
       </ul>
 
       {/* Wider screens: the table. */}
-      <div role="region" aria-label="Table of stores, scrolls sideways" tabIndex={0} className="card mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
+      <div role="region" aria-label="Table of stores, scrolls sideways" tabIndex={0} className="relative card scroll-shadows-x mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
         <table className="w-full min-w-[70rem] border-separate border-spacing-0 text-small">
           <thead>
             <tr>
@@ -327,7 +327,7 @@ async function AdminAffiliates({ searchParams }: { searchParams: PageProps<"/adm
             (SELECT COUNT(*) FROM look_products q JOIN looks ql ON ql.id = q.look_id
               WHERE q.clean_url = p.clean_url AND lower(q.brand) = lower(p.brand) AND lower(q.name) = lower(p.name)
                 AND lower(COALESCE(q.shade, '')) = lower(COALESCE(p.shade, '')) AND q.verify_status = 'unreachable'
-                AND ql.removed_at IS NULL AND ql.left_at IS NULL) AS same
+                AND ql.removed_at IS NULL AND ql.left_at IS NULL AND ql.deleted_at IS NULL) AS same
        FROM look_products p JOIN looks l ON l.id = p.look_id JOIN users u ON u.id = l.expert_id
       WHERE ${LINK_TO_CHECK_SQL}
       ORDER BY CASE WHEN l.status = 'published' THEN 0 ELSE 1 END, COALESCE(p.created_at, p.checked_at), p.id`,

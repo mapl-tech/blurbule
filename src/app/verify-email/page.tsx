@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { getCurrentUser, homeFor } from "@/lib/auth";
 import { pendingEmail, VERIFY_DAYS } from "@/lib/account";
+import { CONFIRM_LINK_MINUTES } from "@/lib/confirmations";
 import { ResendLinkForm } from "@/components/AccountForms";
 import { PageSkeleton } from "@/components/ui";
 
@@ -42,7 +43,7 @@ async function Verify({ searchParams }: { searchParams: PageProps<"/verify-email
     title = "That address is already in use";
     body = (
       <>
-        <p className="lede mt-4">Another account started using it after you asked for the change, so your email address hasn&apos;t changed.</p>
+        <p className="lede mt-4">Another account started using it after you asked for the change, so your email address hasn’t changed.</p>
         <div className="mt-8">
           <Link href={user ? "/account" : "/login"} className="btn btn-primary">
             {user ? "Go to your account" : "Log in"}
@@ -56,7 +57,7 @@ async function Verify({ searchParams }: { searchParams: PageProps<"/verify-email
       <>
         <p className="lede mt-4">
           {status === "expired"
-            ? `Confirmation links work for ${VERIFY_DAYS} days, and only the newest one works. We can send a new one to ${waiting}.`
+            ? `${waiting === user?.email ? `Confirmation links work for ${VERIFY_DAYS} days` : `Links to a new email address work once, for ${CONFIRM_LINK_MINUTES} minutes`}, and only the newest one works. We can send a new one to ${waiting}.`
             : `We sent a link to ${waiting}. Open it to confirm the address is yours.`}
         </p>
         <div className="mt-8">

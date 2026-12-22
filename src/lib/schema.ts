@@ -283,7 +283,7 @@ CREATE TABLE IF NOT EXISTS payments (
   kind              TEXT NOT NULL CHECK (kind IN ('video','live','settle')),
   ref_id            TEXT NOT NULL,       -- look id or booking id
   price_cents       INTEGER NOT NULL,    -- the expert's price
-  user_fee_cents    INTEGER NOT NULL,    -- service fee added for the learner
+  user_fee_cents    INTEGER NOT NULL,    -- platform fee added for the learner
   expert_fee_cents  INTEGER NOT NULL,    -- platform fee deducted from the expert
   total_cents       INTEGER NOT NULL,    -- what the learner pays
   expert_net_cents  INTEGER NOT NULL,    -- what the expert receives
@@ -443,7 +443,8 @@ CREATE TABLE IF NOT EXISTS ledger (
   memo         TEXT NOT NULL DEFAULT '',
   available_at TEXT NOT NULL,
   created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  charge_key   TEXT
+  charge_key   TEXT,
+  payout_id    TEXT -- the payout it took out of their balance, or put back when it didn't reach them
 );
 
 -- What an artist owes for a session they missed, or one they moved that wasn't rebooked: the fees the learner paid on top
@@ -474,7 +475,7 @@ CREATE TABLE IF NOT EXISTS artist_picks (
   PRIMARY KEY (user_id, expert_id)
 );
 
--- The blog. Drafts come from src/content/blog and from the monthly round-up, and nothing goes out until someone at
+-- The blog. Drafts come from src/content/blog ('roundup' was the monthly round-up, stopped 2026-12-17), and nothing goes out until someone at
 -- Blurbule approves it: a post is public once it's 'scheduled' and its publish_at has passed. The body is Markdown,
 -- its sources listed under a closing "## References" heading.
 CREATE TABLE IF NOT EXISTS blog_posts (
@@ -699,11 +700,12 @@ CREATE TABLE IF NOT EXISTS disputes (
 );
 
 -- Where an artist is paid (lib/payout-account.ts; the user, 2026-12-12: by Wise, to a US bank account or the USD
--- account details of a Wise account). The full account number is never kept here: it goes to Wise once, which keeps it
--- with the recipient it makes (wise_recipient_id).
+-- account details of a Wise account; 2026-12-15: or a bank account in their own currency). The full account number is
+-- never kept here: it goes to Wise once, which keeps it with the recipient it makes (wise_recipient_id).
 CREATE TABLE IF NOT EXISTS payout_accounts (
   expert_id         TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  -- 'bank': a US bank account; 'wise': a Wise account's US dollar details, for artists without a US bank account.
+  -- 'bank': a US bank account; 'wise': a Wise account's US dollar details; 'local': a bank account in another currency
+  -- (currency), which Wise changes their earnings into (lib/payout-routes.ts). routing_number is '' for those.
   method            TEXT NOT NULL DEFAULT 'bank',
   holder_name       TEXT NOT NULL,
   routing_number    TEXT NOT NULL,
@@ -720,7 +722,10 @@ CREATE TABLE IF NOT EXISTS payout_accounts (
   -- Wise refused to send a payout to it: the same.
   refused_at        TEXT,
   created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  currency          TEXT NOT NULL DEFAULT 'USD',
+  -- For a 'local' account: Wise's type for it and what's shown back of its details (the bank), as JSON; never the number.
+  bank_details      TEXT
 );
 
 -- An artist's tax information (lib/tax.ts), given online before their first payout and before they offer live sessions:
@@ -783,7 +788,11 @@ CREATE TABLE IF NOT EXISTS payouts (
   attempts         INTEGER NOT NULL DEFAULT 0,
   created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   sent_at          TEXT,
-  settled_at       TEXT
+  settled_at       TEXT,
+  -- Its account's currency, what reached the account in it after Wise's fee, and US$1 in it (1 for US dollars).
+  currency         TEXT NOT NULL DEFAULT 'USD',
+  received_amount  REAL,
+  rate             REAL
 );
 
 -- A learner reporting a problem with a tutorial or live session within 72 hours of it (lib/problem-reports.ts; the user,
@@ -840,7 +849,9 @@ CREATE TABLE IF NOT EXISTS learner_charges (
   reason          TEXT NOT NULL,
   created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   paid_payment_id TEXT REFERENCES payments(id),
-  paid_at         TEXT
+  paid_at         TEXT,
+  -- Paid from what they earn as an artist (payouts.payArtist; the user, 2026-12-19): the ledger line that took it.
+  paid_ledger_id  TEXT
 );
 -- Everything that happens to a session, sale or account, in order (lib/events.ts, the user, 2026-12-12: "so everything
 -- is captured ... in case of refunds, disputes, complaints"). Append-only: rows are never changed or deleted.

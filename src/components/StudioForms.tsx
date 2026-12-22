@@ -16,11 +16,12 @@ import { prepareImage } from "./PhotoSlot";
 import { PhotoSource } from "./PhotoSource";
 import { cap } from "@/lib/text";
 import { EXPERT_FEE_RATE } from "@/lib/money";
-import { BIO_MAX, LOOK_TAGS_MAX, STYLES_MAX } from "@/lib/profile-limits";
+import { BIO_MAX, LOOK_TAGS_MAX, LOOK_TITLE_MAX, STYLES_MAX } from "@/lib/profile-limits";
 import { DEFAULT_LIVE_LENGTH, LIVE_LENGTHS } from "@/lib/look-kinds";
 import { GAP_MINUTES, lengthWords } from "@/lib/booking-rules";
+import { FREE_LOOKS } from "@/lib/look-spot-rules";
 import { LENGTH_GRACE_SECONDS, VIDEO_LIMITS } from "@/lib/video-limits";
-import { CHECKLIST_PROBLEM, TUTORIAL_CHECKLIST } from "@/lib/checklist-items";
+import { CHAPTERS_PROBLEM, CHECKLIST_PROBLEM, tutorialChecklist } from "@/lib/checklist-items";
 import { ChecklistBoxes, useTicks } from "./Checklists";
 import { useEditChecklist } from "./EditChecklist";
 
@@ -39,8 +40,9 @@ function Err({ msg, id }: { msg?: string; id: string }) {
 }
 
 /**
- * A price an artist sets, with what's taken from it: the 10% service fee and their share of card processing (the user,
- * 2026-12-12: "artists should know that we deduct 10% service fee and processing fees from how much they charge").
+ * A price an artist sets, with what's taken from it: the 10% platform fee and their share of card processing (the user,
+ * 2026-12-12: "artists should know that we deduct 10% service fee and processing fees from how much they charge"; renamed
+ * the platform fee on 2026-12-18: "change service fee everywhere to say platform fee").
  * Still no take-home amount (2026-12-11: "dont specify ANYWHERE how much they receive").
  */
 /**
@@ -60,7 +62,8 @@ function PriceField({ id, name = "price", label, defaultValue, placeholder, erro
           aria-label="What we deduct"
           aria-expanded={why}
           aria-controls={`${id}-hint`}
-          className="-my-1 ml-1 inline-flex size-6 items-center justify-center rounded-full align-middle text-ink-3 hover:text-ink"
+          // Drawn at 24px beside the label; the ::after makes it a 44px target for a finger (design review, 2026-12-19).
+          className="relative -my-1 ml-1 inline-flex size-6 items-center justify-center rounded-full align-middle text-ink-3 after:absolute after:-inset-2.5 hover:text-ink"
         >
           <span aria-hidden="true" className="flex size-[18px] items-center justify-center rounded-full border-[1.5px] border-current text-[11px] font-bold leading-none">
             i
@@ -78,7 +81,7 @@ function PriceField({ id, name = "price", label, defaultValue, placeholder, erro
         aria-invalid={error ? true : undefined}
       />
       <p id={`${id}-hint`} className="field-hint" hidden={!why}>
-        We deduct a {Math.round(EXPERT_FEE_RATE * 100)}% service fee, your half of the card fee, and any taxes.
+        We deduct a {Math.round(EXPERT_FEE_RATE * 100)}% platform fee, your half of the card processing fee, and any applicable taxes.
       </p>
       <Err id={`${id}-err`} msg={error} />
     </div>
@@ -207,7 +210,7 @@ function PickUpTo({ id, name, legend, options, initial, max, error }: { id: stri
 /** One way of teaching a look: a tick with what it means, and its own fields once ticked. */
 function TeachOption({ name, checked, onChange, title, hint, children }: { name: string; checked: boolean; onChange: (v: boolean) => void; title: string; hint: string; children: React.ReactNode }) {
   return (
-    <div className={`rounded-[18px] border p-4 transition-colors md:p-5 ${checked ? "border-rose-400 bg-blush-100/50" : "border-line"}`}>
+    <div className={`@container rounded-[18px] border p-4 transition-colors md:p-5 ${checked ? "border-rose-400 bg-blush-100/50" : "border-line"}`}>
       <label className="flex cursor-pointer items-start gap-3">
         <input type="checkbox" name={name} checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-[var(--berry)]" />
         <span>
@@ -215,7 +218,7 @@ function TeachOption({ name, checked, onChange, title, hint, children }: { name:
           <span className="mt-0.5 block text-small text-ink-2">{hint}</span>
         </span>
       </label>
-      {checked && <div className="mt-4 grid gap-5 sm:grid-cols-2 sm:pl-8">{children}</div>}
+      {checked && <div className="mt-4 grid gap-5 @lg:grid-cols-2 @lg:pl-8">{children}</div>}
     </div>
   );
 }
@@ -232,9 +235,12 @@ export function LookDetailsForm({
   liveOn,
   published,
   waiting = 0,
+  inSteps = false,
 }: {
   lookId: string;
   look: { title: string; kind: string; difficulty: string; price: string; tags: string[]; sellTutorial: boolean; sellLive: boolean; liveMinutes: number | null; livePrice: string };
+  /** In the step-by-step editor (LookSteps): its Save draft and Next buttons save the form, so it has none of its own. */
+  inSteps?: boolean;
   tags: string[];
   kinds: readonly { value: string; label: string; hint: string }[];
   /** Whether live sessions are on (Availability page): a look taught live can only be booked then. */
@@ -252,14 +258,44 @@ export function LookDetailsForm({
   const fe = state?.fieldErrors ?? {};
   const [live, setLive] = useState(look.sellLive);
   const [kind, setKind] = useState(look.kind);
+  const [titleLength, setTitleLength] = useState((look.title === "Untitled look" ? "" : look.title).length);
+  // Changed since it was last saved (LookSteps saves it before moving on, and asks before the page is left): saved
+  // again once an answer says so.
+  const [dirty, setDirty] = useState(false);
+  const [answer, setAnswer] = useState(state);
+  if (state !== answer) {
+    setAnswer(state);
+    if (state?.ok) setDirty(false);
+  }
   return (
-    <form onSubmit={formAction} className="flex flex-col gap-6">
+    <form
+      onSubmit={formAction}
+      onInput={() => setDirty(true)}
+      onChange={() => setDirty(true)}
+      data-draft=""
+      data-dirty={dirty ? "" : undefined}
+      className="@container flex flex-col gap-6"
+    >
       <div>
         <label htmlFor="title" className="field-label">Name of the look</label>
-        <input id="title" name="title" defaultValue={look.title === "Untitled look" ? "" : look.title} placeholder="e.g. Soft glam for a night out" className="input" aria-describedby="title-err" />
+        <input
+          id="title"
+          name="title"
+          defaultValue={look.title === "Untitled look" ? "" : look.title}
+          maxLength={LOOK_TITLE_MAX}
+          onChange={(e) => setTitleLength(e.target.value.length)}
+          placeholder="e.g. Soft glam for a night out"
+          className="input"
+          aria-describedby="title-count title-err"
+          aria-invalid={!!fe.title}
+        />
+        {/* The count, out of the most it takes, as for the bio: bolder once it's full. */}
+        <p id="title-count" className={`field-hint text-right tabular-nums ${titleLength >= LOOK_TITLE_MAX ? "font-semibold text-rose-800" : ""}`}>
+          {titleLength} of {LOOK_TITLE_MAX}
+        </p>
         <Err id="title-err" msg={fe.title} />
       </div>
-      <div className="grid gap-5 sm:grid-cols-2">
+      <div className="grid gap-5 @md:grid-cols-2">
         <div>
           <label htmlFor="kind" className="field-label">What it covers</label>
           <select id="kind" name="kind" value={kind} onChange={(e) => setKind(e.target.value)} className="input" aria-describedby="kind-hint">
@@ -299,7 +335,7 @@ export function LookDetailsForm({
           checked={live}
           onChange={setLive}
           title="Live session"
-          hint="This look is done on your own face, by you or someone else, while one learner watches and asks questions."
+          hint="This look is done on your face, by you or someone else, while one learner watches and asks questions."
         >
           <div>
             <label htmlFor="liveMinutes" className="field-label">Session length</label>
@@ -318,7 +354,7 @@ export function LookDetailsForm({
           </div>
           <PriceField id="livePrice" name="livePrice" label="Price per session (USD)" defaultValue={look.livePrice} placeholder="45.00" error={fe.livePrice} />
           {!liveOn && (
-            <p className="notice notice-info text-small sm:col-span-2">
+            <p className="notice notice-info text-small @lg:col-span-2">
               Learners can book it once live sessions are on.{" "}
               <Link href="/studio/live" className="link font-semibold">Turn them on</Link>
             </p>
@@ -329,13 +365,24 @@ export function LookDetailsForm({
             {stopWords(waiting)}
           </p>
         )}
+        {/* Taught both ways, a look counts as 2 of the artist's looks (the user, 2026-12-18: "it should count twice"), once
+            it's published: a draft is free (the user, 2026-12-19). */}
+        {tutorial && live && (
+          <p className="field-hint" role="status">
+            Taught both ways, this look {published ? "counts" : "will count"} as 2 of your looks{published ? "" : " once it’s published"}: your
+            first {FREE_LOOKS} published looks are free, and each one after that takes a look spot.{" "}
+            <Link href="/studio/looks#spots" className="link font-semibold">See your look spots</Link>
+          </p>
+        )}
         <Err id="teach-err" msg={fe.teach} />
       </fieldset>
       <Status state={state} />
-      <div className="flex flex-wrap items-center gap-3">
-        <button className="btn btn-primary" disabled={pending}>{pending ? "Saving…" : published ? "Save changes" : "Save draft"}</button>
-        {!published && <p className="text-small text-ink-2">Save any time: only you can see it until you publish.</p>}
-      </div>
+      {!inSteps && (
+        <div className="flex flex-wrap items-center gap-3">
+          <button className="btn btn-primary" disabled={pending}>{pending ? "Saving…" : published ? "Save changes" : "Save draft"}</button>
+          {!published && <p className="text-small text-ink-2">Save any time: only you can see it until you publish.</p>}
+        </div>
+      )}
     </form>
   );
 }
@@ -360,21 +407,24 @@ function upload(url: string, body: Blob, onProgress: (p: number) => void): Promi
   });
 }
 
-/** A look's two photos: what each is called, and how the camera asks for it. */
+/**
+ * A look's two photos: what each is called, and how the camera asks for it. Both show the whole face, whatever the look
+ * covers (the user, 2026-12-20: "full face for everything as it has to be seen in context").
+ */
 const LOOK_PHOTOS = {
   before: {
     label: "Before",
-    what: "your bare face, no makeup",
+    what: "your whole face, bare, with no makeup",
     alt: "You bare-faced, before the look",
     title: "Photograph your bare face",
-    tip: "No makeup. Face a window and look straight at the camera.",
+    tip: "No makeup. Face a window and look straight at the camera, with your whole face inside the outline.",
   },
   front: {
     label: "After",
-    what: "the finished look",
+    what: "your whole face, wearing the finished look",
     alt: "You wearing the finished look",
     title: "Photograph the finished look",
-    tip: "Same spot and light as your before photo, looking straight at the camera.",
+    tip: "Same spot and light as your before photo, looking straight at the camera, with your whole face inside the outline.",
   },
 } as const;
 type LookPhotoSlot = keyof typeof LOOK_PHOTOS;
@@ -421,7 +471,9 @@ export function LookPhotos({ lookId, before, after }: { lookId: string; before: 
   const next = order.find((slot) => !slots[slot].preview);
   return (
     <div className="flex flex-col gap-8">
-      {/* The pair, as on learners' cards: one photo cut in two, round outer corners and tight inner ones. */}
+      {/* The pair, as on learners' cards: one photo cut in two, round outer corners and tight inner ones. 4:5, as it
+          was before the phone photos went to 3:4 (the user, 2026-12-19: "the side by side before/after pictures when an
+          artist is uploading a look should remain the same"). */}
       <div className="grid max-w-[24rem] grid-cols-2 gap-1.5">
         {order.map((slot, i) => (
           <figure
@@ -576,23 +628,24 @@ function progressed(s: Sending, sent: number, now: number): Sending {
  * Uploads a tutorial video in pieces (api/uploads), carrying on from the last piece that arrived after a dropped
  * connection, a reload or a closed laptop, then hands it to our server to compress. The player itself is in the
  * chapters editor above this. While the server compresses a new video, this shows how far it has got. A look on sale, or
- * off sale until it's fixed, takes a new video only once its artist has ticked the checklist (lib/checklists.ts).
+ * off sale until it's fixed, takes a new video only once its artist has ticked the checklist (lib/checklists.ts). A new
+ * video can go up even once learners have bought the tutorial: they keep the one they bought (lib/snapshots.ts).
  */
 export function VideoUploader({
   lookId,
+  kind = null,
   hasVideo,
   processing,
   failed,
   tickFirst = null,
-  locked = null,
+  fixing = false,
 }: {
   lookId: string;
+  /** What the look covers, which the checklist names (lib/look-kinds.ts). */
+  kind?: string | null;
   hasVideo: boolean;
-  /**
-   * Learners have bought the tutorial, so its video can't be replaced (the user, 2026-12-15: "No new video once bought"),
-   * unless our team asks for a fix: where to contact us instead. Null when a new video can be uploaded.
-   */
-  locked?: string | null;
+  /** Our team asked for a fix, or holds the look until it's fixed: a new video goes to learners who bought the one it fixes. */
+  fixing?: boolean;
   /** The checklist comes before the upload: the look is on sale ("published"), or off sale until it's fixed ("held"). */
   tickFirst?: "published" | "held" | null;
   /** Our server is compressing a new video for this look: how far it has got (0–1), or null while it waits its turn. */
@@ -607,7 +660,8 @@ export function VideoUploader({
   const stopRef = useRef<{ controller: AbortController; id: string | null } | null>(null);
   const [ticked, toggle] = useTicks();
   const [asking, setAsking] = useState(false);
-  const allTicked = TUTORIAL_CHECKLIST.every((i) => ticked.has(i.id));
+  const checklist = tutorialChecklist(kind);
+  const allTicked = checklist.every((i) => ticked.has(i.id));
 
   // An upload this browser didn't finish, if the server still has it: offered to carry on.
   useEffect(() => {
@@ -805,7 +859,7 @@ export function VideoUploader({
           await pause(2000 * (tries + 1), signal);
           continue;
         }
-        const body = (await fin.json().catch(() => ({}))) as { missing?: number[]; busy?: boolean; error?: string; locked?: boolean };
+        const body = (await fin.json().catch(() => ({}))) as { missing?: number[]; busy?: boolean; error?: string };
         if (fin.ok || body.busy) break;
         // Asked before and the answer was lost: it finished then.
         if (fin.status === 404 && asked) break;
@@ -815,9 +869,7 @@ export function VideoUploader({
           await sendAll(body.missing.filter((n) => n >= 1 && n <= count));
           continue;
         }
-        if (fin.status === 404 || body.locked) localStorage.removeItem(unfinishedKey(lookId));
-        // Bought while it was uploading: the page shows why a new video can't go up now.
-        if (body.locked) router.refresh();
+        if (fin.status === 404) localStorage.removeItem(unfinishedKey(lookId));
         throw new UploadStopped(body.error ?? "The upload stopped. Choose the same video to carry on where it left off.");
       }
       localStorage.removeItem(unfinishedKey(lookId));
@@ -881,22 +933,13 @@ export function VideoUploader({
           </p>
         </div>
       )}
-      {locked && !busy ? (
-        <p className="notice notice-info max-w-[560px]">
-          Learners have bought this tutorial, so its video can’t be replaced. If something in it needs fixing,{" "}
-          <Link href={locked} className="link font-semibold">
-            contact us
-          </Link>{" "}
-          and our team will help.
-        </p>
-      ) : null}
-      {unfinished && !busy && !locked && (
+      {unfinished && !busy && (
         <p className="notice notice-info max-w-[560px]" role="status">
           “{unfinished.name}” stopped at {Math.floor((unfinished.received / unfinished.size) * 100)}%. Choose the same video to carry on where it left off.{" "}
           <button type="button" className="link" onClick={cancel}>Start over instead</button>
         </p>
       )}
-      {locked && !busy ? null : tickFirst && !busy ? (
+      {tickFirst && !busy ? (
         asking ? (
           <div id={`tick-${lookId}`} className="card flex max-w-[560px] flex-col gap-5 p-5 md:p-6">
             <div>
@@ -909,7 +952,7 @@ export function VideoUploader({
             </div>
             <fieldset>
               <legend className="sr-only">Your new video</legend>
-              <ChecklistBoxes items={TUTORIAL_CHECKLIST} ticked={ticked} onToggle={toggle} />
+              <ChecklistBoxes items={checklist} ticked={ticked} onToggle={toggle} />
             </fieldset>
             <div className="flex flex-wrap items-center gap-3">
               <label className={`btn btn-primary cursor-pointer self-start has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 ${FILE_FOCUS}`}>
@@ -925,7 +968,7 @@ export function VideoUploader({
         ) : (
           <button
             type="button"
-            className={`btn ${hasVideo || processing ? "btn-ghost -ml-3.5" : "btn-secondary"} self-start`}
+            className={`btn ${hasVideo || processing ? "btn-ghost -ml-3.5" : "btn-primary"} self-start`}
             aria-expanded={false}
             aria-controls={`tick-${lookId}`}
             onClick={() => setAsking(true)}
@@ -935,7 +978,8 @@ export function VideoUploader({
         )
       ) : (
         <div className="flex flex-wrap items-center gap-3">
-          <label className={`btn ${hasVideo || processing ? "btn-ghost -ml-3.5" : "btn-secondary"} cursor-pointer self-start has-[:disabled]:cursor-wait ${FILE_FOCUS}`}>
+          {/* No video yet: uploading one is the step's main action, ahead of "Next" (design review, 2026-12-19). */}
+          <label className={`btn ${hasVideo || processing ? "btn-ghost -ml-3.5" : "btn-primary"} cursor-pointer self-start has-[:disabled]:cursor-wait ${FILE_FOCUS}`}>
             {pickLabel}
             {fileInput(busy)}
           </label>
@@ -959,12 +1003,14 @@ export function VideoUploader({
         </div>
       )}
       {error && <p className="notice notice-error" role="alert">{error}</p>}
-      {locked ? null : (
-        <p className="field-hint">
-          MP4, MOV or WebM, up to 45 minutes and 4 GB. We compress it so it plays smoothly, and take out hidden details such as where it was filmed. Only learners who unlock this look can watch it, and once one has, its video can’t be replaced.
-          {hasVideo ? " A new video keeps your timestamps, so check they still line up. Captions need drafting again from the new one." : ""}
-        </p>
-      )}
+      <p className="field-hint">
+        MP4, MOV or WebM, up to 45 minutes and 4 GB. We compress it so it plays smoothly, and take out hidden details such as where it was filmed. Only learners who unlock this look can watch it.
+        {hasVideo
+          ? fixing
+            ? " While our team waits for your fix, a new video goes to everyone who bought the video being fixed, and to new learners. Then check your timestamps against it and save them, and add captions again if you’d like them."
+            : " You can put up a new video at any time. Learners who already bought it keep the video they bought, and new learners get the new one. Then check your timestamps against it and save them, and add captions again if you’d like them."
+          : ""}
+      </p>
     </div>
   );
 }
@@ -981,12 +1027,26 @@ export function ProductForm({ lookId, chapters, categories }: { lookId: string; 
   const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask("Add product")));
   const formRef = useRef<HTMLFormElement>(null);
   const fe = state?.fieldErrors ?? {};
+  // Something typed in and not added yet: leaving the page asks first (LookSteps), and Save draft says so.
+  const [dirty, setDirty] = useState(false);
+  const [answer, setAnswer] = useState(state);
+  if (state !== answer) {
+    setAnswer(state);
+    if (state?.ok) setDirty(false);
+  }
   useEffect(() => {
     if (state?.ok) formRef.current?.reset();
   }, [state]);
   return (
-    <form ref={formRef} onSubmit={formAction} className="flex flex-col gap-4">
-      <div className="grid gap-4 sm:grid-cols-3">
+    <form
+      ref={formRef}
+      onSubmit={formAction}
+      onInput={() => setDirty(true)}
+      data-dirty={dirty ? "" : undefined}
+      data-dirty-note="The product you started isn’t added until you choose Add product."
+      className="@container flex flex-col gap-4"
+    >
+      <div className="grid gap-4 @xl:grid-cols-3">
         <div>
           <label htmlFor="p-category" className="field-label">Category</label>
           <select id="p-category" name="category" defaultValue="" className="input">
@@ -1005,7 +1065,7 @@ export function ProductForm({ lookId, chapters, categories }: { lookId: string; 
           <input id="p-shade" name="shade" className="input" placeholder="e.g. 356W" />
         </div>
       </div>
-      <div className={`grid gap-4 ${chapters.length ? "sm:grid-cols-[1fr_260px]" : ""}`}>
+      <div className={`grid gap-4 ${chapters.length ? "@xl:grid-cols-[minmax(0,1fr)_minmax(0,13rem)]" : ""}`}>
         <div>
           <label htmlFor="p-name" className="field-label">Product name</label>
           <input id="p-name" name="name" className="input" placeholder="As the store lists it, e.g. Pro Filt’r Soft Matte Longwear Foundation" />
@@ -1025,7 +1085,7 @@ export function ProductForm({ lookId, chapters, categories }: { lookId: string; 
         <label htmlFor="p-url" className="field-label">Product page link</label>
         <input id="p-url" name="url" type="url" inputMode="url" className="input" placeholder="https://…" aria-describedby="p-url-hint p-url-err" />
         <p id="p-url-hint" className="field-hint">
-          Paste the product’s page from any online store that isn’t your own, using its full address rather than a shortened link. We check that it shows this product, and take out any affiliate, referral or discount code.
+          The full address of the product’s page at the online store where you got it, not a shortened link. Your own store is fine. We check the link against the product, and take out any affiliate, referral or discount code for you.
         </p>
         <Err id="p-url-err" msg={fe.url} />
       </div>
@@ -1035,6 +1095,25 @@ export function ProductForm({ lookId, chapters, categories }: { lookId: string; 
   );
 }
 
+/**
+ * The editor's step that fixes a problem with publishing (lib/studio.ts publishProblems), as a link that opens it
+ * (LookSteps): the checklist under the video, the timestamps beside it, or the step itself.
+ */
+function problemLink(p: string) {
+  if (p === CHECKLIST_PROBLEM) return "#video-checklist";
+  if (p === CHAPTERS_PROBLEM) return "#chapters-check";
+  if (/^(Give the look a name|You already have a look called|Choose how you’ll teach it|Set the tutorial’s price|Set the live session’s length)/.test(p)) return "#details";
+  if (/^Add the (before|after) photo/.test(p)) return "#photos";
+  if (/^Upload the video tutorial|finish processing/.test(p)) return "#video";
+  if (/^List every product/.test(p)) return "#products";
+  // Outside the look: the artist profile has its own page (leaving with changes not saved asks first, LookSteps).
+  if (/^Fill in your artist profile/.test(p)) return "/studio/profile";
+  // Room to publish it, bought or paid for on the Looks page (lib/look-spots.ts noRoomToPublish): the page slides down
+  // to the look spots (SlideIntoView), the buy form open.
+  if (/on your Looks page/.test(p)) return "/studio/looks?spot=1";
+  return null;
+}
+
 export function PublishForm({ lookId, problems }: { lookId: string; problems: string[] }) {
   const action = useMemo(() => publishLook.bind(null, lookId), [lookId]);
   const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined);
@@ -1042,19 +1121,21 @@ export function PublishForm({ lookId, problems }: { lookId: string; problems: st
     <form onSubmit={formAction} className="flex flex-col gap-3">
       {problems.length > 0 && (
         <ul role="list" className="flex flex-col gap-1.5 text-small">
-          {problems.map((p) => (
-            <li key={p} className="flex gap-2.5">
-              <span aria-hidden className="mt-1 size-4 shrink-0 rounded-full border-2 border-line-strong" />
-              {/* The checklist sits under the video, in the editor. */}
-              {p === CHECKLIST_PROBLEM ? (
-                <a href="#video-checklist" className="link">
-                  {p}
-                </a>
-              ) : (
-                p
-              )}
-            </li>
-          ))}
+          {problems.map((p) => {
+            const href = problemLink(p);
+            return (
+              <li key={p} className="flex gap-2.5">
+                <span aria-hidden className="mt-1 size-4 shrink-0 rounded-full border-2 border-line-strong" />
+                {href ? (
+                  <a href={href} className="link">
+                    {p}
+                  </a>
+                ) : (
+                  p
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       <Status state={state} />
@@ -1088,7 +1169,7 @@ export function LiveSettingsForm({
   return (
     <form onSubmit={action} className="flex flex-col gap-5">
       <div>
-        <label className="flex items-center gap-3 font-semibold">
+        <label className="-my-2.5 flex items-center gap-3 py-2.5 font-semibold">
           <input type="checkbox" name="enabled" checked={on} onChange={(e) => setOn(e.target.checked)} className="size-6 accent-[var(--berry)]" />
           Offer live sessions
         </label>
@@ -1104,7 +1185,7 @@ export function LiveSettingsForm({
           <input type="checkbox" name="recordingConsent" defaultChecked={consented} className="mt-1 size-5 shrink-0 accent-[var(--berry)]" />
           <span className="text-small">
             I agree that my live sessions are recorded so each learner can rewatch their own. Only that learner and I can watch a
-            recording, and Blurbule staff only if they need to look into a problem. I&apos;ll only use recordings to look back at
+            recording, and Blurbule staff only if they need to look into a problem. I’ll only use recordings to look back at
             my own sessions.
           </span>
         </label>

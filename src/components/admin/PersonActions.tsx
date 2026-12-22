@@ -33,7 +33,9 @@ export function SuspendForm({ userId, suspended }: { userId: string; suspended: 
     <form action={action} className="flex flex-col gap-3">
       {!suspended && <NoteField id={`${id}-note`} />}
       <div className="flex flex-wrap items-center gap-3">
-        <button disabled={pending} className={`btn btn-sm ${suspended ? "btn-secondary" : "btn-primary"}`}>
+        {/* Taking something away is in the danger style, as on the rest of the site (deleting a look, cancelling a session),
+            not the main-action gradient (design review, 2026-12-19). */}
+        <button disabled={pending} className={`btn btn-sm ${suspended ? "btn-secondary" : "btn-danger"}`}>
           {suspended ? "Lift the suspension" : "Suspend the account"}
         </button>
         <Outcome state={state} />
@@ -42,8 +44,8 @@ export function SuspendForm({ userId, suspended }: { userId: string; suspended: 
   );
 }
 
-export type ListingChoice = { value: "takedown" | "putback" | "hold" | "unhold" | "hide" | "show" | "delete"; label: string };
-const NEEDS_NOTE = new Set(["takedown", "hold", "hide", "delete"]);
+export type ListingChoice = { value: "takedown" | "putback" | "hold" | "unhold" | "hide" | "show" | "delete" | "removeall"; label: string };
+const NEEDS_NOTE = new Set(["takedown", "hold", "hide", "delete", "removeall"]);
 
 /** What can be done to one tutorial now: choose, add the note the artist gets, confirm a delete. */
 export function ListingForm({ lookId, choices }: { lookId: string; choices: ListingChoice[] }) {
@@ -72,8 +74,15 @@ export function ListingForm({ lookId, choices }: { lookId: string; choices: List
           Delete the tutorial, its photos and its video for good. This can’t be undone.
         </label>
       )}
+      {what === "removeall" && (
+        <label className="flex cursor-pointer items-start gap-2.5 text-small text-ink">
+          <input type="checkbox" name="confirm" value="yes" required className="mt-0.5 size-5 shrink-0 accent-[var(--berry)]" />
+          Take it down and refund every buyer in full: none of them can watch it any more, and the refunds are the
+          artist’s to pay, with the card processing fee on each sale. This can’t be undone.
+        </label>
+      )}
       <div className="flex flex-wrap items-center gap-3">
-        <button disabled={pending} className={`btn btn-sm ${what === "delete" ? "btn-primary" : "btn-secondary"}`}>
+        <button disabled={pending} className={`btn btn-sm ${what === "delete" || what === "removeall" ? "btn-danger" : "btn-secondary"}`}>
           {choices.find((c) => c.value === what)?.label ?? "Do it"}
         </button>
         <Outcome state={state} />
@@ -109,7 +118,7 @@ export function FacePhotoForm({ userId, learns, teaches }: { userId: string; lea
             : "Delete it: learners can’t find them until they take a new one."}
       </label>
       <div className="flex flex-wrap items-center gap-3">
-        <button disabled={pending} className="btn btn-primary btn-sm">
+        <button disabled={pending} className="btn btn-danger btn-sm">
           Delete the face photo
         </button>
         <button type="button" onClick={() => setOpen(false)} className="btn btn-ghost btn-sm">
@@ -157,7 +166,7 @@ export function BadgeForm({ lookId, removed, open: startOpen = false }: { lookId
       <NoteField id={`${id}-note`} label="Why (for the activity log; nobody is emailed)" />
       <p className="-mt-1.5 text-tag text-ink-2">It stays off this video until you put it back. A new video can earn it again.</p>
       <div className="flex flex-wrap items-center gap-3">
-        <button disabled={pending} className="btn btn-primary btn-sm">
+        <button disabled={pending} className="btn btn-danger btn-sm">
           Remove it
         </button>
         {!startOpen && (

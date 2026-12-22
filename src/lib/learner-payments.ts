@@ -1,20 +1,28 @@
 import { all, one } from "@/lib/db";
+import { receiptTax } from "@/lib/sales-tax";
 
 /**
- * What a learner has paid for: tutorials they unlocked and live sessions they booked, newest first. Only payments
- * that went through (paid, or paid and later refunded): an unfinished checkout isn't a payment.
+ * What a learner has paid for: tutorials they unlocked and live sessions they booked, newest first, with the amounts
+ * reserved on their card for a session the artist hasn't confirmed yet, and those released because it wasn't booked
+ * (the user, 2026-12-15: every order recorded, "including orders where money is held but not transferred"), and what
+ * they paid Blurbule after a bank dispute that was their fault (payments.createSettlement). An unfinished checkout isn't
+ * a payment.
  */
 export type LearnerPayment = {
   id: string;
-  kind: "video" | "live";
+  /** "settle": what they owed Blurbule after a bank dispute, paid. */
+  kind: "video" | "live" | "settle";
   ref_id: string;
   price_cents: number;
   user_fee_cents: number;
   total_cents: number;
   refunded_cents: number;
-  status: "paid" | "refunded";
+  status: "paid" | "refunded" | "authorized" | "released";
   provider: string;
   paid_at: string | null;
+  /** When the card was reserved for a session waiting for the artist, and when that was let go, if it was. */
+  authorized_at: string | null;
+  released_at: string | null;
   created_at: string;
   refunded_at: string | null;
   artist: string;
@@ -24,38 +32,136 @@ export type LearnerPayment = {
   snapshot_id: string | null;
   session_starts: string | null;
   session_minutes: number | null;
+  /** What their bank took back when they disputed it (disputes Blurbule lost), and 1 while a dispute is still open. */
+  bank_taken_cents: number;
+  bank_disputing: number;
+  /** Its taxes, for its cost lines (receiptTax): ours with the province's own part of it, and a registered artist's own. */
+  tax_cents: number;
+  tax_artist_cents: number;
+  tax_province: string | null;
+  ptax_cents: number;
+  ptax_name: string | null;
+  /** A refund Stripe hasn't taken yet (payments.refundPayment), tried again until it goes through: how much. */
+  refund_due_cents: number | null;
 };
 
 const SQL = `SELECT p.id, p.kind, p.ref_id, p.price_cents, p.user_fee_cents, p.total_cents, p.refunded_cents, p.status,
-                    p.provider, p.paid_at, p.created_at, p.refunded_at, u.display_name AS artist,
-                    COALESCE(s.title, l.title) AS look_title, p.snapshot_id, b.starts_at AS session_starts, b.minutes AS session_minutes
+                    p.provider, p.paid_at, p.authorized_at, p.released_at, p.created_at, p.refunded_at, u.display_name AS artist,
+                    COALESCE(s.title, l.title) AS look_title, p.snapshot_id, b.starts_at AS session_starts, b.minutes AS session_minutes,
+                    COALESCE((SELECT SUM(d.amount_cents) FROM disputes d WHERE d.payment_id = p.id AND d.outcome = 'lost'), 0) AS bank_taken_cents,
+                    EXISTS (SELECT 1 FROM disputes d WHERE d.payment_id = p.id AND d.outcome IS NULL AND d.status IN ('needs_response', 'under_review')) AS bank_disputing,
+                    p.tax_cents, p.tax_artist_cents, p.tax_province, p.ptax_cents, p.ptax_name,
+                    (SELECT COALESCE(r.amount_cents, p.total_cents - p.refunded_cents) FROM refund_retries r
+                      WHERE r.payment_id = p.id AND r.done_at IS NULL ORDER BY r.created_at LIMIT 1) AS refund_due_cents
                FROM payments p
                JOIN users u ON u.id = p.expert_id
-               LEFT JOIN looks l ON p.kind = 'video' AND l.id = p.ref_id
                LEFT JOIN bookings b ON p.kind = 'live' AND b.id = p.ref_id
-               LEFT JOIN look_snapshots s ON s.id = p.snapshot_id
-              WHERE p.user_id = ? AND p.kind IN ('video', 'live') AND p.status IN ('paid', 'refunded')`;
+               LEFT JOIN looks l ON l.id = CASE WHEN p.kind = 'video' THEN p.ref_id ELSE b.look_id END
+               LEFT JOIN look_snapshots s ON s.id = COALESCE(p.snapshot_id, b.snapshot_id)
+              WHERE p.user_id = ? AND (p.kind IN ('video', 'live') OR (p.kind = 'settle' AND p.settle_side = 'learner'))`;
 
 export async function learnerPayments(userId: string, limit = 500): Promise<LearnerPayment[]> {
-  return await all<LearnerPayment>(`${SQL} ORDER BY COALESCE(p.paid_at, p.created_at) DESC LIMIT ?`, userId, limit);
+  return await all<LearnerPayment>(
+    `${SQL} AND p.status IN ('paid', 'refunded', 'authorized', 'released') ORDER BY ${paymentDaySql} DESC LIMIT ?`,
+    userId,
+    limit,
+  );
 }
 
+/** A receipt: only for money that was really taken (paid, or paid and refunded). */
 export async function learnerPayment(userId: string, id: string): Promise<LearnerPayment | undefined> {
-  return await one<LearnerPayment>(`${SQL} AND p.id = ?`, userId, id);
+  return await one<LearnerPayment>(`${SQL} AND p.status IN ('paid', 'refunded') AND p.id = ?`, userId, id);
 }
 
-/** What was bought: the tutorial's title, or the live session. */
-export const paymentWhat = (p: LearnerPayment) => (p.kind === "video" ? (p.look_title ?? "A tutorial") : "Live session");
+const paymentDaySql = "COALESCE(p.paid_at, p.authorized_at, p.created_at)";
 
-/** Paid, or how much came back: all of it (an artist's cancel), or part (a learner's early cancel, less the fee). */
-export function paymentState(p: LearnerPayment): { label: string; refunded: boolean } {
-  if (p.refunded_cents >= p.total_cents && p.refunded_cents > 0) return { label: "Refunded", refunded: true };
-  if (p.refunded_cents > 0) return { label: "Part refunded", refunded: true };
-  return { label: "Paid", refunded: false };
+/** Whether money was taken, so it has a receipt and counts in what they've paid. */
+export const wasCharged = (p: Pick<LearnerPayment, "status">) => p.status === "paid" || p.status === "refunded";
+
+/** The day it was paid, or reserved. */
+export const paymentDay = (p: Pick<LearnerPayment, "paid_at" | "authorized_at" | "created_at">) => p.paid_at ?? p.authorized_at ?? p.created_at;
+
+/** Its receipt, once money was taken; else the session it's for, which says what's reserved or released. */
+export const paymentLink = (p: Pick<LearnerPayment, "id" | "status" | "ref_id">) => (wasCharged(p) ? `/payments/${p.id}` : `/sessions/${p.ref_id}`);
+
+/** What was bought: the look's title, a tutorial or a live session of it (sessions are booked per look); or what they owed. */
+export const paymentWhat = (p: LearnerPayment) =>
+  p.kind === "settle" ? "What you owed Blurbule" : (p.look_title ?? (p.kind === "video" ? "A tutorial" : "Live session"));
+
+/** Who it was paid to, and when: "Tutorial with Amara, paid Dec 8, 2026". */
+export const paymentLine = (p: LearnerPayment, timezone: string) =>
+  p.kind === "settle"
+    ? `To Blurbule, paid ${formatDay(paymentDay(p), timezone)}`
+    : `${p.kind === "video" ? "Tutorial" : "Live session"} with ${p.artist}, ${wasCharged(p) ? "paid" : "reserved"} ${formatDay(paymentDay(p), timezone)}`;
+
+/**
+ * Paid, or how much came back (`back`): all of it (an artist's cancel), or part (a learner's early cancel, less the fee),
+ * or what their bank took back after they disputed it. Or reserved on the card and not charged, or released without being
+ * charged.
+ */
+export function paymentState(p: LearnerPayment): { label: string; refunded: boolean; back: number } {
+  if (p.status === "authorized") return { label: "Reserved, not charged", refunded: false, back: 0 };
+  if (p.status === "released") return { label: "Released, not charged", refunded: false, back: 0 };
+  if (p.bank_taken_cents > 0) return { label: "Taken back by your bank", refunded: true, back: p.bank_taken_cents };
+  if (p.refunded_cents >= p.total_cents && p.refunded_cents > 0) return { label: "Refunded", refunded: true, back: p.refunded_cents };
+  if (p.refunded_cents > 0) return { label: "Part refunded", refunded: true, back: p.refunded_cents };
+  if (p.bank_disputing) return { label: "Disputed with your bank", refunded: false, back: 0 };
+  return { label: "Paid", refunded: false, back: 0 };
 }
 
-/** Where the thing bought lives: the tutorial's page, or the session's. */
-export const paymentHref = (p: LearnerPayment) => (p.kind === "video" ? `/looks/${p.ref_id}` : `/sessions/${p.ref_id}`);
+/** One line of what a payment cost (components/FeeRows.tsx FeeLines): what it is, its amount, and a total last. */
+export type CostLine = { label: string; cents: number; note?: string; total?: boolean };
+
+/**
+ * What a payment cost, itemised as checkout itemised it (checkout/[id]: the price, the platform and processing fees, a
+ * subtotal, the taxes, the total), or what they owed Blurbule and the card fee added; for its row on Payments (the user,
+ * 2026-12-19: "the payments on the learner profile should drop down and exapnd the cost breakdown like earnings in the
+ * arrtist profile"). A session waiting for the artist says it's charged once they confirm; one let go, that it never was.
+ */
+export function costLines(p: LearnerPayment): CostLine[] {
+  const fees = Math.max(0, p.total_cents - p.tax_cents - p.tax_artist_cents - p.price_cents);
+  const total: CostLine = {
+    label: wasCharged(p) ? "You paid" : p.status === "authorized" ? `Total, charged once ${p.artist} confirms` : "Total, never charged",
+    cents: p.total_cents,
+    total: true,
+  };
+  if (p.kind === "settle") return [{ label: "What you owed", cents: p.price_cents }, ...(fees > 0 ? [{ label: "Card processing fee", cents: fees }] : []), total];
+  // A registered artist's own GST/HST on their price, then ours on our fees, then the province's own (lib/sales-tax.ts).
+  const tax = receiptTax(p);
+  const taxes: CostLine[] = tax
+    ? [
+        ...(tax.artistTaxCents > 0 ? [{ label: `${p.artist}’s ${tax.label}`, cents: tax.artistTaxCents }] : []),
+        ...(tax.taxCents > 0 ? [{ label: tax.label, cents: tax.taxCents }] : []),
+        ...(tax.provincial ? [{ label: tax.provincial.label, cents: tax.provincial.cents }] : []),
+      ]
+    : [];
+  return [
+    { label: p.kind === "video" ? "Tutorial" : "Live session", cents: p.price_cents },
+    ...(fees > 0 ? [{ label: "Platform and processing fees", cents: fees }] : []),
+    { label: "Subtotal", cents: p.price_cents + fees },
+    ...(taxes.length ? taxes : [{ label: "Taxes", cents: 0 }]),
+    total,
+  ];
+}
+
+/** What came back of a payment, refunded to their card or taken back by their bank, and what they paid in the end; none when nothing did. */
+export function backLines(p: LearnerPayment, timezone: string): CostLine[] {
+  if (!wasCharged(p) || (p.refunded_cents <= 0 && p.bank_taken_cents <= 0)) return [];
+  return [
+    ...(p.refunded_cents > 0
+      ? [{ label: "Refunded to your card", note: p.refunded_at ? formatDay(p.refunded_at, timezone) : undefined, cents: -p.refunded_cents }]
+      : []),
+    ...(p.bank_taken_cents > 0 ? [{ label: "Taken back by your bank", cents: -p.bank_taken_cents }] : []),
+    { label: "You paid in the end", cents: p.total_cents - p.refunded_cents - p.bank_taken_cents, total: true },
+  ];
+}
+
+/** What they've paid in all, after refunds and what their bank took back. */
+export const paidSoFar = (payments: LearnerPayment[]) =>
+  payments.filter(wasCharged).reduce((n, p) => n + p.total_cents - p.refunded_cents - p.bank_taken_cents, 0);
+
+/** Where the thing bought lives: the tutorial's page, or the session's (nothing, for what they owed). */
+export const paymentHref = (p: LearnerPayment) => (p.kind === "video" ? `/looks/${p.ref_id}` : p.kind === "live" ? `/sessions/${p.ref_id}` : null);
 
 /** A payment's day in the reader's own time zone: "Dec 8, 2026". */
 export const formatDay = (iso: string, timezone: string) =>

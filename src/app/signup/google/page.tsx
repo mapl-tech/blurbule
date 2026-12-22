@@ -4,14 +4,15 @@ import { redirect } from "next/navigation";
 import { getCurrentUser, homeFor } from "@/lib/auth";
 import { googleStartHref, pendingSignup } from "@/lib/google";
 import { GoogleSignupForm } from "@/components/AuthForms";
-import { AuthShowcase } from "@/components/AuthShowcase";
+import { AuthLayout } from "@/components/AuthShowcase";
 import { GoogleButton } from "@/components/GoogleButton";
 
 export const metadata = { title: "Finish signing up" };
 
 /**
- * Someone new, back from Google (lib/google.ts): they confirm their name and choose to learn, teach or both, and the
- * account is made. The sign-up waits 30 minutes; after that, or in another browser, they start again with Google.
+ * Someone new, back from Google without a full name the sign-up form would take (lib/google.ts; everyone else is signed
+ * up straight away): they add it, and the account is made, as a learner like every account made with Google. The
+ * sign-up waits 30 minutes; after that, or in another browser, they start again with Google.
  */
 async function FinishColumn() {
   const user = await getCurrentUser();
@@ -40,10 +41,10 @@ async function FinishColumn() {
     <>
       <h1 className="display display-2 mb-3 text-ink">Almost there</h1>
       <p className="mb-8 text-body text-ink-2">
-        You’re signing up with Google as <span className="font-semibold text-ink">{pending.email}</span>. Check your name, and tell us what
-        you’re here for.
+        You’re signing up with Google as <span className="font-semibold text-ink">{pending.email}</span>. Add your full name below, and
+        you’re in.
       </p>
-      <GoogleSignupForm email={pending.email} first={pending.first_name} last={pending.last_name} side={side} />
+      <GoogleSignupForm email={pending.email} first={pending.first_name} last={pending.last_name} />
       <p className="mt-6 text-center text-small text-ink-2">
         Not you?{" "}
         <a href={googleStartHref({ from: "signup", next: pending.next, side })} className="font-semibold text-berry underline underline-offset-4">
@@ -56,17 +57,10 @@ async function FinishColumn() {
 
 export default function FinishGoogleSignupPage() {
   return (
-    <div className="container-page grid gap-12 py-12 md:py-20 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:items-center lg:gap-20">
-      <div className="mx-auto w-full max-w-[480px] lg:mx-0 lg:justify-self-end">
-        <Suspense fallback={<div className="h-[640px]" />}>
-          <FinishColumn />
-        </Suspense>
-      </div>
-      <div className="hidden lg:block">
-        <Suspense fallback={<div className="aspect-[8/5] rounded-[16px] bg-blush-100" />}>
-          <AuthShowcase order="oldest" />
-        </Suspense>
-      </div>
-    </div>
+    <AuthLayout formWidth="max-w-[480px]">
+      <Suspense fallback={<div className="h-[560px]" />}>
+        <FinishColumn />
+      </Suspense>
+    </AuthLayout>
   );
 }

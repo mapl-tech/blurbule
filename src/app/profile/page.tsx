@@ -63,7 +63,7 @@ async function Profile({ searchParams }: { searchParams: PageProps<"/profile">["
                   srcSet={photoSrcSet(mediaUrl(id))}
                   sizes="(min-width: 600px) 180px, 30vw"
                   alt={many ? `Your ${label.toLowerCase()} photo` : "Your photo"}
-                  className="aspect-[4/5] w-full rounded-[12px] bg-blush-100 object-cover"
+                  className="aspect-[3/4] w-full rounded-[12px] bg-blush-100 object-cover"
                 />
                 {many && <figcaption className="mt-2 text-label font-semibold text-ink">{label}</figcaption>}
               </figure>
@@ -71,7 +71,9 @@ async function Profile({ searchParams }: { searchParams: PageProps<"/profile">["
           ))}
         </ul>
       </section>
-      <section className="card p-6 md:p-8" aria-labelledby="details-h">
+      {/* On phones the questions' own cards sit straight on the page, as in the face-profile steps: inside this card too
+          they'd be too narrow for their names. */}
+      <section className="card p-6 max-sm:rounded-none max-sm:border-0 max-sm:bg-transparent max-sm:p-0 md:p-8" aria-labelledby="details-h">
         <div className="mb-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <h2 id="details-h" className="display display-4 text-ink">
             Skin and features
@@ -112,9 +114,9 @@ async function Profile({ searchParams }: { searchParams: PageProps<"/profile">["
           </p>
         )}
         <form action={deleteFaceData} className="flex flex-col items-start gap-5">
-          <label className="flex cursor-pointer gap-3 text-small text-ink">
+          <label className="-my-2.5 flex cursor-pointer gap-3 py-2.5 text-small text-ink">
             <input type="checkbox" name="confirm" value="yes" required className="mt-0.5 size-5 shrink-0 accent-[var(--danger)]" />
-            I understand this can&apos;t be undone.
+            I understand this can’t be undone.
           </label>
           <button className="btn btn-danger">Delete face data</button>
         </form>

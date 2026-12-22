@@ -1,7 +1,7 @@
 import "server-only";
 import { all, one, parseJson, nowIso } from "./db";
 import { reportWindowEnd } from "./payments";
-import { hasBadge } from "./badge";
+import { DISPUTE_AGAINST_SQL, hasBadge } from "./badge";
 
 // ---------------------------------------------------------------------------------------------
 // Where each checklist stands, for the admin pages (the user, 2026-12-13: "have information on video tutorials that
@@ -47,11 +47,11 @@ export async function learnerCheckState(p: PaymentLike, sinceArg?: string): Prom
   if (!p.paid_at) return { state: "none", why: "Not paid yet" };
   let from = p.paid_at;
   if (p.kind === "live") {
-    const b = await one<{ status: string; ends_at: string }>("SELECT status, ends_at FROM bookings WHERE id = ?", p.ref_id);
+    const b = await one<{ status: string; ends_at: string; expert_joined_at: string | null }>("SELECT status, ends_at, expert_joined_at FROM bookings WHERE id = ?", p.ref_id);
     if (!b) return { state: "none", why: "Session not found" };
     // A session the learner wasn't at was recorded for them (the user, 2026-12-13): they check the recording.
     if (b.status === "no_show_expert") return { state: "none", why: "None needed: the artist didn’t join" };
-    if (b.status === "no_show_both") return { state: "none", why: "None needed: neither joined" };
+    if (b.status === "no_show_both") return { state: "none", why: b.expert_joined_at ? "None needed: nothing was recorded" : "None needed: neither joined" };
     if (b.status !== "completed" && b.status !== "no_show_user") {
       const ahead = ["confirmed", "requested"].includes(b.status) && b.ends_at > nowIso();
       return { state: "none", why: ahead ? "After the session" : "None needed: it didn’t go ahead" };
@@ -220,11 +220,15 @@ export async function tutorialSaleChecks(
  * that's up now, and complained about nothing: no problem report on that purchase and no report about the tutorial.
  * A new video starts again. Someone complaining later doesn't take it off (the user, 2026-12-13: "it stays but we have
  * the option to remove it"): our team can remove it (lib/admin-moderate.ts removeBadge), and it then stays off for that
- * video, whoever ticks next, until they put it back. Only reads. `shown`: whether its page shows the Verified badge now
- * (lib/badge.ts, the same rule in SQL): only on a published look sold as a video tutorial (the user, 2026-12-15).
+ * video, whoever ticks next, until they put it back. Or awarded by our team's check of the video that's up now, which
+ * its artist paid for (the user, 2026-12-17; lib/look-checks.ts). Once a check is paid for, only it can give the badge
+ * until our team has passed it: learners' checklists don't count meanwhile (lib/badge.ts). Only reads. `shown`:
+ * whether its page shows the Verified badge now (lib/badge.ts, the same rule in SQL): only on a published look sold as a
+ * video tutorial (the user, 2026-12-15).
  */
 export type BadgeState =
-  | { state: "awarded"; at: string; learner: string; learnerId: string; shown: boolean }
+  /** `from`: whose checklist earned it ("Ana’s checklist"), or our team's check (lib/look-checks.ts). */
+  | { state: "awarded"; at: string; from: string; shown: boolean }
   | { state: "removed"; at: string; by: string; note: string; shown: boolean }
   | { state: "not"; why: string; shown: boolean };
 
@@ -241,7 +245,8 @@ export async function verifiedBadgeState(look: { id: string; video_file: string 
   const sent = await all<{ items: string; created_at: string; user_id: string; name: string; deleted: number; video_file: string | null; complained: number }>(
     `SELECT c.items, c.created_at, c.user_id, u.name, u.password_hash = 'deleted' AS deleted, c.video_file,
             (EXISTS (SELECT 1 FROM problem_reports r WHERE r.payment_id = p.id)
-              OR EXISTS (SELECT 1 FROM reports r WHERE r.look_id = p.ref_id AND r.reporter_id = c.user_id)) AS complained
+              OR EXISTS (SELECT 1 FROM reports r WHERE r.look_id = p.ref_id AND r.reporter_id = c.user_id)
+              OR EXISTS (SELECT 1 FROM disputes d WHERE d.payment_id = p.id AND ${DISPUTE_AGAINST_SQL("d")})) AS complained
        FROM learner_checks c JOIN payments p ON p.id = c.payment_id JOIN users u ON u.id = c.user_id
       WHERE c.kind = 'video' AND p.kind = 'video' AND p.ref_id = ? AND p.status = 'paid' AND p.refunded_cents = 0
       ORDER BY c.created_at`,
@@ -249,7 +254,18 @@ export async function verifiedBadgeState(look: { id: string; video_file: string 
   );
   const clean = sent.filter((c) => !c.complained && unticked(c.items) === 0);
   const won = clean.find((c) => c.video_file === look.video_file);
-  if (won) return { state: "awarded", at: won.created_at, learner: won.deleted ? "a deleted account" : won.name, learnerId: won.user_id, shown };
+  // Our team's check of this video, which its artist paid for (the user, 2026-12-17): the same badge.
+  const checked = await one<{ at: string; by: string | null }>(
+    `SELECT k.checked_at AS at, u.name AS by FROM look_checks k LEFT JOIN users u ON u.id = k.checked_by
+      WHERE k.look_id = ? AND k.status = 'passed' AND k.video_file = ? ORDER BY k.checked_at LIMIT 1`,
+    look.id,
+    look.video_file,
+  );
+  if (checked) return { state: "awarded", at: checked.at, from: `our team’s check${checked.by ? ` (${checked.by})` : ""}`, shown };
+  // Paid for and not passed yet: only our check can give it the badge (the user, 2026-12-17).
+  const open = await one<{ status: string }>("SELECT status FROM look_checks WHERE look_id = ? AND status IN ('pending','waiting','changes')", look.id);
+  if (open) return { state: "not", why: open.status === "changes" ? "Our team asked for changes: only our check can give it now" : "Waiting for our team’s check, which alone can give it now", shown };
+  if (won) return { state: "awarded", at: won.created_at, from: `${won.deleted ? "a deleted account" : won.name}’s checklist`, shown };
   if (clean.length) return { state: "not", why: "Earned by an earlier video", shown };
   if (sent.length) return { state: "not", why: "Every checklist had a problem", shown };
   const sales = (await one<{ n: number; kept: number }>(

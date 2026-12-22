@@ -11,7 +11,7 @@ This policy explains what we collect, why, who can see it, how long we keep it a
 
 ## Who we are
 
-Blurbule is run by [COMPANY LEGAL NAME], [REGISTERED ADDRESS]. “Blurbule”, “we” and “us” mean [COMPANY LEGAL NAME]. “You” means anyone who uses Blurbule: learners, artists and visitors. We decide how your information is used, so we’re responsible for it. In European law, that makes us the controller.
+Blurbule is run by MAPL TECH Inc., [REGISTERED ADDRESS]. “Blurbule”, “we” and “us” mean MAPL TECH Inc. “You” means anyone who uses Blurbule: learners, artists and visitors. We decide how your information is used, so we’re responsible for it. In European law, that makes us the controller. We’re a Canadian company, so Canada’s federal privacy law for businesses, the Personal Information Protection and Electronic Documents Act (PIPEDA), applies to how we handle your information.
 
 Our representative in the European Union is [EU REPRESENTATIVE]. In the United Kingdom, it’s [UK REPRESENTATIVE]. This policy works together with our [Terms of Service](/terms).
 
@@ -19,13 +19,14 @@ Our representative in the European Union is [EU REPRESENTATIVE]. In the United K
 
 ### Information you give us
 
-- **Account details:** your first and last name. Other people only ever see your first name; your last name is seen only by you and our team. Whether you’re a learner or an artist, and your time zone, so session times show correctly.
+- **Account details:** your first and last name. Other people only ever see your first name; your last name is seen only by you and our team. We also keep whether you’re a learner or an artist, and your time zone, so session times show correctly.
 - **Login details:** your email address, which we ask you to confirm, and your password, stored only in scrambled form. If you sign up or log in with Google, Google tells us your name, your email address, that Google has confirmed it, and the ID of your Google account, nothing else. We never see your Google password, and you don’t need a Blurbule password until you choose one.
 - **Your face profile:** a bare-face photo and what’s measured from it. See [Biometric data](/privacy#biometric-data).
 - **Artist details:** your bio, experience and specialties, your prices and available hours.
-- **Payout details, if you’re an artist:** the US bank account or Wise account we pay you into: the account holder’s name and address, the routing number, the account number and the account type.
-- **Your tax information, if you’re an artist:** what you give us on your Payouts page before your first payout and before you offer live sessions: your legal name, date of birth, home address, the country where you live for tax purposes, your personal tax number (or that your country doesn’t issue one), and your GST/HST registration number if you have one, with when and from which IP address you gave it. We encrypt your tax number and date of birth, and show only the last four digits of the number back to you.
+- **Payout details, if you’re an artist:** the bank account or Wise account we pay you into: the account holder’s name and address, the account’s currency, the bank’s details (such as its routing number, sort code or bank code), the account number and the account type. We keep only the last four characters of the account number; the whole number goes to Wise. For an account in Argentine pesos, Wise also asks for your CUIL or CUIT: we pass it to Wise and don’t keep it.
+- **Your tax information, if you’re an artist:** what you give us on your Payouts page before your looks go on sale and before we pay you: your legal name, date of birth, home address, the country where you live for tax purposes, your personal tax number (or that your country doesn’t issue one), and your GST/HST registration number if you have one, with when and from which IP address you gave it. We encrypt your tax number and date of birth, and show only the last four digits of the number back to you.
 - **Your card on file, if you’re an artist:** you type it into Stripe’s form and Stripe keeps it. We see only its brand, the last four digits and the expiry date, and keep when you agreed that we can charge it for what you owe.
+- **Cards you save, if you learn:** if you save a card to pay faster next time, Stripe keeps it. We see only its brand, the last four digits and the expiry date, and it’s only used when you choose it at checkout.
 - **Your looks, if you’re an artist:** photos, tutorial videos, step names and timestamps, product lists, store links and captions. We keep smaller copies of your photos and videos, without hidden details such as location.
 - **Messages:** your name, email address and message when you use our [Contact us](/contact) page or email us. With a message sent through the page, we also keep the page you came from and your browser and device type, which help us fix problems.
 - **Reports:** if you report a look or an artist, what you reported, why, and anything else you tell us about it.
@@ -34,11 +35,10 @@ Our representative in the European Union is [EU REPRESENTATIVE]. In the United K
 ### Information from using Blurbule
 
 - **Purchases and bookings:** what you bought or booked, prices, fees, sales tax and refunds, session times and changes, and when each person joined a session, so we can tell if someone didn’t show up.
-- **Where you live, for sales tax:** the country you tell us at checkout and, in Canada, your postal code and the province it’s in, which sets the GST/HST rate. We keep it on your account so you’re not asked every time, and you can change it at checkout.
+- **Your billing address, for sales tax:** the country you give at checkout and, in Canada, your postal code and the province or territory it’s in, which sets the rate of any sales tax. We keep it on your account so you’re not asked every time, and you can change it at checkout.
 - **Your library:** when you last watched each tutorial, and recordings of your live sessions.
-- **Saved and passed artists:** which artists you saved or passed on from your matches, and when, so they wait for you on your [Saved](/saved) page. Artists aren’t told.
+- **Saved and passed artists, and favourite looks:** which artists you saved or passed on from your matches, the look that was showing when you did, and when, so they wait for you on your [Saved](/saved) page; and the looks you favourite, so they stand out on the artist’s page. Artists aren’t told.
 - **Card payments:** you type your card details into Stripe’s form on our checkout page. They go straight to Stripe, so we never see or keep your full card number.
-- **Older PayPal payments:** for payments made with PayPal before we stopped taking it, we keep PayPal’s reference number.
 - **Checklists:** what you tick on a checklist, with any note you add: learners after buying a tutorial or after a live session, artists before publishing a tutorial and before and after teaching a session. What a learner tells us is missing goes to our team as a report.
 - **Security records:** your login cookie, short-lived records of attempts to log in or ask for email links, including the email or IP address used, and the date you last used Blurbule while logged in.
 - **Notifications:** what we’ve told you about and whether you’ve read it. If you turn on push notifications, the delivery address your browser creates for your device.
@@ -58,7 +58,7 @@ We treat your face photos, and everything measured or worked out from them, as b
 > - **Kept until you delete it,** and for no more than 2 years after your last visit.
 > - **Yours to delete** at any time on your [face profile](/profile) page. It’s gone straight away, and from our backups when they expire.
 
-Laws in several places protect this kind of data, including Illinois, Texas, Washington and Colorado, the European Union and the United Kingdom. This section is our written policy for biometric data, and it applies to everyone.
+Laws in several places protect this kind of data, including Canada, Illinois, Texas, Washington and Colorado, the European Union and the United Kingdom. This section is our written policy for biometric data, and it applies to everyone.
 
 ### What face data we collect
 
@@ -88,16 +88,16 @@ We use face data only to match learners with artists, to show how an artist’s 
 
 We ask for your consent before your face is measured or any face data is collected. You give it by ticking a box yourself, after reading what we collect, why, who can see it and how long we keep it. Ticking it is your written consent, and we record when you gave it and the wording you agreed to.
 
-You can withdraw your consent at any time by deleting your face data on your [face profile](/profile) page. We email you a link to confirm it’s you, and your face data is deleted as soon as you confirm. Learners can still buy tutorials and book sessions without it. Artists need it to appear in matches.
+You can withdraw your consent at any time by deleting your face data on your [face profile](/profile) page. We email you a link to confirm it’s you, and your face data is deleted as soon as you confirm. Without it, learners keep everything they’ve bought or booked and can still open those artists’ pages, but they need a face photo to see other artists and looks. Artists need it to appear in matches.
 
 ### Who can see it
 
 - **Your photo:** private to your account, whether you learn or teach. Other learners and artists never see it.
 - **Learners:** your face data is private too. Artists and other learners can’t see it.
-- **Artists:** your skin tone, undertone, skin type and features are public, on your profile and next to your looks. Your measurements aren’t shown. The before and after photos you add to a look aren’t measured or used for matching: they’re part of the look, and public once you publish it.
+- **Artists:** your skin tone, undertone, skin type and features are shown to learners, on your profile and next to your looks. Your measurements aren’t shown. The before and after photos you add to a look aren’t measured or used for matching: they’re part of the look, and shown to learners once you publish it.
 - **If you learn and teach:** you have one photo, used for both your profiles, and it stays private.
 - **Our team:** a small number of staff can open your photo and see your face data, only when their work needs it, such as helping you or looking into a report.
-- **Our hosting provider:** [HOSTING PROVIDER] stores it for us and may not use it for anything else.
+- **Our hosting providers:** Supabase (our database) and Cloudflare (our file storage) store it for us and may not use it for anything else.
 
 ### What we never do
 
@@ -105,7 +105,7 @@ You can withdraw your consent at any time by deleting your face data on your [fa
 - We never share it with advertisers or data brokers.
 - We never use it to recognise you, confirm who you are or find you in other photos. We only compare it with the face data of artists on Blurbule.
 - We never measure faces in live sessions, recordings or tutorials, and we never create voiceprints.
-- We never give it to anyone except our hosting provider, unless you agree or the law requires it, such as a valid warrant or court order.
+- We never give it to anyone except our hosting providers, unless you agree or the law requires it, such as a valid warrant or court order.
 
 ### How long we keep face data
 
@@ -137,7 +137,8 @@ Matching is automatic. It decides which artists we suggest and in what order, an
 
 ## What other people can see
 
-- **Anyone, even without an account:** artists’ first names, profiles, skin tone, undertone, skin type and features. Published looks with their before and after photos, titles, step names, shades and prices, and how many people unlocked each one. Artists’ session prices, and the Verified badge.
+- **Learners who’ve added their face photo:** artists’ first names, profiles, skin tone, undertone, skin type and features; published looks with their before and after photos, titles, step names, shades and prices, and how many people unlocked each one; artists’ session prices, and the Verified badge. Learners without a face photo can still open the pages of artists and looks they bought or booked.
+- **Visitors who scan their face before making an account:** only their three closest matches: each artist’s first name, how closely they match and why, and one look’s before and after photos.
 - **Learners who unlock a tutorial:** the video and product list, and captions if the artist added them.
 - **Artists:** the first name of learners who book them, and when each session is. In a session, you see and hear each other, and afterwards you can both watch the recording. Artists never see learners’ photos, face data, last names or email addresses.
 - **Our team:** a small number of staff, only when their work needs it, such as helping you, looking into a report or sorting out a payment. That can include opening your face photo.
@@ -148,14 +149,14 @@ Other members never see your email address or whether you reported them, and nob
 
 We share information only with companies that help us run Blurbule, and only what each one needs. We don’t sell your personal information or share it for targeted advertising.
 
-- **Stripe** handles card payments, and keeps the cards artists save for fees. We tell Stripe what you’re buying and the price, and you give it your card details directly. For artists, we give Stripe your name and email address. Stripe’s [privacy policy](https://stripe.com/privacy) applies.
+- **Stripe** handles card payments, and keeps the cards artists save for fees and the cards learners save for checkout. We tell Stripe what you’re buying, the price and your email address, and you give it your card details directly. For artists, we also give Stripe your name. Stripe’s [privacy policy](https://stripe.com/privacy) applies.
 - **Wise** sends artists their payouts. For each payout, we give Wise your name, address and the account details you gave us, and the amount. Wise’s [privacy policy](https://wise.com/legal/privacy-notice) applies.
 - **Google,** only if you choose to sign up or log in with Google. When you do, Google confirms who you are and sends us your name, email address and Google account ID. We don’t send Google anything about what you do on Blurbule. Google’s [privacy policy](https://policies.google.com/privacy) applies.
-- **Hosting:** [HOSTING PROVIDER] stores our website, database and files.
+- **Hosting:** Netlify runs our website, Supabase keeps our database and Cloudflare stores our files.
 - **Email:** Resend sends our emails, so it receives your email address and what each email says.
 - **Password check:** when you choose a password, we check it hasn’t appeared in a known data breach, using Have I Been Pwned’s Pwned Passwords service. We send only the first five characters of a scrambled code made from the password, called a hash. Your password itself never leaves our servers, and nothing else about you is sent.
 - **Push services:** if you turn on push notifications, messages pass through your browser maker’s push service, such as Google, Apple or Mozilla. They’re encrypted, so the service can’t read them.
-- **Connection service:** [CONNECTION SERVICE PROVIDER] helps devices find each other to start a live session. It sees your IP address, but not your video or sound.
+- **Cloudflare** runs our live sessions. It carries your video and sound between you and the other person, so it sees your IP address, and it records sessions for us. We give it your first name, which shows on your picture in the session’s recording. Cloudflare deletes its copy of a recording after 7 days: we copy it into our own storage before then. Cloudflare’s [privacy policy](https://www.cloudflare.com/privacypolicy/) applies.
 - **Stores:** a store link takes you to the store’s own site, which may set its own cookies. We don’t send stores anything about you.
 - **The Canada Revenue Agency:** we’re a Canadian company, so each year we report what artists earn from live sessions to the Canada Revenue Agency, with the tax information they gave us, as Canada’s rules for platforms require. The Canada Revenue Agency may share it with the tax authority of the country where the artist lives.
 - **Advisers and authorities:** our lawyers and accountants when we need them, and authorities when the law requires it or someone’s safety is at risk.
@@ -165,9 +166,9 @@ Face data is only ever shared as described in [Biometric data](/privacy#biometri
 
 ## Live sessions and recordings
 
-Live sessions run in your browser. Your video and sound travel directly between your device and the other person’s, not through our servers. To start the call, the two devices swap connection details through our servers. These include IP addresses, so the other person’s device can see yours. We delete these details a day after the session ends. We also note when each of you joins.
+Live sessions run in your browser, and Cloudflare carries the video and sound between you (see [Who we share it with](/privacy#who-we-share-it-with)). We note when each of you joins and when you’re in the session.
 
-Every session is recorded, so the learner can rewatch it. Learners agree to this when they book, and artists when they turn on live sessions. The recording is made in the artist’s browser and uploaded in small pieces during the session. It shows the artist full size, the learner in a corner, and both voices. You can mute your microphone or turn off your camera at any time.
+Sessions are recorded so the learner can rewatch them: the artist starts and stops the recording in the session room, and both of you can see when it’s recording. Learners agree to this when they book, and artists when they turn on live sessions. Cloudflare records it while it’s on, and we copy the recording into our own storage. It shows each of you with your first name, and has both voices. You can mute your microphone or turn off your camera at any time.
 
 Only Blurbule records sessions. Nobody in a session may record, screenshot or stream it themselves, or share our recording outside Blurbule, because it shows the other person’s face and voice. If someone does, tell us through our [Contact us](/contact?topic=report) page and we’ll act on it.
 
@@ -182,16 +183,17 @@ Your browser also keeps:
 - the files that measure faces, and the speech-to-text files artists use for captions, so they don’t download again;
 - copies of photos it has shown you, for up to an hour;
 - an artist’s unsaved captions, until they’re saved;
-- a small background script called a service worker. It lets Blurbule open like an app from your home screen, shows a short page saying you’re offline when there’s no connection, and shows push notifications if you turn them on on your [Notifications](/notifications) page. The only thing it stores is that offline page;
+- a small background script called a service worker. It lets Blurbule open like an app from your home screen, shows a short page saying you’re offline when there’s no connection, and shows push notifications if you turn them on from your [Notifications](/notifications) page. The only thing it stores is that offline page;
 - whether you chose “Not now” when we offered to add Blurbule to your home screen, so we don’t ask again.
 
 ## How long we keep it
 
-- **Account details, notifications and saved artists:** while your account is open.
+- **Account details, notifications, saved artists and favourite looks:** while your account is open.
 - **Face data:** until you delete it or your account, and within 2 years of your last visit at most.
 - **Artists’ profiles and looks:** until the artist deletes their artist profile or account. Learners keep tutorials they bought, as our [Terms of Service](/terms) explain.
 - **Recordings:** while the learner’s account is open.
-- **An artist’s saved card:** with Stripe while they teach, and for 120 days after they delete their artist profile or account, in case a learner’s bank disputes a payment late. Then we remove it.
+- **An artist’s card on file:** with Stripe while they teach, and for 120 days after they delete their artist profile or account, in case a learner’s bank disputes a payment late. Then we remove it.
+- **Cards learners save:** with Stripe until you remove them on your [Payments](/payments#cards) page, or delete your learner profile or account.
 - **Payment, payout and booking records, and artists’ tax information:** as long as tax and accounting law requires: six years after the end of the year they relate to, under Canada’s tax law. If you delete your account, we remove your name and email address from the records, but we keep the tax information the law needs.
 - **Checklists:** as long as the payment, booking or look they’re about.
 - **Push subscriptions:** until you turn notifications off or delete your account.
@@ -201,7 +203,6 @@ Your browser also keeps:
 - **Newsletter:** while you’re subscribed. When you unsubscribe, we stop sending it straight away and keep your address with the dates you subscribed and unsubscribed, as a record that you asked us to stop, until you ask us to delete it or delete your account. If you don’t confirm a subscription from our newsletter form, we delete it after a week. One you asked for when making your account waits until you confirm your email address.
 - **Records of login attempts:** one day.
 - **Google sign-ins in progress:** 30 minutes at most. The link between your Google account and your Blurbule account stays while your account is open, or until you disconnect it.
-- **Live session connection details:** until a day after the session ends.
 - **Technical logs:** [SECURITY LOG RETENTION PERIOD].
 - **Backups:** [BACKUP RETENTION PERIOD].
 
@@ -212,16 +213,17 @@ Your browser also keeps:
 - Change or delete your face data on your [face profile](/profile) page.
 - Change your names, email address and password on your [Account](/account) page, and connect or disconnect Google there.
 - Turn push notifications on or off on your [Notifications](/notifications) page.
+- Remove a card you saved for checkout on your [Payments](/payments#cards) page.
 - Unsubscribe from the newsletter with the Unsubscribe button in any newsletter.
 - Delete your account on your [Account](/account) page. If you learn and teach, you can delete just one of your profiles instead.
 
 ### Deleting your account
 
-If you delete your account, we delete your profile, face data and photos, notifications, push subscriptions, newsletter subscription, session recordings and unlocked tutorials. We keep payment, payout and booking records as long as tax and accounting law requires, without your name or email address, and an artist’s tax information for as long as tax law requires. If you have a session coming up, cancel it or wait until it’s over first.
+If you delete your account, we delete your profile, face data and photos, notifications, push subscriptions, newsletter subscription, session recordings, unlocked tutorials and the cards you saved for checkout. We keep payment, payout and booking records as long as tax and accounting law requires, without your name or email address, and an artist’s tax information for as long as tax law requires. If you have a session coming up, cancel it or wait until it’s over first.
 
-If you teach, we also delete your artist profile, bio, hours, payout account and any looks nobody has bought or booked. Your saved card stays with Stripe for 120 days, in case a learner’s bank disputes a payment late, and then we remove it. Learners keep the tutorials they bought from you. If you delete your whole account, those tutorials no longer show your name. You can delete once your booked sessions are over, nothing is owed either way, and no problem report or bank dispute about one of your sales is still open, as our [Terms of Service](/terms#deleting-your-artist-profile) explain.
+If you teach, we also delete your artist profile, bio, hours, payout account and any looks nobody has bought or booked. Your card on file stays with Stripe for 120 days, in case a learner’s bank disputes a payment late, and then we remove it. Learners keep the tutorials they bought from you. If you delete your whole account, those tutorials no longer show your name. You can delete once your booked sessions are over, nothing is owed either way, and no problem report or bank dispute about one of your sales is still open, as our [Terms of Service](/terms#deleting-your-artist-profile) explain.
 
-If you learn and teach, you can delete just one of your profiles and keep the other. Deleting your learner profile deletes its face data, your session recordings, unlocked tutorials and saved artists. Your face photo stays, for your artist profile. Deleting your artist profile deletes what’s listed above for artists.
+If you learn and teach, you can delete just one of your profiles and keep the other. Deleting your learner profile deletes your learner face details (skin tone, undertone, skin type, features and measurements), your session recordings, unlocked tutorials, saved artists, favourite looks and the cards you saved for checkout. Your face photo stays, because your artist profile uses it too. Deleting your artist profile deletes what’s listed above for artists.
 
 ### Your privacy rights
 
@@ -231,7 +233,7 @@ To ask, email [hello@blurbule.example](mailto:hello@blurbule.example) from your 
 
 If you live in a US state with a privacy law, such as California, Colorado, Connecticut, Texas or Virginia: we don’t sell your personal information or share it for targeted advertising, and we use sensitive information, such as face data, only as this policy says and with your consent. If we turn down your request, reply to appeal. If you’re still unhappy, you can contact your state attorney general.
 
-If you’re in the EU or UK, you can complain to your data protection authority, such as the UK’s Information Commissioner’s Office. We’d like the chance to put things right first.
+If you’re in Canada, you can complain to the Office of the Privacy Commissioner of Canada. If you’re in the EU or UK, you can complain to your data protection authority, such as the UK’s Information Commissioner’s Office. We’d like the chance to put things right first.
 
 ## Keeping it safe
 
@@ -241,7 +243,7 @@ No system is perfectly secure. Use a strong password you don’t use anywhere el
 
 ## International transfers
 
-We store your information in [DATA STORAGE LOCATION]. Some companies that help us, such as Stripe, Wise and our email provider, may handle it in other countries, including the United States. When information leaves the EU, the UK or Switzerland, we use safeguards the law approves, such as standard contractual clauses or the EU-US Data Privacy Framework. You can ask us for a copy.
+We store your information in the United States. Some companies that help us, such as Stripe, Wise and our email provider, may also handle it in other countries. When information leaves the EU, the UK or Switzerland, we use safeguards the law approves, such as standard contractual clauses or the EU-US Data Privacy Framework. You can ask us for a copy.
 
 ## Children
 
@@ -251,4 +253,4 @@ Blurbule is for adults. You must be 18 or older to create an account. We don’t
 
 We’ll update this policy when Blurbule or the law changes, and we’ll change the date at the top. If a change is important, we’ll tell you by email or on Blurbule before it takes effect. We’ll ask for your consent before using face data in any new way.
 
-Questions or requests? Email [hello@blurbule.example](mailto:hello@blurbule.example), use our [Contact us](/contact?topic=privacy) page, or write to [COMPANY LEGAL NAME], [REGISTERED ADDRESS].
+Questions or requests? Email [hello@blurbule.example](mailto:hello@blurbule.example), use our [Contact us](/contact?topic=privacy) page, or write to MAPL TECH Inc., [REGISTERED ADDRESS].

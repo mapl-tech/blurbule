@@ -1,13 +1,16 @@
 import "server-only";
 import { all, one } from "./db";
 import { formatUsd, processingFee } from "./money";
-import { artistShareLeft, getPayment, type Payment } from "./payments";
+import { provincialLabel, taxLabel } from "./sales-tax";
+import { artistShareLeft, feeTax, getPayment, type Payment } from "./payments";
 import { party, type Party } from "./case-file";
 import { verifiedBadgeState, type BadgeState } from "./admin-checklists";
 import { problemReasonLabel } from "./problem-reasons";
 import { REPORT_REASONS, type ReportReason } from "./report-reasons";
 import { CONTENT_DISPUTED_SQL, CONTENT_MOVED_SQL, CONTENT_REFUNDED_SQL, PROBLEM_DISPUTED_SQL, PROBLEM_MOVED_SQL, PROBLEM_REFUNDED_SQL } from "./report-moved";
 import type { ListingChoice } from "@/components/admin/PersonActions";
+import { REMOVE_FOR_EVERYONE } from "./listing-choices";
+import { lookRemovableSql } from "./studio";
 
 // ---------------------------------------------------------------------------------------------
 // The Reports tab (the user, 2026-12-12: "rename the 'looks' tab 'reports', put the newest reports first … this should
@@ -29,6 +32,8 @@ export type RefundLimits = {
   most: number;
   /** Stripe's fee on the payment: the artist pays it too when it's their fault and everything goes back. */
   fee: number;
+  /** The GST/HST on that fee, for an artist who lives in Canada (payments.chargeArtistFee), else 0. */
+  feeGst: number;
   /** The artist has been paid for it already, so what they pay is charged to their card (or off their next payouts). */
   sent: boolean;
 };
@@ -59,8 +64,10 @@ export async function refundLimits(p: Payment): Promise<RefundLimits> {
   return {
     left: p.status === "paid" ? Math.max(0, p.total_cents - p.refunded_cents) : 0,
     total: p.total_cents,
-    most: sent ? Math.max(0, p.expert_net_cents - taken) : await artistShareLeft(p),
+    // Once sent: what they were sent, less what earlier refunds took back (as staffRefund counts it).
+    most: sent ? Math.max(0, p.expert_net_cents + p.tax_artist_cents - (p.expert_tax_cents ?? 0) - taken) : await artistShareLeft(p),
     fee: processingFee(p.total_cents),
+    feeGst: await feeTax(p.expert_id, processingFee(p.total_cents)),
     sent,
   };
 }
@@ -79,21 +86,29 @@ export type PaidFacts = {
 
 /** The reporter's payment, as our team needs to see it. */
 async function paidFacts(p: Payment, openProblem: boolean, tz: string): Promise<PaidFacts> {
-  const learnerCard = Math.max(0, p.total_cents - p.price_cents - p.user_fee_cents);
+  const learnerCard = Math.max(0, p.total_cents - p.tax_cents - p.tax_artist_cents - p.price_cents - p.user_fee_cents);
   const artistCard = Math.max(0, p.price_cents - p.expert_fee_cents - p.expert_net_cents);
   const rows = [
     { label: "Artist’s price", value: formatUsd(p.price_cents) },
-    { label: "Service fee added (10%)", value: formatUsd(p.user_fee_cents) },
+    { label: "Platform fee added (10%)", value: formatUsd(p.user_fee_cents) },
     { label: "Card processing, learner’s half", value: formatUsd(learnerCard) },
+    // A registered artist's own GST/HST on their price (option B), and Blurbule's, for a learner in Canada.
+    ...(p.tax_artist_cents > 0 ? [{ label: "Artist’s own GST/HST added", value: formatUsd(p.tax_artist_cents) }] : []),
+    ...(p.tax_cents - p.ptax_cents > 0 ? [{ label: `${p.tax_province ? taxLabel(p.tax_province) : "GST/HST"} added, for Blurbule`, value: formatUsd(p.tax_cents - p.ptax_cents) }] : []),
+    // The province's own: QST, PST or RST (sales-tax.PROVINCIAL_TAX), collected by Blurbule for the province.
+    ...(p.ptax_cents > 0 && p.tax_province ? [{ label: `${provincialLabel(p.tax_province, p.ptax_name)} added, for the province`, value: formatUsd(p.ptax_cents) }] : []),
     { label: "Learner paid", value: formatUsd(p.total_cents), strong: true },
-    { label: "Service fee taken off (10%)", value: `−${formatUsd(p.expert_fee_cents)}` },
+    { label: "Platform fee taken off (10%)", value: `−${formatUsd(p.expert_fee_cents)}` },
     { label: "Card processing, artist’s half", value: `−${formatUsd(artistCard)}` },
     { label: "Artist’s share", value: formatUsd(p.expert_net_cents), strong: true },
-    { label: "Blurbule keeps (both service fees)", value: formatUsd(p.user_fee_cents + p.expert_fee_cents) },
+    ...(p.tax_artist_cents > 0 ? [{ label: "Plus their own GST/HST, passed to them", value: formatUsd(p.tax_artist_cents) }] : []),
+    { label: "Blurbule keeps (both platform fees)", value: formatUsd(p.user_fee_cents + p.expert_fee_cents) },
     { label: "Card processing, for Stripe’s fees", value: formatUsd(learnerCard + artistCard) },
   ];
   let artistPay: string;
-  if (p.transfer_ref === "debt") {
+  if (p.transfer_ref === "given-up") {
+    artistPay = "Given up by the artist when they left: less than Wise’s fee to send";
+  } else   if (p.transfer_ref === "debt") {
     artistPay = "Went to what the artist owed Blurbule";
   } else if (p.transfer_ref && p.transfer_ref !== "none") {
     const po = await payoutOf(p);
@@ -115,22 +130,30 @@ const shortDay = (iso: string, timeZone: string) => new Date(iso).toLocaleDateSt
 
 type LookRow = {
   id: string; title: string; status: string; removed_at: string | null; hidden_at: string | null; held_at: string | null; left_at: string | null; buyers: number;
-  video_file: string | null; review_status: string;
+  video_file: string | null; review_status: string; deleted_at: string | null; unpaid_at: string | null;
+  /** It can be removed for everyone (lib/legal-removal.ts). */
+  removable: number;
 };
 
 /** Where a tutorial stands now, in a few words. */
 function lookState(l: LookRow | undefined) {
   if (!l) return "Deleted";
   if (l.left_at) return "The artist left: off sale";
+  if (l.deleted_at) return "Deleted by the artist: buyers keep it";
   if (l.removed_at) return "Taken down";
   if (l.held_at) return "Off sale until it’s fixed";
   if (l.hidden_at) return "Hidden";
+  if (l.unpaid_at) return "Hidden: look spots unpaid";
   return l.status === "published" ? "On sale" : "Not published";
 }
 
 /** What our team can do to the tutorial now (lib/admin-moderate.ts, lib/moderation.ts, lib/look-hold.ts). */
 function videoChoices(l: LookRow | undefined): ListingChoice[] {
-  if (!l || l.left_at) return [];
+  return l ? [...ownVideoChoices(l), ...(l.removable ? [REMOVE_FOR_EVERYONE] : [])] : [];
+}
+
+function ownVideoChoices(l: LookRow): ListingChoice[] {
+  if (l.left_at || l.deleted_at) return [];
   const del: ListingChoice[] = l.buyers
     ? []
     : [{ value: "delete", label: "Delete the video" }];
@@ -145,8 +168,8 @@ function videoChoices(l: LookRow | undefined): ListingChoice[] {
 const lookRow = async (id: string | null) =>
   id
     ? await one<LookRow>(
-        `SELECT l.id, l.title, l.status, l.removed_at, l.hidden_at, l.held_at, l.left_at, l.video_file, l.review_status,
-                (SELECT COUNT(*) FROM purchases p WHERE p.look_id = l.id) AS buyers
+        `SELECT l.id, l.title, l.status, l.removed_at, l.hidden_at, l.held_at, l.left_at, l.deleted_at, l.unpaid_at, l.video_file, l.review_status,
+                (SELECT COUNT(*) FROM purchases p WHERE p.look_id = l.id) AS buyers, ${lookRemovableSql("l.id")} AS removable
            FROM looks l WHERE l.id = ?`,
         id,
       )
@@ -297,11 +320,14 @@ export async function reportItems(show: "open" | "decided" | "all", tz: string, 
     const open = r.status === "open";
     const look = await lookRow(r.look_id);
     const artist = await party(r.artist_id, "artist", null);
-    // What the reporter paid for this tutorial, if anything: the latest payment, refunded or not.
+    // What the reporter paid for this tutorial, if anything: the payment their purchase stands on, else one not refunded,
+    // else the latest. Not just the latest: one paid twice by mistake is later, and was refunded at once (payments.markPaid;
+    // logic audit, 2026-12-18).
     const paidRow =
       r.look_id && r.reporter_id
         ? await one<{ id: string }>(
-            "SELECT id FROM payments WHERE user_id = ? AND kind = 'video' AND ref_id = ? AND paid_at IS NOT NULL ORDER BY paid_at DESC LIMIT 1",
+            `SELECT id FROM payments WHERE user_id = ? AND kind = 'video' AND ref_id = ? AND paid_at IS NOT NULL
+              ORDER BY EXISTS (SELECT 1 FROM purchases pu WHERE pu.payment_id = payments.id) DESC, (status = 'paid') DESC, paid_at DESC LIMIT 1`,
             r.reporter_id, r.look_id,
           )
         : undefined;

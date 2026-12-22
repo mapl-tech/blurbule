@@ -4,14 +4,14 @@ import { NextResponse, type NextRequest } from "next/server";
  * The site lock (the user, 2026-12-14): until Blurbule opens, every page and file asks for one shared username and
  * password, set on Netlify as SITE_LOCK="username:password". Without SITE_LOCK, the site is open to everyone.
  *
- * What other services call stays open, because each has a check of its own (OPEN): Stripe's webhook (signed by
- * Stripe), Netlify's timer (/api/cron, CRON_SECRET), the video worker (/api/video-jobs, VIDEO_WORKER_SECRET), and the
+ * What other services call stays open, because each has a check of its own (OPEN): Stripe's and Wise's webhooks (each
+ * signed by its sender), Netlify's timer (/api/cron, CRON_SECRET), the video worker (/api/video-jobs, VIDEO_WORKER_SECRET), and the
  * unsubscribe and confirmation links in newsletter emails (a token per subscriber: following the confirmation link is
  * all it takes to confirm, the user 2026-12-15). So does the site's built code (/_next/static), which
  * holds nobody's data. The lock runs on every address and decides from the address as the site will read it
  * (request.nextUrl: "/api/cron/../learn" is "/learn"), so no spelling of an address slips past it.
  */
-const OPEN = new Set(["/api/stripe/webhook", "/api/cron", "/api/video-jobs", "/api/newsletter/unsubscribe", "/newsletter/unsubscribe", "/newsletter/confirm"]);
+const OPEN = new Set(["/api/stripe/webhook", "/api/wise/webhook", "/api/cron", "/api/video-jobs", "/api/newsletter/unsubscribe", "/newsletter/unsubscribe", "/newsletter/confirm"]);
 const OPEN_FOLDER = "/_next/static/";
 
 export async function proxy(request: NextRequest) {

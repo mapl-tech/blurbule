@@ -42,15 +42,16 @@ function loadScript(src: string) {
   return loading;
 }
 
-/** The lock and the line that card details go to Stripe, under any card form. */
-export function CardSafety() {
+/** The lock and the line that card details go to Stripe, under any card form. `paying`: on checkout, where Stripe takes the payment. */
+export function CardSafety({ paying = false }: { paying?: boolean }) {
   return (
     <p className="flex items-start gap-2 text-label text-ink-2">
       <svg viewBox="0 0 20 20" aria-hidden className="mt-0.5 size-4 shrink-0">
         <rect x="4" y="9" width="12" height="8.5" rx="2" fill="none" stroke="currentColor" strokeWidth="1.8" />
         <path d="M7 9V6.5a3 3 0 0 1 6 0V9" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
       </svg>
-      Card details go straight to Stripe. We never see your full card number.
+      {paying ? "Stripe takes the payment, and your card details go straight to them." : "Card details go straight to Stripe."} We never see your full
+      card number.
     </p>
   );
 }
@@ -87,7 +88,7 @@ export function CheckoutMethods({
       )}
       {stripeKey ? <StripeEmbedded stripeKey={stripeKey} fetchSecret={fetchSecret} onError={setError} /> : children}
       {stripeKey && extra}
-      <CardSafety />
+      <CardSafety paying />
     </div>
   );
 }

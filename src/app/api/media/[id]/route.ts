@@ -10,8 +10,9 @@ import { countTraffic, counted, saveTrafficSoon, type TrafficKind } from "@/lib/
 // - Photos are sent through here, resized on request.
 // - A video ready to watch is a playlist of 6-second pieces: the playlist comes from here, and each piece through
 //   ./[segment], which checks again and hands out a link to that piece that stops working after 5 minutes.
-// - A recording still in the pieces the artist's browser sent (until the video worker has made it ready) is sent
-//   through here joined up, a part at a time, so it can be watched and skipped through straight away.
+// - A recording that isn't in 6-second pieces is sent through here joined up, a part at a time, so it can be watched
+//   and skipped through: one Cloudflare recorded (lib/call-recordings.ts), as it saved it, or one from before
+//   2026-12-18 in the pieces the artist's browser sent, until the video worker made it ready.
 
 /** The most one answer sends of a video or recording that isn't ready yet: the player asks for the rest as it goes. */
 const MAX_PART = 8 * 1024 ** 2;
@@ -96,8 +97,8 @@ async function playlist(file: StoredFile, kind: TrafficKind) {
 
 type Span = { key: string; start: number; size: number };
 
-/** A stream of what a generator yields, read as it's wanted; stopping it stops the generator. */
-function streamOf(source: AsyncGenerator<Uint8Array>): ReadableStream<Uint8Array> {
+/** A stream of what a generator yields, read as it's wanted; stopping it stops the generator (and runs `onCancel`). */
+function streamOf(source: AsyncGenerator<Uint8Array>, onCancel?: () => void): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       const next = await source.next();
@@ -105,6 +106,7 @@ function streamOf(source: AsyncGenerator<Uint8Array>): ReadableStream<Uint8Array
       else controller.enqueue(next.value);
     },
     async cancel() {
+      onCancel?.();
       await source.return(undefined);
     },
   });
@@ -148,16 +150,26 @@ async function joinedUp(req: Request, file: StoredFile, kind: TrafficKind) {
   if (start === 0) countTraffic(kind, 0, true);
 
   const wanted = spans.filter((s) => s.start <= end && s.start + s.size > start);
+  const piece = (s: Span) =>
+    getObject(s.key, `bytes=${Math.max(start, s.start) - s.start}-${Math.min(end, s.start + s.size - 1) - s.start}`);
+  // The first piece is asked for before answering: a file gone from storage then gets a plain "not found", which the
+  // player stops at, rather than an answer that breaks off part way and that the player asks for again and again.
+  const first = await piece(wanted[0]);
+  if (!first?.body) return notFound();
+  let firstTaken = false;
   async function* bytes() {
-    for (const s of wanted) {
-      const from = Math.max(start, s.start) - s.start;
-      const to = Math.min(end, s.start + s.size - 1) - s.start;
-      const part = await getObject(s.key, `bytes=${from}-${to}`);
+    for (const [i, s] of wanted.entries()) {
+      const part = i === 0 ? first : await piece(s);
+      firstTaken = true;
       if (!part?.body) throw new Error(`A piece of file ${file.id} is missing from storage.`);
       for await (const chunk of part.body as unknown as AsyncIterable<Uint8Array>) yield chunk;
     }
   }
-  return new Response(counted(streamOf(bytes()), kind), {
+  // Stopped before the first piece was read (the player moved on): its connection is let go.
+  const letGo = () => {
+    if (!firstTaken) void first?.body?.cancel().catch(() => {});
+  };
+  return new Response(counted(streamOf(bytes(), letGo), kind), {
     status: 206,
     headers: {
       ...BASE_HEADERS,

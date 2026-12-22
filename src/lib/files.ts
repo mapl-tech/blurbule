@@ -6,6 +6,7 @@ import type { User } from "./auth";
 import { deleteObject, deletePrefix, putObject } from "./storage";
 import { SPEECH, folderOf, isPlaylist, variantsPrefix } from "./storage-keys";
 import { mediaUrl } from "./media";
+import { PAUSED_SQL, TAX_GIVEN } from "./card-sql";
 
 export type FileKind = "bare_photo" | "look_photo" | "video" | "recording";
 export type StoredFile = {
@@ -53,7 +54,7 @@ const tooLarge = () => `That photo is too large (max ${PHOTO_MAX_BYTES / 1024 **
  */
 async function preparePhoto(input: Buffer): Promise<Buffer> {
   const meta = await sharp(input, { failOn: "error" }).metadata().catch(() => null);
-  if (!meta?.format || !["jpeg", "png", "webp"].includes(meta.format)) throw new UploadError("That file isn't a photo we can use. Try a JPG or PNG.");
+  if (!meta?.format || !["jpeg", "png", "webp"].includes(meta.format)) throw new UploadError("That file isn’t a photo we can use. Try a JPG, PNG or WebP.");
   const ready =
     meta.format === "jpeg" && !meta.exif && !meta.icc && !meta.xmp && !meta.iptc && (meta.orientation ?? 1) === 1 &&
     Math.max(meta.width ?? 0, meta.height ?? 0) <= PHOTO_MAX_SIDE;
@@ -65,7 +66,7 @@ async function preparePhoto(input: Buffer): Promise<Buffer> {
       .jpeg({ quality: 88, mozjpeg: true })
       .toBuffer();
   } catch {
-    throw new UploadError("That photo couldn't be read. Try taking it again, or use a JPG or PNG.");
+    throw new UploadError("That photo couldn’t be read. Try taking it again, or use a JPG, PNG or WebP.");
   }
 }
 
@@ -75,7 +76,7 @@ async function preparePhoto(input: Buffer): Promise<Buffer> {
  */
 export async function saveUpload(owner: User, kind: "bare_photo" | "look_photo", file: File): Promise<StoredFile> {
   const mime = file.type.split(";")[0];
-  if (!PHOTO_TYPES.includes(mime)) throw new UploadError("That file type isn't supported. Use JPG, PNG or WEBP.");
+  if (!PHOTO_TYPES.includes(mime)) throw new UploadError("That file type isn’t supported. Use a JPG, PNG or WebP.");
   if (file.size > PHOTO_MAX_BYTES) throw new UploadError(tooLarge());
   const photo = await preparePhoto(await readUpTo(file, PHOTO_MAX_BYTES));
   const id = newId();
@@ -145,9 +146,12 @@ export { mediaUrl };
  * - bare photos (face profiles): the owner, and staff when their work needs it (the user, 2026-12-11), on both sides:
  *   they're for matching and no learner or artist ever sees another's. An artist's looks carry their own before photos
  * - look photos (each look's before and finished photos): public once the look is published, unless its artist is hidden
- *   after missing a session; and always for learners who bought it, or bought or booked it before they were replaced
- * - tutorial videos: the expert who made them, and learners who bought the look
+ *   after missing a session or hasn't given their tax information yet; and always for learners who bought it, or bought
+ *   or booked it before they were replaced
+ * - tutorial videos: the expert who made them, and learners who bought the look: its video now, and the one in the
+ *   version they bought, which they keep after the artist replaces it (lib/snapshots.ts)
  * - session recordings: the two people in that session
+ * A learner's tutorial or recording is paused while a bank dispute of what they paid for it, ruled theirs, is unpaid.
  * Admins can see everything, to help people and look into problems.
  */
 export async function canAccessFile(file: StoredFile, viewer: User | null): Promise<boolean> {
@@ -162,7 +166,7 @@ export async function canAccessFile(file: StoredFile, viewer: User | null): Prom
         // since replaced stays for the learners who paid for the look as it was (lib/snapshots.ts).
         `SELECT 1 FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id
           WHERE ? IN (l.photo_before, l.photo_front, l.photo_left, l.photo_right)
-            AND ((l.status = 'published' AND e.hidden_at IS NULL) OR EXISTS (SELECT 1 FROM purchases p WHERE p.look_id = l.id AND p.user_id = ?))
+            AND ((l.status = 'published' AND e.hidden_at IS NULL AND ${TAX_GIVEN("e")}) OR EXISTS (SELECT 1 FROM purchases p WHERE p.look_id = l.id AND p.user_id = ?))
          UNION ALL
          SELECT 1 FROM look_snapshots s JOIN payments pay ON pay.snapshot_id = s.id
           WHERE ? IN (s.photo_before, s.photo_front) AND pay.user_id = ? AND pay.status IN ('paid','authorized','released','refunded')
@@ -176,7 +180,14 @@ export async function canAccessFile(file: StoredFile, viewer: User | null): Prom
       return (
         !!viewer &&
         !!await one(
-          `SELECT 1 FROM looks l JOIN purchases p ON p.look_id = l.id WHERE l.video_file = ? AND p.user_id = ?`,
+          // Not while a bank dispute of the payment, ruled theirs, is unpaid (PAUSED_SQL).
+          `SELECT 1 FROM looks l JOIN purchases p ON p.look_id = l.id WHERE l.video_file = ? AND p.user_id = ? AND NOT ${PAUSED_SQL("p.payment_id")}
+           UNION ALL
+           SELECT 1 FROM purchases p JOIN payments pay ON pay.id = p.payment_id JOIN look_snapshots s ON s.id = pay.snapshot_id
+            WHERE s.video_file = ? AND p.user_id = ? AND NOT ${PAUSED_SQL("p.payment_id")}
+           LIMIT 1`,
+          file.id,
+          viewer.id,
           file.id,
           viewer.id,
         )
@@ -185,7 +196,9 @@ export async function canAccessFile(file: StoredFile, viewer: User | null): Prom
       return (
         !!viewer &&
         !!await one(
-          `SELECT 1 FROM recordings r JOIN bookings b ON b.id = r.booking_id WHERE r.file_id = ? AND (b.user_id = ? OR b.expert_id = ?)`,
+          // The learner's, not while a bank dispute of the session's payment, ruled theirs, is unpaid (PAUSED_SQL).
+          `SELECT 1 FROM recordings r JOIN bookings b ON b.id = r.booking_id
+            WHERE r.file_id = ? AND (b.expert_id = ? OR (b.user_id = ? AND NOT ${PAUSED_SQL("b.payment_id")}))`,
           file.id,
           viewer.id,
           viewer.id,

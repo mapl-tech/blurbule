@@ -1,6 +1,6 @@
 "use server";
 
-import { refresh } from "next/cache";
+import { refresh } from "@/lib/refresh";
 import { requireUser } from "@/lib/auth";
 import { markReady, sendAfterChecklist, tickTutorial } from "@/lib/checklists";
 

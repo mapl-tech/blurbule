@@ -80,20 +80,37 @@ const TEST_CARDS: Record<string, string> = {
   "4000000000000341": "visa",
 };
 
-export async function saveTestCard(expertId: string, input: { number: string; exp: string; cvc: string }): Promise<{ ok: true } | { error: string }> {
-  if (stripeClient()) return { error: "Cards are saved with Stripe’s form." };
+/** One of Stripe's test numbers that test mode takes (digits only). */
+export const isTestCardNumber = (number: string) => Object.hasOwn(TEST_CARDS, number);
+
+/**
+ * Test mode: one of Stripe's test numbers, read as Stripe would save it (also for learners' saved cards,
+ * lib/learner-cards.ts). 4000 0000 0000 0002 is declined as Stripe declines it.
+ */
+/** The test card field a mistake is in, so a form can mark that field and take the person to it. */
+export type TestCardField = "number" | "exp" | "cvc";
+
+export function readTestCard(input: { number: string; exp: string; cvc: string }): { brand: string; last4: string; exp: string } | { error: string; field: TestCardField } {
   const number = input.number.replace(/[\s-]/g, "");
+  if (number === "4000000000000002") return { error: "Your card was declined (test card for a decline).", field: "number" };
   const brand = TEST_CARDS[number];
-  if (!brand) return { error: "In test mode, use a test card: 4242 4242 4242 4242 (or 4000 0000 0000 0341 for one that’s declined when charged)." };
+  if (!brand) return { error: "In test mode, use a test card: 4242 4242 4242 4242 (or 4000 0000 0000 0341 for one that’s declined when charged).", field: "number" };
   const m = /^(\d{1,2})\s*\/\s*(\d{2})$/.exec(input.exp.trim());
   const month = m ? Number(m[1]) : 0;
   const year = m ? 2000 + Number(m[2]) : 0;
   const now = new Date();
   if (!m || month < 1 || month > 12 || year < now.getFullYear() || (year === now.getFullYear() && month < now.getMonth() + 1)) {
-    return { error: "Enter the expiry date as MM/YY, in the future." };
+    return { error: "Enter the expiry date as MM/YY, in the future.", field: "exp" };
   }
-  if (!/^\d{3,4}$/.test(input.cvc.trim())) return { error: "Enter the 3 or 4 digits on the back of the card." };
-  await saveCard(expertId, { pm: `test_pm_${number.slice(-4)}`, brand, last4: number.slice(-4), exp: `${String(month).padStart(2, "0")}/${String(year).slice(-2)}` });
+  if (!/^\d{3,4}$/.test(input.cvc.trim())) return { error: "Enter the 3 or 4 digits on the back of the card.", field: "cvc" };
+  return { brand, last4: number.slice(-4), exp: `${String(month).padStart(2, "0")}/${String(year).slice(-2)}` };
+}
+
+export async function saveTestCard(expertId: string, input: { number: string; exp: string; cvc: string }): Promise<{ ok: true } | { error: string }> {
+  if (stripeClient()) return { error: "Cards are saved with Stripe’s form." };
+  const card = readTestCard(input);
+  if ("error" in card) return card;
+  await saveCard(expertId, { pm: `test_pm_${card.last4}`, ...card });
   return { ok: true };
 }
 

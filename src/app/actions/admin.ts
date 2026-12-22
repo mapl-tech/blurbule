@@ -1,6 +1,6 @@
 "use server";
 
-import { refresh } from "next/cache";
+import { refresh } from "@/lib/refresh";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { one, run, nowIso } from "@/lib/db";
@@ -19,8 +19,11 @@ import { MODERATION_NOTE_MAX } from "@/lib/report-reasons";
 import { hostingPrices, saveHostingPrices } from "@/lib/storage-report";
 import { holdLook, putBackOnSale } from "@/lib/look-hold";
 import { cleanNote, deleteFacePhoto, deleteListing, hideListing, removeBadge, restoreBadge, showListing, suspendAccount, unsuspendAccount } from "@/lib/admin-moderate";
+import { decideCheck } from "@/lib/look-checks";
+import { removeForEveryone } from "@/lib/legal-removal";
 import { setStoreNote } from "@/lib/affiliate-stores";
 import { settleByHand } from "@/lib/affiliate";
+import { asTyped } from "@/lib/form-text";
 
 /**
  * Takes a published tutorial off sale until it's fixed (the user, 2026-12-12): it isn't spoken in English, or its sound
@@ -71,7 +74,8 @@ export async function takeDown(lookId: string, formData: FormData) {
 /** Puts a look our team took down back on sale. */
 export async function putBack(lookId: string) {
   const me = await requireUser(["admin"]);
-  if (await restoreLook(lookId)) await logAdmin(me.id, "look_restored", "Look put back on sale", { type: "look", id: lookId });
+  const back = await restoreLook(lookId);
+  if (back) await logAdmin(me.id, "look_restored", back === "held" ? "Take-down undone: still off sale until it’s fixed" : "Look put back on sale", { type: "look", id: lookId });
   refresh();
 }
 
@@ -119,8 +123,11 @@ export async function refundReporter(reportId: string, _prev: MoneyState, formDa
     reportId,
   );
   if (!r?.look_id || !r.reporter_id) return { error: "Only someone who paid for a tutorial can be refunded." };
+  // The payment their purchase stands on, else one not refunded: one paid twice by mistake is later, and was refunded at
+  // once (payments.markPaid; logic audit, 2026-12-18). As the Reports tab shows (admin-reports.ts).
   const paid = await one<{ id: string }>(
-    "SELECT id FROM payments WHERE user_id = ? AND kind = 'video' AND ref_id = ? AND paid_at IS NOT NULL ORDER BY paid_at DESC LIMIT 1",
+    `SELECT id FROM payments WHERE user_id = ? AND kind = 'video' AND ref_id = ? AND paid_at IS NOT NULL
+      ORDER BY EXISTS (SELECT 1 FROM purchases pu WHERE pu.payment_id = payments.id) DESC, (status = 'paid') DESC, paid_at DESC LIMIT 1`,
     r.reporter_id, r.look_id,
   );
   if (!paid) return { error: "They didn’t pay for this tutorial, so there’s nothing to refund." };
@@ -245,6 +252,12 @@ export async function ruleOnDispute(disputeId: string, ruling: "learner" | "arti
   return answer(await ruleDispute(disputeId, me.id, ruling), "Ruled.");
 }
 
+/** The artist's, without a fix first: our team believes they took part in the payment (the user, 2026-12-19). */
+export async function ruleArtistInvolved(disputeId: string, _prev: MoneyState): Promise<MoneyState> {
+  const me = await requireUser(["admin"]);
+  return answer(await ruleDispute(disputeId, me.id, "artist", { involved: true }), "Ruled.");
+}
+
 /**
  * A refund our team makes from the payments list (the user, 2026-12-12: choose who pays each time). The artist paying
  * means it comes out of their share, or they owe it if they've been paid, and a full refund costs them the card fee too.
@@ -281,7 +294,7 @@ export async function refundByHand(paymentId: string, _prev: MoneyState, formDat
  */
 export async function addCaseNote(id: string, _prev: MoneyState, formData: FormData): Promise<MoneyState> {
   const me = await requireUser(["admin"]);
-  const note = String(formData.get("note") ?? "").trim().slice(0, 2000);
+  const note = asTyped(String(formData.get("note") ?? "")).trim().slice(0, 2000);
   if (note.length < 3) return { error: "Write the note first." };
   const subject = await getBooking(id) ? "booking" : await getPayment(id) ? "payment" : null;
   if (!subject) return { error: "This case isn’t on Blurbule any more." };
@@ -313,15 +326,17 @@ export async function setSuspended(userId: string, suspend: boolean, _prev: Pers
 
 /**
  * One tutorial listing: take down or put back (lib/moderation.ts), off sale until fixed or back on sale once the fix is
- * checked (lib/look-hold.ts), hide or show again, or delete it when nobody bought it (lib/admin-moderate.ts).
+ * checked (lib/look-hold.ts), hide or show again, delete it when nobody bought it (lib/admin-moderate.ts), or remove it
+ * for everyone and refund every buyer, for a legal reason such as a copyright complaint (lib/legal-removal.ts).
  */
 export async function actOnListing(lookId: string, _prev: PersonActionState, formData: FormData): Promise<PersonActionState> {
   const me = await requireUser(["admin"]);
   const what = String(formData.get("do") ?? "");
   const note = cleanNote(formData.get("note"));
-  const needsNote = ["takedown", "hold", "hide", "delete"].includes(what);
+  const needsNote = ["takedown", "hold", "hide", "delete", "removeall"].includes(what);
   if (needsNote && !note) return { error: "Write a note saying why: the artist gets it by email." };
   if (what === "delete" && formData.get("confirm") !== "yes") return { error: "Tick the box to confirm deleting it for good." };
+  if (what === "removeall" && formData.get("confirm") !== "yes") return { error: "Tick the box to confirm removing it for everyone." };
   let done = false;
   let ok = "";
   switch (what) {
@@ -330,11 +345,14 @@ export async function actOnListing(lookId: string, _prev: PersonActionState, for
       if (done) await logAdmin(me.id, "look_removed", `Look taken down: ${note}`, { type: "look", id: lookId });
       ok = "Taken down. Buyers keep it, and the artist has been told why.";
       break;
-    case "putback":
-      done = await restoreLook(lookId);
-      if (done) await logAdmin(me.id, "look_restored", "Look put back on sale", { type: "look", id: lookId });
-      ok = "Put back on sale. The artist has been told.";
+    case "putback": {
+      // One that was off sale until it's fixed when it was taken down stays so (moderation.restoreLook).
+      const back = await restoreLook(lookId);
+      done = !!back;
+      if (done) await logAdmin(me.id, "look_restored", back === "held" ? "Take-down undone: still off sale until it’s fixed" : "Look put back on sale", { type: "look", id: lookId });
+      ok = back === "held" ? "Take-down undone. It stays off sale until it’s fixed, and the artist has been told." : "Put back on sale. The artist has been told.";
       break;
+    }
     case "hold":
       done = await holdLook(lookId, note, me.id);
       ok = "Off sale until it’s fixed. The artist has been told what to fix.";
@@ -355,12 +373,23 @@ export async function actOnListing(lookId: string, _prev: PersonActionState, for
       done = await deleteListing(lookId, note, me.id);
       ok = "Deleted, with its photos and video. The artist has been told why.";
       break;
+    case "removeall": {
+      const res = await removeForEveryone(lookId, note, me.id);
+      if ("error" in res) return { error: res.error };
+      done = true;
+      ok =
+        `Removed for everyone. ${res.refunded === 1 ? "1 buyer was" : `${res.refunded} buyers were`} refunded ${formatUsd(res.cents)} in all and told by email, and the artist has been told why.` +
+        (res.failed.length
+          ? ` ${res.failed.length === 1 ? "1 sale" : `${res.failed.length} sales`} couldn’t be refunded here (${res.failed[0].error}): refund ${res.failed.length === 1 ? "it" : "them"} from the Payments tab.`
+          : "");
+      break;
+    }
     default:
       return { error: "Choose what to do." };
   }
   if (!done) return { error: "That can’t be done to this tutorial as it is now. Refresh the page to see where it stands." };
   // Acted on: any reports about it waiting on the Reports tab are dealt with (a take-down closes them itself).
-  if (what === "hide" || what === "hold") await closeLookReports(lookId, me.id);
+  if (what === "hide" || what === "hold" || what === "removeall") await closeLookReports(lookId, me.id);
   refresh();
   return { ok };
 }
@@ -386,13 +415,30 @@ export async function setVerifiedBadge(lookId: string, _prev: PersonActionState,
   if (formData.get("do") === "restore") {
     if (!await restoreBadge(lookId, me.id)) return { error: "The badge isn’t removed. Refresh the page to see where it stands." };
     refresh();
-    return { ok: "Put back. The badge follows the learners’ checklists again." };
+    return { ok: "Put back. Learners’ checklists and our team’s checks count again." };
   }
   const note = cleanNote(formData.get("note"));
   if (!note) return { error: "Write a note saying why: it goes in the activity log." };
   if (!await removeBadge(lookId, note, me.id)) return { error: "This tutorial hasn’t been awarded the badge, so there’s nothing to remove. Refresh the page to see where it stands." };
   refresh();
   return { ok: "Removed. It stays off this video until you put it back." };
+}
+
+/**
+ * Our team's decision on a tutorial check its artist paid for (lib/look-checks.ts; the user, 2026-12-17): every item on
+ * the checklist ticked passes it, for the Verified badge; or what to change, which the artist is told with our note.
+ */
+export async function decideLookCheck(checkId: string, _prev: PersonActionState, formData: FormData): Promise<PersonActionState> {
+  const me = await requireUser(["admin"]);
+  const r = await decideCheck(checkId, me.id, {
+    pass: formData.get("decision") === "pass",
+    video: String(formData.get("video") ?? ""),
+    ticked: formData.getAll("item").map(String),
+    // Line breaks as typed, so a note that fits the box's 1,000 isn't cut short (lib/form-text.ts).
+    note: asTyped(String(formData.get("note") ?? "")),
+  });
+  refresh();
+  return "ok" in r ? { ok: r.ok } : { error: r.error };
 }
 
 /** What happened to a note on the Affiliates page: saved, or what to fix. */

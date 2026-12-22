@@ -1,15 +1,20 @@
 import Link from "next/link";
-import Image, { getImageProps, type StaticImageData } from "next/image";
-import type { ReactNode } from "react";
+import Image from "next/image";
 import { TONE_FACES } from "@/lib/tone-faces";
 import { SKIN_DEPTHS, skinHex } from "@/lib/face";
 import { DeckPhone } from "@/components/DeckDemo";
-import { RevealPortrait } from "@/components/RevealPortrait";
+import { ShuffleCards } from "@/components/ShuffleCards";
 import { HeroCtaWatch } from "@/components/HeroCtaWatch";
 import { HomeMotion } from "@/components/HomeMotion";
-import { FaqList } from "@/components/FaqList";
-import { HOME_FAQ } from "@/lib/faq";
-import heroPhoto from "@/assets/hero/artist-at-work.jpg";
+// The hero photo (2026-12-21): seen over a learner's shoulder at her makeup desk, she follows a makeup artist on her
+// laptop, one hand on the keys and a powder brush in the other, while the artist on the screen smiles and holds up a
+// blush palette. The user picked it over the vanity photo ("use version 1 on the home page instead of option 2") and
+// asked for the artist lower on the screen ("she sits too high"): the screen's picture was moved down a tenth of its
+// height, keeping her face and hands as they were, with the top of her hair and the wall above filled in. Two small
+// spots were retouched so it holds up close: faint marks on the round mirror and a made-up word on the lash case. The
+// photo before it, an artist filming a tutorial at her vanity (tutorial-at-the-vanity.jpg), is kept, as are
+// learning-at-home.jpg, artist-getting-ready.jpg, recording-tutorial.jpg and artist-at-work.jpg.
+import heroPhoto from "@/assets/hero/following-along-on-her-laptop.jpg";
 import whyBare from "@/assets/sample/why-bare.jpg";
 import whyAfter from "@/assets/sample/why-after.jpg";
 import {
@@ -26,8 +31,8 @@ import {
   UndoArrow,
 } from "@/components/icons";
 
-// The home page: the promise over a full-width photo, why it works with its proof, how it works, the matches deck, the
-// range of skin, learning and teaching, questions, and a closing ask, each section opening with a pill label and a
+// The home page: the promise over a full-width photo, why it works with its proof, how it works, the looks people saved
+// and never tried, the matches deck, the range of skin, learning and teaching, questions, and a closing ask, each section opening with a pill label and a
 // headline with one gradient phrase. No artist's face appears on it: the photos are sample faces that belong to the site.
 
 const STEPS = [
@@ -47,7 +52,7 @@ const STEPS = [
   },
   {
     title: "Steal the look",
-    body: "Unlock a video tutorial with every product and shade listed, or book a live session: watch the whole look done on your pro’s own face while you ask anything.",
+    body: "Unlock a video tutorial with every product and shade listed, or book a live session, just you and your pro on a video call: watch the whole look done on their face while you ask anything.",
     icon: <PlaySquare />,
     tint: "s-tint-olive",
     tile: "s-icon-olive",
@@ -94,63 +99,57 @@ const DECK_FEATURES = [
   { title: "Swipe right to save", body: "Or tap Save. They’ll be waiting in your Saved list whenever you’re ready.", icon: <Bookmark /> },
   { title: "Swiped too fast?", body: "Undo brings back the last card, and everyone you passed stays in your Passed list.", icon: <UndoArrow /> },
   { title: "Skip to the good part", body: "Video tutorials list every product and shade, and when the artist adds timestamps, you can jump straight to any step.", icon: <PlaySquare /> },
-  { title: "Ask a pro, live", body: "Watch a full look done on your artist’s own face, and ask anything as it happens.", icon: <Camera /> },
+  { title: "Ask a pro, live", body: "One-to-one on a video call: watch a look done on your artist’s face, from bare to finished, and ask anything as it happens.", icon: <Camera /> },
   { title: "Ping! New match", body: "Turn on notifications and we’ll ping you every time a new artist matches you.", icon: <Bell /> },
 ] as const;
 
-/** How wide the proof's photo is drawn: the phone is 300px, or 320px from 768px, less its bezel and padding. */
-const SHOWCASE_SIZES = "(min-width: 768px) 290px, 270px";
-
-/** A photo from the site's own assets, with the widths the image optimizer makes of it. */
-function optimized(src: StaticImageData, alt: string) {
-  const { props } = getImageProps({ src, alt, sizes: SHOWCASE_SIZES });
-  return { src: props.src, srcSet: props.srcSet, alt };
-}
+/** How wide one photo card is drawn: about three quarters of the stack, which is 25rem at most. */
+const SHOWCASE_SIZES = "(min-width: 520px) 304px, 62vw";
 
 /**
  * The proof beside "Why it works": the first example, worked. One sample face with hooded lids (the site's own photo,
- * never an artist's), bare and in a look made for them, split on one photo you can drag between the two.
+ * never an artist's), bare and in a look made for them, on two photo cards stacked so they overlap heavily; a tap
+ * shuffles them (ShuffleCards). Remade on 2026-12-21 (the user: "recreate a pretty asian-american lady without makeup",
+ * then picked her bare photo and a full glam for hooded lids, "make sure the hair is same as bare faced. only the
+ * makeup changes"): the made-up photo is lined up on the bare one and only its face is used, pasted onto the bare
+ * photo through a soft mask, so her hair, ears, neck, top and the wall are the bare photo's own pixels. Both photos are
+ * framed the same, facing forward with her nose on the centre line, because the Learn/Teach circle below splits the
+ * two down the middle. Then the user: "make the skin tone light not medium", saw Light–medium, Light and Fair–light
+ * side by side, and chose "light-medium and soften the makeup a bit": her skin (face, ears, neck) was lightened to the
+ * Light–medium shade in both photos, leaving hair, brows, lashes, liner, eyes and lips, and her chip says so; the
+ * makeup was then eased 25% of the way back toward her bare skin, evenly over the whole face. Then "give the lip a
+ * better pop of color and lets call this 'soft glam'": her lips were given the dusty rose of a lipstick photo the user sent
+ * ("use this color"; its colour only), then redone "put on properly with a liner, it should not look cartoony or drawn
+ * on": the lip shape is found from the photo itself (lips are pinker than the skin around them), so the colour follows
+ * her own lip line, with the lips' texture and shine kept; then "it should properly outline the lip": a liner a shade deeper traces the
+ * whole lip line, crisp at the edge, the skin just outside tidied, and the corners tapered. Then the user saw other
+ * colours and picked a peachy nude with no outline ("i like peachy nude but i dont like the lip outline"): the colour
+ * sits on her own lip line with a soft natural edge.
+ * The card's title went Soft glam, then Full glam ("change soft glam to full glam"), then Soft glam for good ("change full
+ * glam to soft glam").
  */
 function Showcase() {
   return (
-    <PhoneFrame>
-      <RevealPortrait
-        before={optimized(whyBare, "The same photo before any makeup")}
-        after={optimized(whyAfter, "A sample photo of a woman with light–medium skin and hooded eyelids, in finished makeup: rose-brown eyeshadow blended above the fold of her lids, winged liner and a pink lip")}
-        label="Compare the face before and after makeup"
-        intro
-        sizes={SHOWCASE_SIZES}
-        className="rounded-[26px]"
-      />
-      {/* Never cut off (WCAG 1.4.12): wider letter spacing wraps the words and the card grows. */}
-      <div className="min-h-[76px] px-1.5 pt-3.5 [overflow-wrap:anywhere]">
-        <p className="display text-[21px] leading-tight text-cocoa">Soft glam for hooded lids</p>
-        <ul role="list" aria-label="Her skin and eyes" className="mt-2.5 flex flex-wrap gap-1.5">
-          <li className="s-mini-chip">Light–medium skin</li>
-          <li className="s-mini-chip">Hooded eyes</li>
-        </ul>
-      </div>
-    </PhoneFrame>
-  );
-}
-
-/** A drawn phone: bezel, notch and a status bar, all decoration, round whatever it shows. */
-function PhoneFrame({ children }: { children: ReactNode }) {
-  return (
-    <div className="mx-auto w-full max-w-[300px] md:max-w-[320px]">
-      <div className="s-phone">
-        <div className="s-phone-screen">
-          <span aria-hidden className="s-phone-notch" />
-          <div aria-hidden className="flex h-11 items-end justify-between px-7 pb-0.5 text-[13px] font-semibold text-cocoa tabular-nums">
-            <span>9:41</span>
-            <span className="flex items-center gap-1">
-              <span className="h-2.5 w-4 rounded-[3px] border-[1.5px] border-cocoa" />
-            </span>
-          </div>
-          <div className="px-2.5 pt-2.5 pb-3">{children}</div>
-        </div>
-      </div>
-    </div>
+    <ShuffleCards
+      intro
+      sizes={SHOWCASE_SIZES}
+      className="mx-auto w-full max-w-[25rem]"
+      before={{ label: "Before", src: whyBare, alt: "A sample photo of a woman with light–medium skin and hooded eyelids, before any makeup" }}
+      after={{
+        label: "After",
+        src: whyAfter,
+        alt: "The same photo in soft glam makeup: filled, softly lifted brows, warm bronze shadow blended above the fold with a lifted black wing and wispy lashes, soft contour under the cheekbones, a peach-rose blush and peachy nude lips",
+      }}
+      caption={
+        <>
+          <span className="display block text-[21px] leading-tight text-cocoa">Soft glam for hooded lids</span>
+          <ul role="list" aria-label="Her skin and eyes" className="mt-2.5 flex flex-wrap justify-center gap-1.5">
+            <li className="s-mini-chip">Light–medium skin</li>
+            <li className="s-mini-chip">Hooded eyes</li>
+          </ul>
+        </>
+      }
+    />
   );
 }
 
@@ -212,21 +211,29 @@ export default function Home() {
   return (
     <div className="sorbet-page">
 
-      {/* Hero: the promise beside a makeup artist at work, the photo crisp in a rounded frame like the site's
-          cards. From 1024px they share a row, words on the left; below that the photo sits on top. */}
+      {/* The sections in the user's order (2026-12-20): hero, How it works, Swipe right, Why it works, Skin tones,
+          Learn and teach, and nothing after it: "Asking for a friend?" left for the FAQ page (its six answers were
+          always the FAQ's own), the Pinterest card went ("there is already a CTA"), then the closing banner too (the
+          user: "Remove this CTA on the home page"). Neighbours on the same cream share one gap (!pt-0); the white
+          Swipe right band keeps its space on both sides. */}
+      {/* Hero: the promise beside a learner following an artist on her laptop, the photo crisp in a rounded frame
+          like the site's cards. From 1024px they share a row, words on the left; below that the photo sits on top. */}
       <section className="s-hero">
         <div className="container-page s-hero-body">
           <div className="s-hero-photo">
             <Image
               src={heroPhoto}
-              alt="A makeup artist brushes shimmer onto a woman’s closed eyelid as a palette of peach and bronze shadows rests against her cheek"
+              alt="A learner at her makeup desk follows a makeup artist on her laptop, brush in hand, as the artist smiles and holds up a blush palette"
               fill
               // The first thing on screen: fetched straight away, ahead of the scripts (Next 16 pairs these two for an
               // image at the top of the page, rather than preload).
               loading="eager"
               fetchPriority="high"
               placeholder="blur"
-              sizes="(min-width: 1280px) 500px, (min-width: 1024px) 42vw, calc(100vw - 40px)"
+              // From 1024px the frame is tall and the photo a little wider for its height (3:4), so it's drawn at the
+              // frame's height, 664px, and 500px wide. Below, it fills the frame's width: the page keeps 32px each side
+              // from 768px, 20px under.
+              sizes="(min-width: 1024px) 500px, (min-width: 768px) calc(100vw - 64px), calc(100vw - 40px)"
               className="object-cover"
             />
           </div>
@@ -250,8 +257,9 @@ export default function Home() {
                 Find my matches
                 <ArrowRight />
               </Link>
-              {/* The way in for artists. The hidden words say where it goes; the name still starts with what's shown. */}
-              <Link href="/signup?role=expert" className="btn btn-secondary btn-lg w-full sm:w-auto">
+              {/* The way in for artists: their own page first, with the sign-up on it (the user, 2026-12-20: “Clicking start your teaching takes you to sign up page for artist, it needs to link to a landing page for artists”). The hidden words
+                  say where it goes; the name still starts with what's shown. */}
+              <Link href="/for-artists" className="btn btn-secondary btn-lg w-full sm:w-auto">
                 I&rsquo;m a makeup pro<span className="sr-only">: teach on Blurbule</span>
               </Link>
             </div>
@@ -263,47 +271,8 @@ export default function Home() {
         </div>
       </section>
 
-      {/* Why: a tutorial lands differently on a different face. One card, like a definition of the product, with the
-          proof beside it: a sample face with hooded lids, bare and in a look made for them. */}
-      <section className="s-section overflow-x-clip" aria-labelledby="why-h">
-        <div className="container-page">
-          <div className="s-card mx-auto grid max-w-[60rem] gap-10 px-5 py-10 md:px-14 md:py-14 lg:max-w-none lg:grid-cols-12 lg:items-center lg:gap-x-12">
-            <div className="text-center lg:col-span-7 lg:text-left">
-              <p className="s-label s-label-peach">Why it works</p>
-              <h2 id="why-h" className="display s-h2 mx-auto mt-5 text-cocoa lg:mx-0">
-                Why that viral tutorial <span className="grad-words">flopped on you</span>
-              </h2>
-              <p className="s-lede mx-auto mt-5 max-w-[36rem] lg:mx-0">The same trick lands differently on a different face. Three examples:</p>
-              <dl className="mx-auto mt-8 grid max-w-[40rem] gap-3 text-left md:mt-10 md:gap-4 lg:mx-0 lg:max-w-none lg:gap-3">
-                {MISMATCHES.map(([feature, effect, tint]) => (
-                  <div key={feature} className={`s-tint ${tint} md:!p-6`}>
-                    <dt className="display s-h4 s-tint-ink">{feature}</dt>
-                    <dd className="s-body mt-1.5 text-cocoa">{effect}</dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-            <div className="lg:col-span-5">
-              <Showcase />
-            </div>
-            <div className="text-center lg:col-span-12">
-              <p id="compare-h" className="text-[15px] font-semibold text-balance text-cocoa">
-                What we compare between you and each artist
-              </p>
-              <ul role="list" aria-labelledby="compare-h" className="mx-auto mt-3 flex max-w-[44rem] flex-wrap justify-center gap-2">
-                {COMPARED.map((c) => (
-                  <li key={c} className="s-chip">
-                    {c}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </div>
-      </section>
-
       {/* How it works: a real sequence, so it is numbered, one tint per step. */}
-      <section id="how-it-works" className="s-section !pt-0" aria-labelledby="steps-h">
+      <section id="how-it-works" className="s-section" aria-labelledby="steps-h">
         <div className="container-page">
           <div className="s-head">
             <p className="s-label s-label-pink">How it works</p>
@@ -369,8 +338,47 @@ export default function Home() {
         </div>
       </section>
 
+      {/* Why: a tutorial lands differently on a different face. One card, like a definition of the product, with the
+          proof beside it: a sample face with hooded lids, bare and in a look made for them. */}
+      <section className="s-section overflow-x-clip" aria-labelledby="why-h">
+        <div className="container-page">
+          <div className="s-card mx-auto grid max-w-[60rem] gap-10 px-5 py-10 md:px-14 md:py-14 lg:max-w-none lg:grid-cols-12 lg:items-center lg:gap-x-12">
+            <div className="text-center lg:col-span-7 lg:text-left">
+              <p className="s-label s-label-peach">Why it works</p>
+              <h2 id="why-h" className="display s-h2 mx-auto mt-5 text-cocoa lg:mx-0">
+                Why that viral tutorial <span className="grad-words">flopped on you</span>
+              </h2>
+              <p className="s-lede mx-auto mt-5 max-w-[36rem] lg:mx-0">The same trick lands differently on a different face. Three examples:</p>
+              <dl className="mx-auto mt-8 grid max-w-[40rem] gap-3 text-left md:mt-10 md:gap-4 lg:mx-0 lg:max-w-none lg:gap-3">
+                {MISMATCHES.map(([feature, effect, tint]) => (
+                  <div key={feature} className={`s-tint ${tint} md:!p-6`}>
+                    <dt className="display s-h4 s-tint-ink">{feature}</dt>
+                    <dd className="s-body mt-1.5 text-cocoa">{effect}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+            <div className="lg:col-span-5">
+              <Showcase />
+            </div>
+            <div className="text-center lg:col-span-12">
+              <p id="compare-h" className="text-[15px] font-semibold text-balance text-cocoa">
+                What we compare between you and each artist
+              </p>
+              <ul role="list" aria-labelledby="compare-h" className="mx-auto mt-3 flex max-w-[44rem] flex-wrap justify-center gap-2">
+                {COMPARED.map((c) => (
+                  <li key={c} className="s-chip">
+                    {c}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* The range of skin, fair to very deep, in one card. */}
-      <section className="s-section overflow-x-clip" aria-labelledby="tones-h">
+      <section className="s-section overflow-x-clip !pt-0" aria-labelledby="tones-h">
         <div className="container-page">
           <div className="s-tones px-4 py-10 md:px-12 md:py-14">
             <div className="s-head">
@@ -396,9 +404,13 @@ export default function Home() {
         </div>
       </section>
 
-      {/* Learning and teaching, side by side; the artists' card wears the gradient. No prices or fees: those are
-          itemised at checkout. */}
-      <section className="s-section overflow-x-clip" aria-labelledby="both-h">
+      {/* Learning and teaching (the user, 2026-12-20: "Make this CTA on the home page look more award winning"): one panel in
+          two halves, white for learners and the gradient for artists, joined by one face, bare on the learners' side and in
+          a finished look on the artists', the look this page showed in "Why it works". Pointing at a half shows more of its
+          side of the face. No prices or fees: those are itemised at checkout. The user, 2026-12-20: "Use a different picture
+          that was not used on the home page"; no realistic before/after pair that isn't already on the page exists yet, so
+          this one stays until one is made or chosen. */}
+      <section className="s-section overflow-x-clip !pt-0" aria-labelledby="both-h">
         <div className="container-page">
           <div className="s-head">
             <p className="s-label s-label-peach">Learners and artists</p>
@@ -407,97 +419,84 @@ export default function Home() {
               <br className="max-sm:hidden" /> <span className="grad-words">Teach on yours.</span>
             </h2>
           </div>
-          <div className="mt-10 grid gap-5 md:mt-14 lg:grid-cols-2 lg:gap-6">
-            <div className="s-card flex flex-col md:!p-10">
-              <p className="s-label s-label-peach self-start">For learners</p>
-              <h3 className="display s-h3 mt-5 text-cocoa">Learn at your pace. Keep every lesson.</h3>
-              <ul role="list" className="mt-5 flex flex-col gap-3 text-[17px] leading-relaxed text-cocoa">
+          <div className="lt">
+            <div className="lt-half lt-learn">
+              <p className="s-label s-label-peach lt-label">For learners</p>
+              <h3 className="display lt-title">Learn at your pace. Keep every lesson.</h3>
+              <ul role="list" className="lt-ticks">
                 {[
                   "Get the looks everyone wants, plus the hidden gems.",
                   "No more guessing: each look lists every product and shade you need.",
-                  "Rewatch every tutorial you unlock, as often as you like.",
-                  "Live sessions are recorded, so the replay lives in your library.",
-                ].map((t) => (
-                  <li key={t} className="flex gap-3">
-                    <Check className="mt-1.5 size-4 text-olive-ink" />
-                    {t}
+                  // Ad-free (the user, 2026-12-21: "where appropriate add or say that learners can watch tutorials and
+                  // live sessions uninterrupted, ad-free"). "ad-free" stays on one line: split at its hyphen, it read
+                  // "ad-" at the end of a line on computers.
+                  <>
+                    Watch every tutorial you unlock uninterrupted and <span className="whitespace-nowrap">ad-free</span>, as often as you like.
+                  </>,
+                  <>
+                    Live sessions are <span className="whitespace-nowrap">ad-free</span> too. They’re recorded, and the replay stays in your library to watch
+                    again.
+                  </>,
+                ].map((t, i) => (
+                  <li key={i}>
+                    <span className="lt-tick" aria-hidden>
+                      <Check />
+                    </span>
+                    {/* One box for the words: the row is a flex row, and a sentence with a span in it would split. */}
+                    <span>{t}</span>
                   </li>
                 ))}
               </ul>
               <div className="mt-auto pt-8">
-                <Link href="/start" className="btn btn-primary w-full sm:w-auto">
+                <Link href="/start" className="btn btn-primary lt-btn">
                   Find my matches
-                  <ArrowRight />
+                  <span className="lt-btn-icon" aria-hidden>
+                    <ArrowRight />
+                  </span>
                 </Link>
               </div>
             </div>
-            <div id="teach" className="s-grad-card flex flex-col">
-              <p className="s-label s-label-glass self-start">For makeup artists</p>
-              <h3 className="display s-h3 mt-5 text-white">No more gatekeeping. Get paid for your looks.</h3>
-              <ul role="list" className="mt-5 flex flex-col gap-3 text-[17px] leading-relaxed text-white">
+            {/* The face that joins the halves: a picture only, the words beside it say what each side is. */}
+            <div className="lt-face" aria-hidden>
+              <Image src={whyBare} alt="" fill sizes="(min-width: 1280px) 260px, (min-width: 1024px) 220px, 200px" placeholder="blur" className="object-cover" />
+              <div className="lt-face-done">
+                <Image src={whyAfter} alt="" fill sizes="(min-width: 1280px) 260px, (min-width: 1024px) 220px, 200px" placeholder="blur" className="object-cover" />
+              </div>
+              <span className="lt-face-line" />
+            </div>
+            <div id="teach" className="lt-half lt-teach">
+              <p className="s-label s-label-glass lt-label">For makeup artists</p>
+              <h3 className="display lt-title">No more gatekeeping. Get paid for your looks.</h3>
+              <ul role="list" className="lt-ticks">
                 {[
                   "Set the price your work is worth, and earn every time someone unlocks your look.",
-                  "Teach with tutorials, live sessions, or both.",
-                  "When a learner who bought your tutorial confirms it had everything, it earns the Verified badge and comes first on your page.",
+                  // The user, 2026-12-18: "teach from the comfort of your home" / "make money straight from your couch", then "shouldnt be exact and redundant, use common sense and creativty": each place says it its own way.
+                  "Teach from the comfort of your home, with tutorials, live sessions or both.",
+                  "Gain credibility with a Verified badge on your tutorials.",
                 ].map((t) => (
-                  <li key={t} className="flex gap-3">
-                    <Check className="mt-1.5 size-4" />
+                  <li key={t}>
+                    <span className="lt-tick" aria-hidden>
+                      <Check />
+                    </span>
                     {t}
                   </li>
                 ))}
               </ul>
               <div className="mt-auto pt-8">
-                <Link href="/signup?role=expert" className="btn btn-light w-full sm:w-auto">
+                {/* To the artists' own page, which has the sign-up on it. */}
+                <Link href="/for-artists" className="btn btn-light lt-btn">
                   Start teaching
-                  <ArrowRight />
+                  <span className="lt-btn-icon" aria-hidden>
+                    <ArrowRight />
+                  </span>
                 </Link>
               </div>
             </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Questions people ask before they start, answered plainly, costs and cancelling included. */}
-      <section className="s-section s-white" aria-labelledby="faq-h">
-        <div className="container-page">
-          <div className="s-head">
-            <p className="s-label s-label-nude">Questions</p>
-            <h2 id="faq-h" className="display s-h2 mt-5 text-cocoa">
-              Asking for <span className="grad-words">a friend?</span>
-            </h2>
-          </div>
-          <div className="mx-auto mt-10 max-w-[48rem] md:mt-14">
-            <FaqList items={HOME_FAQ} />
-            <p className="mt-10 text-center md:mt-12">
-              <Link href="/faq" className="btn btn-secondary">
-                See all questions
-              </Link>
-            </p>
           </div>
         </div>
       </section>
 
       <HomeMotion />
-
-      {/* The closing ask, after everything above has made the case. */}
-      <section className="s-section" aria-labelledby="close-h">
-        <div className="container-page">
-          <div className="s-panel">
-            <p className="s-label s-label-glass">Free to browse</p>
-            <h2 id="close-h" className="display s-h2 mx-auto mt-5 text-white">
-              Your makeup crush is
-              <br className="max-md:hidden" /> <span className="s-panel-accent">one selfie away</span>
-            </h2>
-            <p className="mx-auto mt-5 max-w-[32rem] text-[18px] leading-relaxed text-white">
-              Go bare, snap once, and meet the pros whose features are closest to yours.
-            </p>
-            <Link href="/start" className="btn btn-light btn-lg mt-8 w-full sm:w-auto">
-              Find my matches
-              <ArrowRight />
-            </Link>
-          </div>
-        </div>
-      </section>
     </div>
   );
 }

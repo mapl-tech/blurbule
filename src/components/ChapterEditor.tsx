@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useActionForm } from "./useActionForm";
+import { formResult, useActionForm } from "./useActionForm";
 import { useEditChecklist } from "./EditChecklist";
 import { noteVideoLength, saveChapters, type FormState } from "@/app/actions/studio";
 import { CHAPTER_TITLE_MAX, MIN_CHAPTER_GAP, parseVideoTime, videoTime } from "@/lib/video";
@@ -28,6 +28,7 @@ export function ChapterEditor({
   hls,
   chapters,
   videoSeconds,
+  toCheck = false,
   children,
 }: {
   lookId: string;
@@ -36,6 +37,11 @@ export function ChapterEditor({
   hls: boolean;
   chapters: Saved[];
   videoSeconds: number | null;
+  /**
+   * The steps were saved for the video this one replaced: learners don't see them until they're saved again for this
+   * one (lib/snapshots.ts chaptersToCheck), so saving them unchanged is allowed.
+   */
+  toCheck?: boolean;
   /** The upload button, shown under the player. */
   children?: ReactNode;
 }) {
@@ -175,6 +181,14 @@ export function ChapterEditor({
           Optional. Add a timestamp for each step so learners can skip straight to the good part. Play the video, pause where
           a step begins, and add one there.
         </p>
+        {toCheck && (
+          <div id="chapters-check" className="notice notice-warn mt-4 max-w-[40rem] scroll-mt-24" role="note">
+            <p className="font-semibold">Check your timestamps against your new video</p>
+            <p className="mt-1">
+              They were made for your last video, so learners don’t see them until you’ve checked each one and saved them.
+            </p>
+          </div>
+        )}
 
         <form
           onSubmit={(e) => {
@@ -185,6 +199,8 @@ export function ChapterEditor({
               e.preventDefault();
               const first = list.find((r) => found[r.key]);
               if (first) document.getElementById(`chapter-title-${first.key}`)?.focus();
+              // Not saved: a page waiting for it (LookSteps) hears so.
+              formResult(e.currentTarget, { ok: false });
               return;
             }
             const input = e.currentTarget.elements.namedItem("chapters") as HTMLInputElement;
@@ -193,6 +209,8 @@ export function ChapterEditor({
           }}
           className="mt-5 flex flex-col gap-5"
           noValidate
+          data-draft=""
+          data-dirty={dirty ? "" : undefined}
         >
           <input type="hidden" name="chapters" />
           <input type="hidden" name="seconds" value={duration ? Math.round(duration) : ""} />
@@ -293,7 +311,7 @@ export function ChapterEditor({
               {rows.length ? `Add a timestamp at ${videoTime(at)}` : "Add the first timestamp"}
             </button>
             {(dirty || chapters.length > 0) && (
-              <button className="btn btn-primary" disabled={pending || !dirty}>
+              <button className="btn btn-primary" disabled={pending || (!dirty && !toCheck)}>
                 {pending ? "Saving…" : "Save timestamps"}
               </button>
             )}

@@ -66,7 +66,7 @@ export function ForgotPasswordForm() {
     return (
       <div className="flex flex-col gap-5">
         <p className="notice notice-success" role="status">
-          Check your inbox. If there&apos;s a Blurbule account for {state.sent}, a link to choose a new password is on its way. It works
+          Check your inbox. If there’s a Blurbule account for {state.sent}, a link to choose a new password is on its way. It works
           for 1 hour.
         </p>
         <p className="text-small text-ink-2">Nothing after a few minutes? Check your spam folder, and that you used the email you signed up with.</p>
@@ -94,8 +94,9 @@ export function ForgotPasswordForm() {
   );
 }
 
-export function ResetPasswordForm({ token, email }: { token: string; email: string }) {
+export function ResetPasswordForm({ token, email, askNames }: { token: string; email: string; askNames: boolean }) {
   const [state, action, pending] = useActionForm<ResetState, FormData>(resetPassword.bind(null, token), undefined);
+  const names = askNames || !!state?.askNames;
   if (state?.expired) {
     return (
       <div className="flex flex-col items-start gap-5">
@@ -112,9 +113,19 @@ export function ResetPasswordForm({ token, email }: { token: string; email: stri
     <form onSubmit={action} className="flex flex-col gap-5" noValidate>
       {/* For password managers: which account the new password belongs to. */}
       <input type="email" name="username" autoComplete="username" value={email} readOnly hidden />
+      {/* The first proof of an address nobody had confirmed (lib/account.ts, startFresh). */}
+      {names && (
+        <>
+          <p className="notice notice-info">
+            This email address hadn’t been confirmed yet. In case someone else signed up with it by mistake, saving clears
+            the account’s name and face photo, so add your name here. You’ll take a new photo after.
+          </p>
+          <NameFields role="" errors={state?.fieldErrors ?? {}} />
+        </>
+      )}
       <NewPasswordField label="New password" error={state?.fieldErrors?.password} />
       <button className="btn btn-primary w-full" disabled={pending}>
-        {pending ? "Saving…" : "Save my new password"}
+        {pending ? "Saving…" : names ? "Save my name and password" : "Save my new password"}
       </button>
     </form>
   );
@@ -206,7 +217,7 @@ export function PasswordForm({ email }: { email: string }) {
 /** What each choice deletes, in the words the Account page shows (lib/profile-delete.ts does the deleting). */
 export type DeleteOption = { choice: "learner" | "artist" | "account"; title: string; detail: string };
 /** Something to sort out first (lib/profile-delete.ts Blocker): where, or the amount they can pay now. */
-export type DeleteBlocker = { text: string; href?: string; linkText?: string; settle?: { owed: number; total: number } };
+export type DeleteBlocker = { text: string; href?: string; linkText?: string; settle?: { owed: number; total: number; tax: number }; giveUp?: { cents: number; fee: number } };
 
 const DELETE_WORDS = {
   learner: { tick: "I understand my learner profile and everything in it will be deleted, and this can’t be undone.", button: "Delete my learner profile", google: "delete your learner profile" },
@@ -236,9 +247,13 @@ export function DeleteAccountForm({
   const [state, action, pending] = useActionForm<AccountState, FormData>(deleteAccount, undefined);
   const [choice, setChoice] = useState(options[0].choice);
   const [sure, setSure] = useState(false);
+  const [givingUp, setGivingUp] = useState(false);
   const fe = state?.fieldErrors ?? {};
   const words = DELETE_WORDS[choice];
-  const todo = blockers[choice] ?? [];
+  const all = blockers[choice] ?? [];
+  // Earnings too small for Wise to send don't stop them: they can give them up with a tick (the user, 2026-12-18).
+  const giveUp = all.find((b) => b.giveUp);
+  const todo = all.filter((b) => !b.giveUp);
   return (
     <div className="flex flex-col items-start gap-6">
       {options.length > 1 ? (
@@ -258,6 +273,7 @@ export function DeleteAccountForm({
                   onChange={() => {
                     setChoice(o.choice);
                     setSure(false);
+                    setGivingUp(false);
                   }}
                   className="mt-1 size-5 shrink-0 accent-[var(--danger)]"
                 />
@@ -282,7 +298,7 @@ export function DeleteAccountForm({
         <div className="notice notice-warn w-full" role="note" aria-live="polite">
           <p className="font-semibold text-ink">Before you can {words.google}:</p>
           <ul className="mt-3 flex list-disc flex-col gap-3 pl-5">
-            {todo.map((b) => (
+            {[...todo, ...(giveUp ? [giveUp] : [])].map((b) => (
               <li key={b.text}>
                 {b.text}
                 {b.href && (
@@ -296,7 +312,10 @@ export function DeleteAccountForm({
                 {b.settle && (
                   <form action={settleAction} className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
                     <button className="btn btn-primary btn-sm">Pay {formatUsd(b.settle.total)} by card</button>
-                    <span className="text-label text-ink-2">Includes Stripe’s card fee of {formatUsd(b.settle.total - b.settle.owed)}.</span>
+                    <span className="text-label text-ink-2">
+                      Includes the card processing fee of {formatUsd(b.settle.total - b.settle.owed - b.settle.tax)}
+                      {b.settle.tax > 0 ? `, and ${formatUsd(b.settle.tax)} in taxes on it` : ""}.
+                    </span>
                   </form>
                 )}
               </li>
@@ -308,6 +327,29 @@ export function DeleteAccountForm({
       ) : (
         <form onSubmit={action} className="flex w-full flex-col items-start gap-5" noValidate>
           <input type="hidden" name="what" value={choice} />
+          {giveUp?.giveUp && (
+            <div className="notice notice-warn w-full" role="note">
+              <p>{giveUp.text}</p>
+              <label className="mt-3 flex cursor-pointer gap-3 text-small text-ink">
+                <input
+                  type="checkbox"
+                  name="giveUp"
+                  value="yes"
+                  checked={givingUp}
+                  onChange={(e) => setGivingUp(e.target.checked)}
+                  aria-invalid={!!fe.giveUp}
+                  aria-describedby={fe.giveUp ? "giveUp-err" : undefined}
+                  className="mt-0.5 size-5 shrink-0 accent-[var(--danger)]"
+                />
+                I give up the {formatUsd(giveUp.giveUp.cents)} Blurbule has for me, so I can delete now.
+              </label>
+              {fe.giveUp && (
+                <p id="giveUp-err" className="mt-1.5 text-label text-danger" role="alert">
+                  {fe.giveUp}
+                </p>
+              )}
+            </div>
+          )}
           {identity === "confirmed" && <Confirmed minutes={minutes} />}
           {identity === "password" && (
             <div className="w-full max-w-[360px]">

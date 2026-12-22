@@ -45,9 +45,11 @@ async function Saved({ searchParams }: { searchParams: PageProps<"/saved">["sear
       </nav>
 
       <div className="mt-8 md:mt-10">
+        {/* One list a view: Saved and Passed are the same page, so without the key they'd share one list's state. */}
         <PickedList
+          key={view}
           view={view}
-          items={artists.map((m) => ({ id: m.id, name: m.name, card: <MatchCard m={m} owned={owned.get(m.id) ?? 0} scored={!!profile} /> }))}
+          items={artists.map((m) => ({ id: m.id, name: m.name, card: <MatchCard m={m} owned={owned.get(m.id) ?? 0} scored={!!profile} from={view} /> }))}
           empty={
             view === "saved" ? (
               <EmptyState

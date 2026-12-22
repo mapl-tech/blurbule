@@ -2,8 +2,8 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { all, parseJson } from "@/lib/db";
-import { allArtists, getFaceProfile, getPicks, shortlist, toMatchProfile, STYLE_TAGS } from "@/lib/queries";
+import { parseJson } from "@/lib/db";
+import { allArtists, deckLooks, getFaceProfile, getPicks, shortlist, toMatchProfile, STYLE_TAGS } from "@/lib/queries";
 import { knownUndertone, lidPhrase, shadesName, toShades, type PartialFeatureSet } from "@/lib/face";
 import { formatUsd } from "@/lib/money";
 import { cap } from "@/lib/text";
@@ -115,12 +115,8 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
       (!f.live || m.live_enabled) &&
       (Number.isNaN(f.maxPrice) || (m.min_price !== null && allInCents(m.min_price) <= f.maxPrice * 100)),
   );
-  const owned = new Map(
-    (await all<{ expert_id: string; n: number }>(
-      "SELECT l.expert_id, COUNT(*) AS n FROM purchases p JOIN looks l ON l.id = p.look_id WHERE p.user_id = ? GROUP BY l.expert_id",
-      user.id,
-    )).map((r) => [r.expert_id, r.n]),
-  );
+  // Each card's full looks, the starred one first, to tap through on the card (DeckLooks).
+  const looks = await deckLooks(deck.map((m) => m.id));
 
   const features = parseJson<PartialFeatureSet>(profile.features, {});
   const you = [`${shadesName(toShades(profile.skin_depth, profile.skin_depth_2))} skin`, knownUndertone(profile.undertone) && `${profile.undertone} undertone`, features.lidType && lidPhrase(features.lidType), features.eyeShape && `${features.eyeShape} eyes`].filter(Boolean).join(", ");
@@ -212,7 +208,10 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
       <div className="matches-layout mx-auto max-w-[440px] lg:max-w-none">
         <header className="[grid-area:head]">
           <div className="flex items-center justify-between gap-4">
-            <h1 className="display display-3 text-ink lg:text-[clamp(2.25rem,1.5rem+2.9vw,3.75rem)] lg:leading-[1.02] lg:tracking-[-0.022em]">
+            {/* Smaller than other pages' titles on a phone, so more of the deck shows on the first screen; from
+                1024px the size of every portal page's title (display-2), so it doesn't jump between tabs (design review,
+                2026-12-19: 60px there wrapped "Browse all artists" onto two lines). */}
+            <h1 className="display display-3 text-ink lg:text-[clamp(2rem,1.55rem+1.8vw,2.875rem)] lg:leading-[1.08] lg:tracking-[-0.03em]">
               {mode === "all" ? "Browse all artists" : "Your matches"}
             </h1>
             {everyone.length > 0 && (
@@ -254,7 +253,7 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
               id: m.id,
               name: m.name,
               score: m.score,
-              card: <DeckCard m={m} owned={owned.get(m.id) ?? 0} first={i === 0} />,
+              card: <DeckCard m={m} looks={looks.get(m.id)} first={i === 0} from={mode === "all" ? "browse" : undefined} />,
             }))}
           />
         </section>

@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
 import { pickArtist, unpickArtist } from "@/app/actions/picks";
-import { Cross, Heart, UndoArrow } from "@/components/icons";
+import { Bookmark, Cross, UndoArrow } from "@/components/icons";
 import { HeartBubbles } from "@/components/HeartBubbles";
 
 export type DeckItem = { id: string; name: string; score: number; card: ReactNode };
@@ -10,20 +11,22 @@ type Choice = "saved" | "passed";
 
 /** Cards drawn at once: the one on top and two peeking out underneath, so it reads as a pile. */
 const DRAWN = 3;
+/** The narrowest the fit makes a card, in pixels: on a screen too short for even that, the page scrolls instead. */
+const FIT_MIN = 200;
 /** How long a card takes to leave or come back. */
 const MOVE_MS = 300;
-/** How long a saved card takes to fly into the Saved tab. */
+/** How long a saved card takes to fly into Saved, in the portal's side menu. */
 const FLY_MS = 560;
 /** The glints that burst off the Save button: ten, every 36 degrees, alternately near and far. */
 const GLINTS = Array.from({ length: 10 }, (_, i) => (
   <i key={i} style={{ "--a": `${i * 36}deg`, "--d": i % 2 ? "38px" : "50px" } as CSSProperties} />
 ));
 
-/** Where saved artists go: the Saved tab on a phone, Saved in the portal's side menu on a computer. */
+/** Where saved artists go: Saved in the portal's side menu, on a computer (a phone has no menu on screen to fly to). */
 const savedLinks = () =>
-  [...document.querySelectorAll<HTMLElement>('.app-tabs a[href="/saved"], .portal-nav a[href="/saved"]')].filter((a) => a.getClientRects().length > 0);
+  [...document.querySelectorAll<HTMLElement>('.portal-nav a[href="/saved"]')].filter((a) => a.getClientRects().length > 0);
 
-/** The Saved tab (or link) gives a little pop, with a glint, as a saved card lands in it. */
+/** Saved gives a little pop, with a glint, as a saved card lands in it. */
 function popSaved() {
   for (const a of savedLinks()) {
     a.classList.remove("is-popping");
@@ -40,8 +43,17 @@ const reduced = () => typeof window !== "undefined" && matchMedia("(prefers-redu
  * left to pass; the Save and Pass buttons and the arrow keys do the same, and Undo brings the last card back. Saved
  * artists wait on the Saved page; passed ones are listed there too, so nobody is lost to a slip of the thumb.
  * The answer is stored as the card leaves; if it can't be, the card comes back with a message.
+ *
+ * Next keeps a page someone leaves, hidden, and shows it again as it was when they come back (Activity). The pile starts
+ * afresh from the server's matches each time they come back from a link (bfcacheId), so an artist put back in the deck
+ * on the Saved page is there; Back and Forward still show it as they left it.
  */
-export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode }) {
+export function SwipeDeck(props: { items: DeckItem[]; end: ReactNode }) {
+  const { bfcacheId } = useRouter();
+  return <Deck key={bfcacheId} {...props} />;
+}
+
+function Deck({ items, end }: { items: DeckItem[]; end: ReactNode }) {
   const [queue, setQueue] = useState(items);
   const [history, setHistory] = useState<{ item: DeckItem; choice: Choice }[]>([]);
   const [leaving, setLeaving] = useState<string | null>(null);
@@ -54,6 +66,15 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
   // The artist just saved: hearts bubble up and off the screen (the user, 2026-12-12). Keyed by save, so each plays anew.
   const [hearts, setHearts] = useState<{ n: number; name: string } | null>(null);
   const heartsDone = useCallback(() => setHearts(null), []);
+  // Leaving the page hides it (Activity): the hearts and the glints stop there, and don't play again on coming back
+  // (the user, 2026-12-17).
+  useLayoutEffect(
+    () => () => {
+      setHearts(null);
+      setBurst(0);
+    },
+    [],
+  );
 
   const rootRef = useRef<HTMLDivElement>(null);
   const deckRef = useRef<HTMLDivElement>(null);
@@ -77,6 +98,39 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
     setProgress(0);
   }, [queue]);
 
+  // The whole card on the screen at once, with its buttons under it (the user, 2026-12-19: "in this case, shrink the
+  // entire box to fit on the screen without scrolling"): the deck is as wide as leaves room, on the screen as it is with
+  // the browser's bars showing (svh), for the photo whole in its frame, the name under it and the buttons; never wider than
+  // its column (globals.css .deck), nor narrower than FIT_MIN. The name keeps to one line, so all but the photo is as
+  // tall at any width, and the width the fit gives doesn't change what it measures.
+  const topId = top?.id;
+  useLayoutEffect(() => {
+    const deck = deckRef.current;
+    if (!deck || !topId) return;
+    const screen = document.createElement("div");
+    screen.style.cssText = "position:fixed;top:0;left:0;width:0;height:100svh;visibility:hidden;pointer-events:none";
+    document.body.append(screen);
+    const fit = () => {
+      const card = deck.querySelector<HTMLElement>('[data-pos="0"] .deck-card');
+      const photo = card?.querySelector<HTMLElement>("[data-deck-photo]");
+      const controls = deck.nextElementSibling;
+      if (!card || !photo || !(controls instanceof HTMLElement)) return;
+      const below = parseFloat(getComputedStyle(deck).paddingBottom) + controls.offsetHeight + (parseFloat(getComputedStyle(controls).bottom) || 0);
+      const room = screen.offsetHeight - (deck.getBoundingClientRect().top + window.scrollY) - below - (card.offsetHeight - photo.offsetHeight);
+      deck.style.setProperty("--deck-w", `${Math.max(FIT_MIN, Math.floor((room * photo.offsetWidth) / photo.offsetHeight) + card.offsetWidth - photo.offsetWidth)}px`);
+    };
+    fit();
+    // Again when the window changes size, or anything above the deck does (a notice, the fonts arriving).
+    const watch = new ResizeObserver(fit);
+    watch.observe(document.documentElement);
+    addEventListener("resize", fit);
+    return () => {
+      watch.disconnect();
+      removeEventListener("resize", fit);
+      screen.remove();
+    };
+  }, [topId]);
+
   useEffect(() => {
     if (!entering) return;
     const frame = requestAnimationFrame(() => requestAnimationFrame(() => setEntering(null)));
@@ -92,13 +146,15 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
     const item = queue[0];
     const el = topRef.current;
     if (!item || leaving) return;
+    // The look on the card as it was chosen (DeckCard, DeckLooks), which the Saved and Passed lists then show.
+    const lookId = el?.querySelector<HTMLElement>("[data-deck-look]")?.dataset.deckLook ?? null;
     acted.current = true;
     setError("");
     setLeaving(item.id);
     const dir = choice === "saved" ? 1 : -1;
     const still = reduced();
-    // A saved card flies into the Saved tab (or the header's Saved link); a passed one, or a saved one with nowhere to
-    // fly to, leaves to its side.
+    // A saved card flies into Saved in the side menu; a passed one, or a saved one with nowhere to fly to (a phone),
+    // leaves to its side.
     const target = choice === "saved" && !still ? savedLinks()[0] : undefined;
     const wait = still ? 0 : target ? FLY_MS : MOVE_MS;
     let flight: Animation | undefined;
@@ -107,7 +163,7 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
       const d = drag.current;
       el.style.setProperty(choice === "saved" ? "--save" : "--pass", "1");
       if (target) {
-        // From where the card is now (mid-drag, perhaps) to the middle of the tab, rising a little on the way.
+        // From where the card is now (mid-drag, perhaps) to the middle of the link, rising a little on the way.
         const from = el.getBoundingClientRect();
         const to = target.getBoundingClientRect();
         const x = to.left + to.width / 2 - (from.left + from.width / 2 - (d?.dx ?? 0));
@@ -137,7 +193,7 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
     // finished leaving if the answer failed sooner than that.
     let gone = false;
     let failedEarly = false;
-    pickArtist(item.id, choice)
+    pickArtist(item.id, choice, lookId)
       .then((r) => {
         if ("error" in r) throw new Error(r.error);
       })
@@ -299,7 +355,7 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
 
       {top ? (
         <>
-          <div ref={deckRef} className="deck">
+          <div ref={deckRef} data-swipe-deck className="deck">
             {queue.slice(0, DRAWN).map((item, pos) => {
               const isTop = pos === 0;
               const enter = entering?.id === item.id ? entering : null;
@@ -334,7 +390,7 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
                   {isTop && (
                     <>
                       <span aria-hidden className="deck-stamp deck-stamp-save">
-                        <Heart filled className="size-4" />
+                        <Bookmark filled className="size-4" />
                         Save
                       </span>
                       <span aria-hidden className="deck-stamp deck-stamp-pass">
@@ -349,7 +405,7 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
             })}
           </div>
 
-          {/* Below 1024px the buttons stay pinned above the tab bar while the card is taller than the screen. */}
+          {/* Right after the deck, as the fit expects. The buttons stay pinned to the bottom of the screen while the card is taller than it. */}
           <div className="deck-controls grid grid-cols-[1fr_auto_1fr] items-start gap-3">
             <button type="button" onClick={() => choose("passed")} className="deck-btn justify-self-end">
               <span className="deck-btn-face deck-btn-pass border border-line-strong bg-card text-ink">
@@ -370,7 +426,7 @@ export function SwipeDeck({ items, end }: { items: DeckItem[]; end: ReactNode })
             </button>
             <button type="button" onClick={() => choose("saved")} className="deck-btn justify-self-start">
               <span className="deck-btn-face deck-btn-save relative bg-rose-700 text-white">
-                <Heart className="size-6" />
+                <Bookmark className="size-6" />
                 {burst > 0 && (
                   <span key={burst} aria-hidden className="glint-burst">
                     {GLINTS}

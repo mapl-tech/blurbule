@@ -15,4 +15,4 @@ const SAMPLE_DOMAIN = "@makemeup.test";
 export const isSampleEmail = (email: string) => email.trim().toLowerCase().endsWith(SAMPLE_DOMAIN);
 export const sampleAccountsLocked = () => ON_PUBLIC_ADDRESS && process.env.DEMO_LOGIN !== "on";
 /** What signing up with, or moving to, such an address says (a .test address can't receive mail anyway). */
-export const SAMPLE_EMAIL_ERROR = "That address can't receive email. Use one that can.";
+export const SAMPLE_EMAIL_ERROR = "That address can’t receive email. Use one that can.";

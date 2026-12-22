@@ -24,8 +24,13 @@ export function FaceDetailsForm({
     <form onSubmit={action} className="flex flex-col gap-10">
       <ShadePicker value={shades} onChange={setShades} undertone={undertone} />
       <UndertonePicker value={undertone} onChange={setUndertone} depth={shades[0]} />
-      <SkinTypePicker value={skinType} onChange={setSkinType} />
-      <FeaturePicker value={features} detected={initial.detected} onChange={(k: FeatureKey, v) => setFeatures((f) => ({ ...f, [k]: v }))} />
+      <SkinTypePicker value={skinType} onChange={setSkinType} depth={shades[0]} />
+      <FeaturePicker
+        value={features}
+        detected={initial.detected}
+        onChange={(k: FeatureKey, v) => setFeatures((f) => ({ ...f, [k]: v }))}
+        doneLine="Change anything that’s off, then save."
+      />
       {state?.error && <p className="notice notice-error" role="alert">{state.error}</p>}
       {state?.ok && <p className="notice notice-success" role="status">{state.ok}</p>}
       <button className="btn btn-primary self-start" disabled={pending}>{pending ? "Saving…" : "Save changes"}</button>

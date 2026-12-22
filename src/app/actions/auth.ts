@@ -4,80 +4,26 @@ import { redirect } from "next/navigation";
 import { sitePathOrNull } from "@/lib/paths";
 import { after } from "next/server";
 import { z } from "zod";
-import { withoutPromotion } from "@/lib/self-promotion";
-import { one, run, newId, nowIso, tx } from "@/lib/db";
+import { one } from "@/lib/db";
 import { NO_PASSWORD, hashPassword, verifyPassword, startSession, endSession, getCurrentUser, homeFor, type Role } from "@/lib/auth";
 import { newPasswordProblem } from "@/lib/pwned";
 import type { Side } from "@/lib/sides";
 import { sendVerification } from "@/lib/account";
 import { clearAttempts, noteAttempt, recentAttempts } from "@/lib/limits";
 import { clientIp, siteOrigin } from "@/lib/site";
-import { parseShades, shadesQuery } from "@/lib/face";
-import { NAME_MAX, joinName } from "@/lib/names";
+import { parseShades } from "@/lib/face";
 import { isSampleEmail, sampleAccountsLocked, SAMPLE_EMAIL_ERROR } from "@/lib/site-url";
 import { dropPendingSignup, googleConfigured, googleUserOf, pendingSignup } from "@/lib/google";
-import { subscribeAccount } from "@/lib/newsletter";
+import { afterSignup, firstStepAfterGoogle, insertAccount, nameRules } from "@/lib/new-account";
 
 export type AuthState = { error?: string; fieldErrors?: Record<string, string>; ok?: boolean; locked?: boolean } | undefined;
 
 const signupSchema = z.object({
   // Asked separately; other people only ever see the first name (lib/names.ts).
-  firstName: z.string().trim().min(1, "Enter your first name.").max(NAME_MAX, `Keep it to ${NAME_MAX} characters.`).refine(...withoutPromotion("about")),
-  lastName: z.string().trim().min(1, "Enter your last name.").max(NAME_MAX, `Keep it to ${NAME_MAX} characters.`).refine(...withoutPromotion("about")),
+  ...nameRules,
   email: z.string().trim().toLowerCase().email("Enter a full email address, like name@example.com.").max(254),
   timezone: z.string().max(64).optional(),
 });
-
-function validTimezone(tz?: string) {
-  if (!tz) return "UTC";
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return tz;
-  } catch {
-    return "UTC";
-  }
-}
-
-/**
- * Adds an account: to learn, to teach or both. Creating it agrees to the Terms of Service (the note above the button
- * says so), so when is kept. Signed up with Google, the address is already confirmed and there's no password yet
- * (NO_PASSWORD), and the Google account is connected in the same step. `newsletter`: they ticked the newsletter box,
- * so they're subscribed once the address is confirmed (lib/newsletter.ts, subscribeAccount).
- */
-async function insertAccount(a: {
-  email: string;
-  passwordHash: string;
-  firstName: string;
-  lastName: string;
-  sides: Side[];
-  timezone?: string;
-  google?: { sub: string; email: string };
-  newsletter?: boolean;
-}) {
-  const learns = a.sides.includes("learner");
-  const teaches = a.sides.includes("artist");
-  // The side they signed up on; someone on both starts by learning (their photos first, then their artist profile).
-  const role: Role = learns ? "learner" : "expert";
-  const id = newId();
-  const now = nowIso();
-  await tx(async () => {
-    await run(
-      `INSERT INTO users (id, email, password_hash, name, first_name, last_name, display_name, role, timezone, terms_accepted_at, learner_since, artist_since, email_verified_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id, a.email, a.passwordHash, joinName(a.firstName, a.lastName), a.firstName, a.lastName, a.firstName, role, validTimezone(a.timezone), now,
-      learns ? now : null, teaches ? now : null, a.google ? now : null,
-    );
-    if (teaches) await run("INSERT INTO expert_profiles (user_id) VALUES (?)", id);
-    if (a.google) {
-      await run("INSERT INTO sign_in_links (provider, subject, user_id, email, last_used_at) VALUES ('google', ?, ?, ?, ?)", a.google.sub, id, a.google.email, now);
-    }
-  });
-  // Apart from the account: if the newsletter can't be saved, the account still stands.
-  if (a.newsletter) {
-    await subscribeAccount(a.email, "signup", !!a.google).catch((err) => console.error(`[signup] Couldn't save the newsletter box for account ${id}.`, err));
-  }
-  return { id, role, learns };
-}
 
 /**
  * Makes the account: to learn, to teach or both (the sign-up page's boxes; the face wizard's form is for learning). Every
@@ -135,49 +81,51 @@ export async function signup(_prev: AuthState, formData: FormData): Promise<Auth
   redirect(afterSignup(result.sides ?? [], sitePath(formData.get("next")), parseShades(formData.getAll("depth"))));
 }
 
-/** Where a new account goes first (see signup), whichever way it was made. */
-function afterSignup(sides: Side[], next: string | null, shades: number[] | null) {
-  if (next && sides.includes("learner") && !/^\/(studio|admin)(\/|\?|$)/.test(next)) return next;
-  const query = [sides.length === 2 ? "then=artist" : "", shades ? shadesQuery(shades) : ""].filter(Boolean).join("&");
-  return `${sides.includes("learner") ? "/start" : "/studio/onboarding"}${query ? `?${query}` : ""}`;
-}
-
 const googleSignupSchema = signupSchema.pick({ firstName: true, lastName: true, timezone: true });
 
 /**
- * Finishes signing up with Google (/signup/google): their names, as Google gave them or corrected, and whether they're
- * here to learn, teach or both. The email address is the one Google confirmed, so it's confirmed here too, and there's
- * no password until they choose one. Then on, as from the sign-up form.
+ * Finishes signing up with Google, for someone Google didn't give a full name (or gave one the sign-up form wouldn't
+ * take): /signup/google asks for it. Everyone else is signed up the moment they come back from Google (lib/google.ts).
+ * Like every account made with Google, it starts as a learner (lib/new-account.ts, firstStepAfterGoogle). The email
+ * address is the one Google confirmed, so it's confirmed here too, and there's no password until they choose one.
  */
 export async function finishGoogleSignup(_prev: AuthState, formData: FormData): Promise<AuthState> {
   const pending = await pendingSignup();
   if (!pending) return { error: "This sign-up has expired. Start again with Continue with Google.", locked: true };
   const parsed = googleSignupSchema.safeParse(Object.fromEntries(formData));
-  const fieldErrors: Record<string, string> = {};
-  if (!parsed.success) for (const issue of parsed.error.issues) fieldErrors[String(issue.path[0])] ??= issue.message;
-  const chosen = formData.getAll("side");
-  const sides = (["learner", "artist"] as const).filter((s) => chosen.includes(s));
-  if (!sides.length) fieldErrors.side = "Choose learn, teach or both.";
-  if (!parsed.success || Object.keys(fieldErrors).length) return { fieldErrors };
+  if (!parsed.success) {
+    const fieldErrors: Record<string, string> = {};
+    for (const issue of parsed.error.issues) fieldErrors[String(issue.path[0])] ??= issue.message;
+    return { fieldErrors };
+  }
+  const taken = { error: "There’s already an account with this email address. Log in with Google to open it.", locked: true };
   // Made in the meantime, in another tab: logging in with Google opens it.
   if (await one("SELECT 1 FROM users WHERE email = ?", pending.email) || await googleUserOf(pending.subject)) {
     await dropPendingSignup(pending.token_hash);
-    return { error: "There’s already an account with this email address. Log in with Google to open it.", locked: true };
+    return taken;
   }
   const { firstName, lastName, timezone } = parsed.data;
-  const { id } = await insertAccount({
-    email: pending.email,
-    passwordHash: NO_PASSWORD,
-    firstName,
-    lastName,
-    sides: [...sides],
-    timezone,
-    google: { sub: pending.subject, email: pending.email },
-    newsletter: formData.get("newsletter") === "yes",
-  });
+  let id: string;
+  try {
+    ({ id } = await insertAccount({
+      email: pending.email,
+      passwordHash: NO_PASSWORD,
+      firstName,
+      lastName,
+      sides: ["learner"],
+      timezone,
+      google: { sub: pending.subject, email: pending.email },
+      newsletter: formData.get("newsletter") === "yes",
+    }));
+  } catch (err) {
+    // The same moment, in another tab: the address is taken now, so that account is the one to open.
+    console.error("[google] Couldn't finish a sign-up.", err);
+    await dropPendingSignup(pending.token_hash);
+    return taken;
+  }
   await dropPendingSignup(pending.token_hash);
   await startSession(id);
-  redirect(afterSignup([...sides], sitePath(pending.next), parseShades(new URLSearchParams(pending.shades ?? "").getAll("depth"))));
+  redirect(firstStepAfterGoogle(pending));
 }
 
 /** Used inside the face-scan flow, which saves the profile itself straight after. */

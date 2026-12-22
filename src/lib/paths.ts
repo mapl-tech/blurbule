@@ -8,3 +8,10 @@ export function sitePathOrNull(value: unknown, max = 2000): string | null {
     ? value
     : null;
 }
+
+/** A path with a notice's key added for the page it lands on (components/Flash.tsx), before any #part. */
+export function withFlash(path: string, key: string) {
+  const at = path.indexOf("#");
+  const [base, hash] = at < 0 ? [path, ""] : [path.slice(0, at), path.slice(at)];
+  return `${base}${base.includes("?") ? "&" : "?"}${key}=1${hash}`;
+}

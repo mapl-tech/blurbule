@@ -1,6 +1,7 @@
 "use server";
 
-import { refresh, updateTag } from "next/cache";
+import { updateTag } from "next/cache";
+import { refresh } from "@/lib/refresh";
 import { adminZone } from "@/lib/zones";
 import { DateTime } from "luxon";
 import { z } from "zod";
@@ -9,6 +10,7 @@ import { nowIso, one, run } from "@/lib/db";
 import { BLOG_TAG, nextSlot } from "@/lib/blog";
 import { checkPost } from "@/lib/blog-markdown";
 import { logAdmin } from "@/lib/admin-log";
+import { formFields } from "@/lib/form-text";
 
 // Someone at Blurbule looking after the blog: editing a draft, approving it to go out (in the next weekly slot, at a
 // time they choose, or now), and taking a post back down. Each is written to the activity log (lib/admin-log.ts).
@@ -24,7 +26,7 @@ const postSchema = z.object({
 
 export async function saveBlogPost(id: string, _prev: PostFormState, formData: FormData): Promise<PostFormState> {
   const admin = await requireUser(["admin"]);
-  const parsed = postSchema.safeParse(Object.fromEntries(formData));
+  const parsed = postSchema.safeParse(formFields(formData));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const { title, summary, tags, body } = parsed.data;
   const topics = tags.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 8);
@@ -56,7 +58,7 @@ export async function approveBlogPost(id: string, when: "next" | "now" | "at", f
     "UPDATE blog_posts SET status = 'scheduled', publish_at = ?, approved_by = ?, updated_at = ? WHERE id = ?",
     at, admin.id, nowIso(), id,
   );
-  const day = DateTime.fromISO(at, { zone: adminZone(admin.timezone) }).setLocale("en-GB").toFormat("d LLLL yyyy 'at' HH:mm ZZZZ");
+  const day = DateTime.fromISO(at, { zone: adminZone(admin.timezone) }).setLocale("en-US").toFormat("LLLL d, yyyy 'at' h:mm a ZZZZ");
   await logAdmin(admin.id, "blog_approved", when === "now" ? `Published the blog post “${post.title}”` : `Approved the blog post “${post.title}” to go out on ${day}`, { type: "post", id });
   updateTag(BLOG_TAG);
 }

@@ -7,13 +7,17 @@ import { NO_PASSWORD, currentSessionKey, getCurrentUser, homeFor, startSession, 
 import { clearAttempts, noteAttempt, recentAttempts } from "./limits";
 import { isSampleEmail, sampleAccountsLocked } from "./site-url";
 import { NAME_MAX } from "./names";
-import { sitePathOrNull } from "./paths";
+import { sitePathOrNull, withFlash } from "./paths";
+import { setNames, startFresh } from "./account";
+import { firstStepAfterGoogle, fullName, insertAccount, validTimezone } from "./new-account";
 
 // Signing in with Google (the user, 2026-12-11: Google beside email and password). The person goes to Google and comes
 // back to /api/auth/google/callback with a one-time code, which the server swaps for Google's answer about who they are.
 // That answer comes straight from Google over HTTPS, so checking what it says is enough (OpenID Connect Core 3.1.3.7).
 // Three things can happen with it: signing in (or signing up), connecting Google to the account someone is logged in to,
-// and confirming it's them before a change that would otherwise ask for a password.
+// and confirming it's them before a change that would otherwise ask for a password. Someone new is signed up there and
+// then, as a learner (the user, 2026-12-18: "If someone logs in with Google without creating a profile, assign them as a
+// Learner by default", and "then they can choose to become an artist from the profile page").
 //
 // Setting up: a Google Cloud OAuth client of type "Web application", with SITE_URL + /api/auth/google/callback as an
 // authorised redirect URI, then GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in the environment. Without both, the Google
@@ -26,6 +30,8 @@ export const GOOGLE_STATE_COOKIE = "mmu_google";
 export const GOOGLE_STATE_PATH = "/api/auth/google";
 /** The cookie holding someone new's place while they finish signing up on /signup/google. */
 export const GOOGLE_SIGNUP_COOKIE = "mmu_google_signup";
+/** The cookie holding the device's time zone while they're at Google, so an account made with Google starts in it. */
+const GOOGLE_ZONE_COOKIE = "mmu_google_zone";
 const STATE_MINUTES = 10;
 const SIGNUP_MINUTES = 30;
 /** How long a check with Google counts for, before changing the email address or deleting an account without a password. */
@@ -67,6 +73,8 @@ type Trip = {
   next: string | null;
   sides: string | null;
   shades: string | null;
+  /** The device's time zone, from the button (components/GoogleButton.tsx); kept in a cookie, not with the trip. */
+  timezone?: string | null;
 };
 
 const token = (bytes = 32) => randomBytes(bytes).toString("base64url");
@@ -115,13 +123,12 @@ export async function beginGoogleTrip(t: Omit<Trip, "code_verifier" | "nonce"> &
      VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     sha256Hex(state), t.intent, t.user_id, verifier, nonce, t.redirect_uri, t.from_page, t.next, t.sides, t.shades, inMinutes(STATE_MINUTES),
   );
-  (await cookies()).set(GOOGLE_STATE_COOKIE, state, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: secure(),
-    path: GOOGLE_STATE_PATH,
-    maxAge: STATE_MINUTES * 60,
-  });
+  const jar = await cookies();
+  const tripCookie = { httpOnly: true, sameSite: "lax" as const, secure: secure(), path: GOOGLE_STATE_PATH, maxAge: STATE_MINUTES * 60 };
+  jar.set(GOOGLE_STATE_COOKIE, state, tripCookie);
+  const zone = t.timezone && t.timezone.length <= 64 && validTimezone(t.timezone) === t.timezone ? t.timezone : null;
+  if (zone) jar.set(GOOGLE_ZONE_COOKIE, zone, tripCookie);
+  else jar.set(GOOGLE_ZONE_COOKIE, "", { ...tripCookie, maxAge: 0 });
   const q = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID!.trim(),
     redirect_uri: t.redirect_uri,
@@ -144,7 +151,10 @@ export async function beginGoogleTrip(t: Omit<Trip, "code_verifier" | "nonce"> &
 export async function takeGoogleTrip(stateParam: string | null): Promise<Trip | null> {
   const jar = await cookies();
   const cookieState = jar.get(GOOGLE_STATE_COOKIE)?.value ?? "";
-  jar.set(GOOGLE_STATE_COOKIE, "", { httpOnly: true, sameSite: "lax", secure: secure(), path: GOOGLE_STATE_PATH, maxAge: 0 });
+  const zone = jar.get(GOOGLE_ZONE_COOKIE)?.value ?? null;
+  const spent = { httpOnly: true, sameSite: "lax" as const, secure: secure(), path: GOOGLE_STATE_PATH, maxAge: 0 };
+  jar.set(GOOGLE_STATE_COOKIE, "", spent);
+  jar.set(GOOGLE_ZONE_COOKIE, "", spent);
   const state = stateParam ?? "";
   if (!state || !cookieState || state.length > 200) return null;
   const a = Buffer.from(state);
@@ -155,7 +165,7 @@ export async function takeGoogleTrip(stateParam: string | null): Promise<Trip | 
     const row = await one<Trip & { expires_at: string }>("SELECT * FROM oauth_states WHERE state_hash = ?", hash);
     if (!row) return null;
     await run("DELETE FROM oauth_states WHERE state_hash = ?", hash);
-    return row.expires_at > nowIso() ? row : null;
+    return row.expires_at > nowIso() ? { ...row, timezone: zone && validTimezone(zone) === zone ? zone : null } : null;
   });
 }
 
@@ -291,7 +301,10 @@ export async function spendConfirmation(userId: string) {
   if (key) await clearAttempts(`google-confirmed:${userId}:${key}`);
 }
 
-/** Someone new: keeps who Google says they are while they finish signing up on /signup/google. */
+/**
+ * Someone new whose full name Google didn't give (or gave one the sign-up form wouldn't take): keeps who Google says they
+ * are while they add it on /signup/google (app/actions/auth.ts, finishGoogleSignup).
+ */
 async function startSignup(trip: Trip, profile: GoogleProfile) {
   const signup = token();
   await run(
@@ -331,29 +344,41 @@ const person = async (id: string) =>
 /** Signs in with Google: the connected account, or the account with that email address, or else a new sign-up. */
 async function signIn(trip: Trip, profile: GoogleProfile): Promise<string> {
   let userId = await googleUserOf(profile.sub);
+  // The first proof of an address nobody had confirmed (below).
+  let fresh = false;
   if (!userId) {
     const existing = await one<{ id: string; email_verified_at: string | null }>(
       "SELECT id, email_verified_at FROM users WHERE email = ? AND password_hash != 'deleted'",
       profile.email,
     );
-    if (!existing) return startSignup(trip, profile);
+    if (!existing) return signUp(trip, profile);
     if (await googleLinkOf(existing.id)) return problemPath(trip, "other-google");
     // An address Google doesn't run may have changed hands since that Google account was made: its owner logs in first,
     // with their password, and connects Google on the Account page (link, below).
     if (!profile.authoritative) return problemPath({ ...trip, from_page: "login" }, "log-in-first");
+    fresh = !existing.email_verified_at;
+    // An account nobody had confirmed takes the name Google gives (startFresh, below). Without a full name from Google
+    // it's left as it is: whoever made it logs in with their password and connects Google then, and the address's owner
+    // can choose a password with "Forgot password?", whose form asks for their name.
+    const names = fullName.safeParse({ firstName: profile.firstName, lastName: profile.lastName });
+    if (fresh && !names.success) return problemPath({ ...trip, from_page: "login" }, "log-in-first");
     await tx(async () => {
-      if (!existing.email_verified_at) {
+      if (fresh && names.success) {
         // Nobody had proved this address was theirs, so the account could have been made by someone else, waiting for
         // its owner. Google has now proved it, so whatever password it had stops working, every device is logged out,
         // and email links not yet used stop working.
         await run("UPDATE users SET password_hash = ? WHERE id = ?", NO_PASSWORD, existing.id);
         await run("DELETE FROM sessions WHERE user_id = ?", existing.id);
         await run("DELETE FROM email_tokens WHERE user_id = ? AND used_at IS NULL", existing.id);
+        await setNames(existing.id, names.data.firstName, names.data.lastName);
       }
       await run("UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", nowIso(), existing.id);
       await run("INSERT INTO sign_in_links (provider, subject, user_id, email) VALUES ('google', ?, ?, ?)", profile.sub, existing.id, profile.email);
     });
-    await newsletterNow(existing.id);
+    // Whoever made it may have mistyped their own address: its owner doesn't get their face photo, or a newsletter
+    // they signed up for with it (lib/account.ts).
+    if (fresh) await startFresh(existing.id, profile.email);
+    else await newsletterNow(existing.id);
     userId = existing.id;
   }
   const user = await person(userId);
@@ -368,7 +393,43 @@ async function signIn(trip: Trip, profile: GoogleProfile): Promise<string> {
   }
   await clearAttempts(`login:${user.email.toLowerCase()}`);
   await startSession(user.id);
-  return sitePathOrNull(trip.next) ?? (await homeFor({ role: user.role, learns: !!user.learns, teaches: !!user.teaches }));
+  const next = sitePathOrNull(trip.next) ?? (await homeFor({ role: user.role, learns: !!user.learns, teaches: !!user.teaches }));
+  // The page they land on says why the face photo is gone (components/Flash.tsx).
+  return fresh ? withFlash(next, "fresh-google") : next;
+}
+
+/**
+ * Someone new: an account made there and then, as a learner, from what Google says (the address Google confirmed, so it's
+ * confirmed here too, and their name), with no password until they choose one. Pressing Continue with Google agreed to
+ * the Terms of Service: the note under the button says so (components/AuthForms.tsx, GoogleAgreementNote). Only when
+ * Google didn't give a full name the sign-up form would take do they stop on /signup/google to add it.
+ */
+async function signUp(trip: Trip, profile: GoogleProfile): Promise<string> {
+  if (isSampleEmail(profile.email) && sampleAccountsLocked()) return problemPath(trip, "sample");
+  const names = fullName.safeParse({ firstName: profile.firstName, lastName: profile.lastName });
+  if (!names.success) return startSignup(trip, profile);
+  let id: string;
+  try {
+    ({ id } = await insertAccount({
+      email: profile.email,
+      passwordHash: NO_PASSWORD,
+      firstName: names.data.firstName,
+      lastName: names.data.lastName,
+      sides: ["learner"],
+      timezone: trip.timezone,
+      google: { sub: profile.sub, email: profile.email },
+    }));
+  } catch (err) {
+    // Made the same moment in another tab, with this Google account: that's the one to open.
+    const made = await googleUserOf(profile.sub);
+    if (!made) {
+      console.error("[google] Couldn't make an account for someone new.", err);
+      return problemPath(trip, "failed");
+    }
+    id = made;
+  }
+  await startSession(id);
+  return firstStepAfterGoogle(trip);
 }
 
 /** Connects Google to the account someone is logged in to: only a Google account with the same email address. */

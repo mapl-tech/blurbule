@@ -98,7 +98,7 @@ export function TutorialPlayer({
           </StoredVideo>
         ) : (
           <div className="flex aspect-video w-full flex-col items-center justify-center gap-1.5 rounded-[14px] bg-blush-100 p-6 text-center">
-            <p className="font-semibold text-ink">The video isn&apos;t here yet</p>
+            <p className="font-semibold text-ink">The video isn’t here yet</p>
             <p className="max-w-[28rem] text-small text-ink-2">The timestamps below show where each step starts in it.</p>
           </div>
         )}

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setPriority } from "node:os";
 import ffmpegStatic from "ffmpeg-static";
 import { VIDEO_LIMITS } from "../src/lib/video-limits.ts";
@@ -233,4 +233,94 @@ export async function encodeHls(
   rmSync(raw, { force: true });
   if (speech) bytes += statSync(join(outDir, SPEECH)).size;
   return { ok: true, bytes: bytes + Buffer.byteLength(playlist), files, speech };
+}
+
+// ---- Joining a session's recording parts ------------------------------------------------------------------------------
+
+/** What joining needs to know of a part: its length and size, whether it has sound, and how it was recorded. */
+type PartProbe = { seconds: number; width: number; height: number; hasAudio: boolean; alike: string };
+
+async function probePart(file: string): Promise<PartProbe | null> {
+  const probe = await probeVideo(file);
+  if (!probe) return null;
+  const { stderr } = await runFfmpeg(["-hide_banner", "-nostdin", "-i", file]);
+  const video = stderr.match(/Stream #\d+:\d+\S*: Video: ([^\n]+)/)?.[1] ?? "";
+  const audio = stderr.match(/Stream #\d+:\d+\S*: Audio: ([^\n]+)/)?.[1] ?? "";
+  // The codec, picture format, size and time base, and the sound's codec, rate and channels: parts alike in all of
+  // these join as they are.
+  // "h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709, progressive), 1280x720 [SAR 1:1 DAR 16:9], … 15360 tbn" and
+  // "aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s".
+  const v = video.match(/^(\w+)[^,]*, (\w+)(?:\([^)]*\))?, (\d+x\d+)/);
+  const tbn = video.match(/([\d.]+k?) tbn/)?.[1] ?? "";
+  const a = audio.match(/^(\w+)[^,]*, (\d+) Hz, ([^,]+), (\w+)/);
+  const alike = [v?.[1], v?.[2], v?.[3], tbn, a?.[1], a?.[2], a?.[3], a?.[4]].join("|");
+  return { seconds: probe.seconds, width: probe.width, height: probe.height, hasAudio: probe.hasAudio, alike };
+}
+
+export type Joined = { ok: true; copied: boolean; seconds: number } | { ok: false; aborted: boolean; detail: string };
+
+/**
+ * Joins whole videos (`inputs`, in order) into one MP4 at `output`, which starts playing before it has all loaded. The
+ * parts of a session's recording (the user, 2026-12-19: "will be one stitched video") are recorded alike, so they're
+ * joined as they are, without re-encoding; parts that differ are made alike first (the first part's size, 30 frames a
+ * second, the same sound, silence for a part without any). Checked by its length: within a second a part of theirs.
+ */
+export async function joinVideos(inputs: string[], output: string, signal?: AbortSignal): Promise<Joined> {
+  const parts: PartProbe[] = [];
+  for (const file of inputs) {
+    const p = await probePart(file);
+    if (!p) return { ok: false, aborted: false, detail: `${file} has no video ffmpeg can read` };
+    parts.push(p);
+  }
+  const total = parts.reduce((sum, p) => sum + p.seconds, 0);
+  const lengthOk = async () => {
+    const made = await probeVideo(output);
+    return made && Math.abs(made.seconds - total) <= inputs.length + 1 ? made.seconds : null;
+  };
+
+  if (parts.every((p) => p.alike === parts[0].alike && !p.alike.startsWith("|"))) {
+    const list = join(dirname(output), "parts.txt");
+    writeFileSync(list, inputs.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n") + "\n");
+    const ran = await runFfmpeg(
+      ["-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-map_metadata", "-1", "-movflags", "+faststart", output],
+      { signal },
+    );
+    if (ran.aborted) return { ok: false, aborted: true, detail: "stopped" };
+    const seconds = ran.code === 0 ? await lengthOk() : null;
+    if (seconds) return { ok: true, copied: true, seconds };
+    // Not right as they were: made alike below instead.
+  }
+
+  const width = parts[0].width - (parts[0].width % 2);
+  const height = parts[0].height - (parts[0].height % 2);
+  const sound = parts.some((p) => p.hasAudio);
+  const args = ["-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"];
+  for (const file of inputs) args.push("-i", file);
+  let next = inputs.length;
+  const soundOf = parts.map((p, i) => {
+    if (!sound) return null;
+    if (p.hasAudio) return `${i}:a:0`;
+    args.push("-f", "lavfi", "-t", p.seconds.toFixed(3), "-i", "anullsrc=r=48000:cl=stereo");
+    return `${next++}:a:0`;
+  });
+  const chains = parts.map((_, i) =>
+    [
+      `[${i}:v:0]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v${i}]`,
+      ...(sound ? [`[${soundOf[i]}]aresample=48000,aformat=channel_layouts=stereo[a${i}]`] : []),
+    ].join(";"),
+  );
+  const order = parts.map((_, i) => `[v${i}]${sound ? `[a${i}]` : ""}`).join("");
+  args.push(
+    "-filter_complex", `${chains.join(";")};${order}concat=n=${parts.length}:v=1:a=${sound ? 1 : 0}[v]${sound ? "[a]" : ""}`,
+    "-map", "[v]", ...(sound ? ["-map", "[a]"] : []),
+    "-c:v", "libx264", "-preset", "faster", "-crf", "23", "-profile:v", "high", "-pix_fmt", "yuv420p",
+    ...(sound ? ["-c:a", "aac", "-b:a", "96k"] : []),
+    "-map_metadata", "-1", "-movflags", "+faststart", output,
+  );
+  const ran = await runFfmpeg(args, { signal });
+  if (ran.aborted) return { ok: false, aborted: true, detail: "stopped" };
+  if (ran.code !== 0) return { ok: false, aborted: false, detail: ran.stderr.trim().split("\n").slice(-6).join("\n") };
+  const seconds = await lengthOk();
+  if (!seconds) return { ok: false, aborted: false, detail: `the joined video isn't the parts' length (${Math.round(total)} s)` };
+  return { ok: true, copied: false, seconds };
 }

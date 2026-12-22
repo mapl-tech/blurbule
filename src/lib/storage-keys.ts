@@ -6,7 +6,9 @@
 //   <owner>/video/<file id>.<mp4|mov|webm>                                 a tutorial video as the artist uploaded it
 //   <owner>/video/<file id>/index.m3u8 and its pieces                      a tutorial video ready to watch
 //   <owner>/video/<file id>/speech.mp3                                     its sound, for drafting its captions
-//   <owner>/recording/<booking id>-<file id>/<offset>.<webm|mp4>          a session recording as the artist's browser sent it
+//   <owner>/recording/<booking id>-<file id>/<offset>.<webm|mp4>          a session recording in pieces: one, as Cloudflare
+//                                                                          recorded it (lib/call-recordings.ts), or as the
+//                                                                          artist's browser sent it (before 2026-12-18)
 //   <owner>/recording/<booking id>-<file id>/index.m3u8 and its pieces    a session recording ready to watch
 //
 // A file's row in the database (files.path) holds its key: the photo or upload itself, a playlist, or for a recording

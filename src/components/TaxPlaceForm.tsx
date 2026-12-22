@@ -5,9 +5,10 @@ import { useActionForm } from "./useActionForm";
 import { setTaxPlace, type TaxPlaceState } from "@/app/actions/checkout";
 
 /**
- * Where the learner lives, for GST/HST (actions/checkout.setTaxPlace): a country and, in Canada, a postal code (and the
- * territory, for a postal code starting with X, which is the Northwest Territories or Nunavut). Saved on their account,
- * so they're only asked again to change it. `countries` and `territories` come from the server.
+ * The learner's billing address, for GST/HST (actions/checkout.setTaxPlace; the owner's notes, 2026-12-16): a country
+ * and, in Canada, a postal code (and the territory, for a postal code starting with X, which is the Northwest
+ * Territories or Nunavut). Only what the tax needs. Saved on their account, so they're only asked again to change it.
+ * `countries` and `territories` come from the server.
  */
 export function TaxPlaceForm({
   paymentId,
@@ -33,7 +34,7 @@ export function TaxPlaceForm({
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-4" noValidate>
       <div>
-        <label htmlFor="tax-country" className="field-label">Country you live in</label>
+        <label htmlFor="tax-country" className="field-label">Country</label>
         <select
           id="tax-country"
           name="country"
@@ -71,7 +72,7 @@ export function TaxPlaceForm({
             aria-invalid={err.postal_code ? true : undefined}
             aria-describedby={err.postal_code ? "tax-postal-hint tax-postal-error" : "tax-postal-hint"}
           />
-          <p id="tax-postal-hint" className="field-hint">It tells us your province, which sets the rate of GST/HST.</p>
+          <p id="tax-postal-hint" className="field-hint">It tells us your province, which sets the tax rate.</p>
           {err.postal_code && <p id="tax-postal-error" className="mt-1.5 text-label text-danger" role="alert">{err.postal_code}</p>}
         </div>
       )}

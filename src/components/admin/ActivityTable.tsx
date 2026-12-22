@@ -151,7 +151,7 @@ export function ActivityTable({ entries, tz, now, label = "Changes", footer }: {
 
             <div className="flex min-w-0 flex-col items-start">
               <span className="sr-only">Who: </span>
-              <span className={`max-w-full rounded-full px-2.5 py-0.5 text-tag font-semibold [overflow-wrap:anywhere] ${e.admin_id ? "bg-blush-100 text-rose-800" : "bg-paper-2 text-ink-2"}`}>
+              <span className={`max-w-full rounded-full px-2.5 py-0.5 text-tag font-semibold [overflow-wrap:anywhere] ${e.admin_id ? "bg-blush-200 text-rose-800" : "bg-paper-2 text-ink-2"}`}>
                 {e.admin_id ? (e.who ?? "Someone on our team") : /^Automatically:/.test(e.summary) ? "Automatically" : "The site"}
               </span>
             </div>

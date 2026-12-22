@@ -2,7 +2,7 @@
 
 import { after } from "next/server";
 import { redirect } from "next/navigation";
-import { refresh } from "next/cache";
+import { refresh } from "@/lib/refresh";
 import { z } from "zod";
 import { DateTime } from "luxon";
 import { adminZone, zoneAbbr } from "@/lib/zones";
@@ -29,6 +29,7 @@ import {
 } from "@/lib/newsletter";
 import { clientIp, siteOrigin } from "@/lib/site";
 import { isSampleEmail, ON_PUBLIC_ADDRESS, SAMPLE_EMAIL_ERROR } from "@/lib/site-url";
+import { asTyped, formFields } from "@/lib/form-text";
 
 export type SubscribeState = { error?: string; done?: boolean } | undefined;
 
@@ -81,7 +82,7 @@ export type IssueState = { error?: string; saved?: boolean } | undefined;
 
 export async function saveIssue(id: string, _prev: IssueState, formData: FormData): Promise<IssueState> {
   const me = await requireUser(["admin"]);
-  const parsed = issueSchema.safeParse(Object.fromEntries(formData));
+  const parsed = issueSchema.safeParse(formFields(formData));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const changed = (await run(
     "UPDATE newsletter_issues SET subject = ?, intro = ? WHERE id = ? AND status IN ('ready','paused')",
@@ -117,7 +118,7 @@ export async function approveIssue(id: string, when: "planned" | "now" | "at", f
   const now = at <= nowIso();
   if (Number(approved)) {
     const zone = adminZone(admin.timezone);
-    const time = `${DateTime.fromISO(at).setZone(zone).setLocale("en-GB").toFormat("ccc d LLLL 'at' HH:mm")} ${zoneAbbr(zone, at)}`;
+    const time = `${DateTime.fromISO(at).setZone(zone).setLocale("en-US").toFormat("ccc, LLLL d 'at' h:mm a")} ${zoneAbbr(zone, at)}`;
     await logAdmin(admin.id, "newsletter_approved", `Approved the newsletter issue “${issue.subject}” to go out ${now ? "now" : time}`, { type: "issue", id });
   }
   if (now) after(() => newsletterTick());
@@ -195,7 +196,7 @@ const MAX_ITEMS = 20;
  */
 export async function addIssueItem(id: string, _prev: IssuePartState, formData: FormData): Promise<IssuePartState> {
   const me = await requireUser(["admin"]);
-  const parsed = itemSchema.safeParse({ title: formData.get("title") ?? "", text: formData.get("text") ?? "", link: formData.get("link") ?? "" });
+  const parsed = itemSchema.safeParse({ title: formData.get("title") ?? "", text: asTyped(String(formData.get("text") ?? "")), link: formData.get("link") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const { title, text, link } = parsed.data;
   let url: string | undefined;

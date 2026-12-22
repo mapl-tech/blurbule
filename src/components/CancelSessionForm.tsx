@@ -15,10 +15,16 @@ import {
 
 type Copy = { open: string; openClass: string; question: string; yes: string; pending: string; keep: string };
 
-/** Asks once more before it acts: a session change can't be undone. */
-function ConfirmForm({ action, copy, consequence }: { action: (prev: CancelState) => Promise<CancelState>; copy: Copy; consequence: string }) {
+/**
+ * Asks once more before it acts: a session change can't be undone. `refundCents`: the refund `consequence` names, sent
+ * with it; one that's changed by then comes back with its new words, to ask again (actions/commerce.cancelSession).
+ */
+function ConfirmForm({
+  action, copy, consequence, refundCents,
+}: { action: (prev: CancelState, form: FormData) => Promise<CancelState>; copy: Copy; consequence: string; refundCents?: number }) {
   const [state, formAction, pending] = useActionState<CancelState, FormData>(action, undefined);
   const [confirming, setConfirming] = useState(false);
+  const expected = state?.expected ?? refundCents;
 
   if (state?.done) return <p className="notice notice-success" role="status">{state.done}</p>;
   return (
@@ -29,10 +35,14 @@ function ConfirmForm({ action, copy, consequence }: { action: (prev: CancelState
         </button>
       ) : (
         <form action={formAction} className="card p-4 flex flex-col gap-3 border-danger/40">
+          {expected !== undefined && <input type="hidden" name="expected" value={expected} />}
           <p className="font-semibold">{copy.question}</p>
-          <p className="text-small">{consequence}</p>
+          <p className="text-small">{state?.consequence ?? consequence}</p>
           <div className="flex flex-wrap gap-2">
-            <button className="btn btn-danger" disabled={pending}>{pending ? copy.pending : copy.yes}</button>
+            {/* Busy, not disabled: a disabled button drops keyboard focus, and an error would leave whoever pressed it nowhere. */}
+            <button className="btn btn-danger" aria-disabled={pending || undefined} onClick={(e) => pending && e.preventDefault()}>
+              {pending ? copy.pending : copy.yes}
+            </button>
             <button type="button" className="btn btn-secondary" onClick={() => setConfirming(false)}>{copy.keep}</button>
           </div>
         </form>
@@ -47,7 +57,7 @@ function ActNow({ action, label, pending: busy, className }: { action: (prev: Ca
   const [state, formAction, pending] = useActionState<CancelState, FormData>(action, undefined);
   return (
     <form action={formAction} className="flex flex-col gap-3">
-      <button className={`btn ${className} self-start`} disabled={pending}>
+      <button className={`btn ${className} self-start`} aria-disabled={pending || undefined} onClick={(e) => pending && e.preventDefault()}>
         {pending ? busy : label}
       </button>
       {state?.error && <p className="notice notice-error" role="alert">{state.error}</p>}
@@ -55,14 +65,23 @@ function ActNow({ action, label, pending: busy, className }: { action: (prev: Ca
   );
 }
 
-/** A cancel, by either side. "withdraw": a request the artist hasn't answered yet, taken back (nothing is charged). */
-export function CancelSessionForm({ bookingId, consequence, withdraw = false, label = "Cancel session" }: { bookingId: string; consequence: string; withdraw?: boolean; label?: string }) {
-  // What this page offered goes with it: a withdraw pressed after the artist confirmed is refused, not charged.
-  const action = useMemo(() => cancelSession.bind(null, bookingId, withdraw ? "withdraw" : "cancel"), [bookingId, withdraw]);
+/**
+ * A cancel, by either side. "withdraw": a request the artist hasn't answered yet, taken back (nothing is charged).
+ * `refundCents`: a learner's refund, as `consequence` gives it in dollars (bookings.cancelPreview).
+ */
+export function CancelSessionForm({
+  bookingId, consequence, withdraw = false, label = "Cancel session", offer, refundCents,
+}: { bookingId: string; consequence: string; withdraw?: boolean; label?: string; offer?: "early" | "late"; refundCents?: number }) {
+  // What this page offered goes with it: a withdraw pressed after the artist confirmed is refused, not charged, and so is
+  // a cancel offered more than 24 hours before and pressed within them (`offer`; bookings.cancelBooking).
+  const action = useMemo(
+    () => cancelSession.bind(null, bookingId, withdraw ? "withdraw" : offer ? `cancel-${offer}` : "cancel"),
+    [bookingId, withdraw, offer],
+  );
   const copy: Copy = withdraw
     ? { open: "Withdraw request", openClass: "btn-secondary", question: "Withdraw this request?", yes: "Yes, withdraw", pending: "Withdrawing…", keep: "Keep request" }
     : { open: label, openClass: "btn-danger", question: "Cancel this session?", yes: "Yes, cancel", pending: "Cancelling…", keep: "Keep session" };
-  return <ConfirmForm action={action} copy={copy} consequence={consequence} />;
+  return <ConfirmForm action={action} copy={copy} consequence={consequence} refundCents={withdraw ? undefined : refundCents} />;
 }
 
 /** The artist can't make it: the learner is asked for the times they're free. Once per booking. */
@@ -80,12 +99,12 @@ export function NotFreeForm({ bookingId, consequence }: { bookingId: string; con
 }
 
 /**
- * The learner can't make a session that starts within 24 hours (the user, 2026-12-13): too late to cancel, so the artist
- * records it for them.
+ * The learner can't make a session that starts within 24 hours and has it recorded instead of cancelling (the user,
+ * 2026-12-13, 2026-12-16 and 2026-12-19): no refund, and the artist records it for them (bookings.cantMakeIt).
  */
-export function CantMakeItForm({ bookingId, consequence }: { bookingId: string; consequence: string }) {
+export function CantMakeItForm({ bookingId, artist, consequence }: { bookingId: string; artist: string; consequence: string }) {
   const action = useMemo(() => cantMakeItAction.bind(null, bookingId), [bookingId]);
-  const copy: Copy = { open: "I can’t make it", openClass: "btn-secondary", question: "Can’t make it?", yes: "Yes, record it for me", pending: "Sending…", keep: "Go back" };
+  const copy: Copy = { open: "Record it for me", openClass: "btn-secondary", question: `Have ${artist} record it for you?`, yes: "Yes, record it", pending: "Sending…", keep: "Go back" };
   return <ConfirmForm action={action} copy={copy} consequence={consequence} />;
 }
 

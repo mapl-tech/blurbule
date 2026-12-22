@@ -3,13 +3,14 @@ import { all, one, run } from "./db";
 import { formatUsd } from "./money";
 import { claimReminder, forgetUnsent } from "./reminders";
 import { mailTeamAlert } from "./mails";
-import { describePayment, getPayment, REFUND_ALERT_TRIES } from "./payments";
+import { describePayment, getPayment, REFUND_ALERT_TRIES, REFUND_BLOCKED_SQL } from "./payments";
 import { adminZone, formatInZone } from "./zones";
 import { HELD_WORDS, PAYOUT_ALERT_TRIES, STOPPED_WORDS } from "./payouts";
 import { bankReasonWords } from "./disputes";
 import { FIX_HOURS } from "./booking-rules";
 import { REPORT_REASONS } from "./report-reasons";
 import { timeUp } from "./job-runs";
+import { PROBLEM_MOVED_SQL } from "./report-moved";
 
 // ---------------------------------------------------------------------------------------------
 // Reminders for our team (the user, 2026-12-13: "the site should not make decisions by itself - anything urgent we
@@ -81,7 +82,9 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
   const at = (iso: string) => formatInZone(iso, tz, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
   let sent = 0;
 
-  // Problem reports: a fix that wasn't made in time, a fix to check, or one waiting a day or more for a decision.
+  // Problem reports: a fix that wasn't made in time, a fix to check, or one waiting a day or more for a decision. Not one
+  // the learner's bank is disputing: it's on the Cases tab now, and the dispute's own reminders cover it (lib/report-moved.ts;
+  // logic audit, 2026-12-18).
   for (const r of await all<{
     id: string; payment_id: string; reason: string; created_at: string; learner: string | null;
     fix_id: string | null; fix_due: string | null; fix_ready: string | null; fix_closed: string | null; fix_outcome: string | null;
@@ -90,7 +93,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
             f.id AS fix_id, f.due_at AS fix_due, f.ready_at AS fix_ready, f.closed_at AS fix_closed, f.outcome AS fix_outcome
        FROM problem_reports r JOIN payments p ON p.id = r.payment_id LEFT JOIN users u ON u.id = r.user_id
        LEFT JOIN fix_requests f ON f.id = (SELECT id FROM fix_requests WHERE report_id = r.id ORDER BY asked_at DESC LIMIT 1)
-      WHERE r.status = 'open' AND ${real("p.user_id")}`,
+      WHERE r.status = 'open' AND ${real("p.user_id")} AND NOT ${PROBLEM_MOVED_SQL("r")}`,
   )) {
     if (timeUp()) break;
     const what = await about(r.payment_id);
@@ -118,7 +121,7 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
           subject: `${n ? "Reminder: decide" : "Decide"} the problem report on ${what}: it wasn’t fixed in time`,
           paragraphs: [
             `The artist had ${FIX_HOURS} hours to fix ${what} after ${r.learner ?? "a learner"}’s problem report, and the time ran out ${at(r.fix_closed)}. Nobody has been refunded: the site leaves that to you.`,
-            "The terms give the learner a full refund, with the artist paying the card payment’s cost. Decide it on the Reports tab.",
+            "The terms give the learner a full refund, with the artist paying the card processing fee. Decide it on the Reports tab.",
           ],
         })
       ) sent++;
@@ -241,8 +244,9 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
 
   // Refunds Stripe hasn't taken: tried every few minutes (payments.retryRefunds), and nothing tells the learner they're
   // refunded until one goes. Our team is emailed at the 3rd failed try (payments.refundFailed), then daily from here.
-  for (const r of await all<{ payment_id: string; amount_cents: number | null; left_cents: number; attempts: number; last_error: string | null; created_at: string; learner: string | null }>(
-    `SELECT rr.payment_id, rr.amount_cents, p.total_cents - p.refunded_cents AS left_cents, rr.attempts, rr.last_error, rr.created_at, u.name AS learner
+  for (const r of await all<{ payment_id: string; amount_cents: number | null; left_cents: number; attempts: number; last_error: string | null; created_at: string; learner: string | null; disputed: number }>(
+    `SELECT rr.payment_id, rr.amount_cents, p.total_cents - p.refunded_cents AS left_cents, rr.attempts, rr.last_error, rr.created_at, u.name AS learner,
+            ${REFUND_BLOCKED_SQL("rr.payment_id")} AS disputed
        FROM refund_retries rr JOIN payments p ON p.id = rr.payment_id LEFT JOIN users u ON u.id = p.user_id
       WHERE rr.done_at IS NULL AND rr.attempts >= ? AND ${real("p.user_id")}`,
     REFUND_ALERT_TRIES,
@@ -257,7 +261,10 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
         subject: `Reminder: a refund hasn’t gone through: ${formatUsd(r.amount_cents ?? r.left_cents)} to ${r.learner ?? "a learner"}`,
         paragraphs: [
           `Stripe hasn’t taken the refund on ${what}: it’s been tried ${r.attempts} times since ${at(r.created_at)}.${r.last_error ? ` The last answer: ${r.last_error}` : ""}`,
-          "It’s tried again every 5 minutes, and nothing tells the learner it’s refunded until it goes. The artist’s pay for it waits meanwhile. If it keeps failing, refund it from its case file.",
+          // Not tried while the learner's bank disputes the payment (payments.retryRefunds): Stripe refuses it then.
+          r.disputed
+            ? "The learner’s bank has disputed this payment, and Stripe won’t take a refund while the dispute is open or once the bank has taken the money back, so it isn’t being tried. It’s tried again if the bank decides for Blurbule. The artist’s pay for it waits meanwhile."
+            : "It’s tried again every 5 minutes, and nothing tells the learner it’s refunded until it goes. The artist’s pay for it waits meanwhile. If it keeps failing, refund it from its case file.",
         ],
       })
     ) sent++;
@@ -280,6 +287,29 @@ export async function remindTeam(opts: { samples?: boolean } = {}): Promise<numb
         paragraphs: [
           `Reported ${span(now - Date.parse(r.created_at))} ago: ${label}.`,
           "Look at it on the Reports tab, then hide it, take it down, or dismiss the report.",
+        ],
+      })
+    ) sent++;
+  }
+
+  // Checks of tutorials artists paid for (lib/look-checks.ts): at once, then every day until our team has checked it.
+  // Asked again after changes, it's a new round (`checks`, how many times it's been checked), told of afresh.
+  for (const k of await all<{ id: string; look_id: string; title: string; artist: string; asked_at: string; checks: number; payment_id: string | null }>(
+    `SELECT k.id, k.look_id, l.title, a.name AS artist, k.asked_at, k.checks, k.payment_id
+       FROM look_checks k JOIN looks l ON l.id = k.look_id JOIN users a ON a.id = k.expert_id
+      WHERE k.status = 'waiting' AND k.asked_at IS NOT NULL AND l.deleted_at IS NULL AND l.left_at IS NULL AND ${real("k.expert_id")}`,
+  )) {
+    if (timeUp()) break;
+    const n = dayOf(k.asked_at, now);
+    if (
+      await remind({
+        refId: k.id, step: `look-check:${k.checks}:day-${n}`, payment: k.payment_id, path: `/admin/tutorials/checks/${k.id}`,
+        subject: `${n ? "Reminder: a" : "A"} tutorial check is waiting for you: “${k.title}” by ${k.artist}`,
+        paragraphs: [
+          k.checks
+            ? `${k.artist} made the changes you asked for and wants “${k.title}” checked again, ${n ? `since ${span(now - Date.parse(k.asked_at))} ago` : "now"}. Checking it again is free for them.`
+            : `${k.artist} paid for our team to check their tutorial “${k.title}”${n ? `, ${span(now - Date.parse(k.asked_at))} ago` : ""}.`,
+          "Watch it and tick the learners’ tutorial checklist: pass it for the Verified badge, or tell them what to change.",
         ],
       })
     ) sent++;

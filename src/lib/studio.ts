@@ -3,8 +3,9 @@ import { all, one, parseJson, run } from "./db";
 
 import { BIO_MIN } from "./profile-limits";
 import { tutorialChecked } from "./checklists";
-import { CHECKLIST_PROBLEM } from "./checklist-items";
+import { CHAPTERS_PROBLEM, CHECKLIST_PROBLEM } from "./checklist-items";
 import { CARD_WORKS } from "./card-sql";
+import { chaptersToCheck } from "./snapshots";
 export { BIO_MIN };
 
 /**
@@ -31,10 +32,10 @@ export async function reviewAgain(lookId: string) {
 }
 
 /**
- * A look learners have bought or booked: its tutorial paid for, or a live session for it booked past checkout. From then
- * on it can be unpublished but not deleted. It can still be changed: each learner keeps the look as it was at their
- * checkout, and the artist teaches that version (lib/snapshots.ts; the user, 2026-12-15, after Etsy). Refunds,
- * cancellations and deleted accounts don't undo it.
+ * A look learners have bought or booked: its tutorial paid for, or a live session for it booked past checkout. Its artist
+ * can still change it: each learner keeps the look as it was at their checkout, and the artist teaches that version
+ * (lib/snapshots.ts; the user, 2026-12-15, after Etsy). Deleting it only takes it from the artist's studio: those
+ * learners keep it (lib/look-spots.ts removeLook). Refunds, cancellations and deleted accounts don't undo it.
  * `look` is how the statement names the look's id, such as `looks.id`.
  */
 export function lookTakenSql(look: string): string {
@@ -43,48 +44,59 @@ export function lookTakenSql(look: string): string {
     OR EXISTS (SELECT 1 FROM bookings tb WHERE tb.look_id = ${look} AND tb.status NOT IN ('pending_payment','expired')))`;
 }
 
+/**
+ * SQL, true for a tutorial (`look`, an SQL expression) that removing for everyone (lib/legal-removal.ts) would change:
+ * someone can still watch it, or a sale of it still has money to give back.
+ */
+export function lookRemovableSql(look: string): string {
+  return `(EXISTS (SELECT 1 FROM purchases rp WHERE rp.look_id = ${look})
+    OR EXISTS (SELECT 1 FROM payments rq WHERE rq.kind = 'video' AND rq.ref_id = ${look} AND rq.status = 'paid' AND rq.refunded_cents < rq.total_cents))`;
+}
+
 export async function lookTaken(lookId: string): Promise<boolean> {
   return !!(await one(`SELECT 1 FROM looks WHERE looks.id = ? AND ${lookTakenSql("looks.id")}`, lookId));
 }
 
 /**
- * SQL, true when learners have a look's tutorial (the user, 2026-12-15: "No new video once bought"): it's in someone's
- * library, or paid for and not refunded in full. They keep the video they paid for, so it can't be replaced.
+ * A look's video can be replaced at any time, even once learners have bought it (the user, 2026-12-17, in place of "No
+ * new video once bought"): each of them keeps the video they bought, and later buyers get the new one (lib/snapshots.ts).
  */
-export function tutorialBoughtSql(look: string): string {
-  return `(EXISTS (SELECT 1 FROM purchases vu WHERE vu.look_id = ${look})
-    OR EXISTS (SELECT 1 FROM payments vp WHERE vp.kind = 'video' AND vp.ref_id = ${look} AND vp.paid_at IS NOT NULL
-                  AND vp.refunded_cents < vp.total_cents))`;
-}
 
-/** Why a new video can't be uploaded for a look (api/uploads), shown to its artist. */
-export const VIDEO_LOCKED = "Learners have bought this tutorial, so its video can’t be replaced. If something in it needs fixing, contact us and our team will help.";
+/** The name a new draft starts with (actions/studio.ts createLook), until its artist gives it one. */
+const UNTITLED = "Untitled look";
+
+/** A look's name as it's compared with its artist's others: capitals, extra spaces and curly apostrophes aside. */
+const nameKey = (title: string) => title.normalize("NFKC").replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, " ").trim().toLocaleLowerCase("en");
 
 /**
- * Whether a look's video can't be replaced: learners have bought the tutorial (tutorialBoughtSql), and our team hasn't
- * taken it off sale until it's fixed or asked the artist to fix it. A new video is how the artist fixes it then.
+ * Another look of the same artist with the same name (the user, 2026-12-20: "yes block duplicate names for the same
+ * artist"): its name as they wrote it, or null. Capitals and extra spaces don't make a name different; different
+ * artists can share one; a look that's been deleted frees its name; a new draft's "Untitled look" doesn't count.
  */
-export async function videoLocked(lookId: string): Promise<boolean> {
-  return !!(await one(
-    `SELECT 1 FROM looks WHERE looks.id = ? AND looks.held_at IS NULL
-        AND NOT EXISTS (SELECT 1 FROM fix_requests vf WHERE vf.look_id = looks.id AND vf.closed_at IS NULL)
-        AND ${tutorialBoughtSql("looks.id")}`,
-    lookId,
-  ));
+export async function sameNameAs(expertId: string, title: string, lookId: string): Promise<string | null> {
+  const key = nameKey(title);
+  if (!key || title === UNTITLED) return null;
+  const others = await all<{ title: string }>("SELECT title FROM looks WHERE expert_id = ? AND id <> ? AND deleted_at IS NULL", expertId, lookId);
+  return others.find((o) => o.title !== UNTITLED && nameKey(o.title) === key)?.title ?? null;
 }
+
+/** Why a name can't be used: the artist has a look called that already. */
+export const sameNameProblem = (other: string) => `You already have a look called “${other}”. Give this one a different name.`;
 
 /** What still stands between a draft and publishing. Empty means ready. */
 export async function publishProblems(lookId: string): Promise<string[]> {
   const look = await one<{
     title: string; price_cents: number; photo_before: string | null; photo_front: string | null; video_file: string | null; expert_id: string;
     removed_at: string | null; held_at: string | null; hidden_at: string | null; sell_tutorial: number; sell_live: number;
-    live_minutes: number | null; live_price_cents: number | null;
+    live_minutes: number | null; live_price_cents: number | null; deleted_at: string | null; unpaid_at: string | null;
   }>(
     `SELECT title, price_cents, photo_before, photo_front, video_file, expert_id, removed_at, held_at, hidden_at,
-            sell_tutorial, sell_live, live_minutes, live_price_cents FROM looks WHERE id = ?`,
+            sell_tutorial, sell_live, live_minutes, live_price_cents, deleted_at, unpaid_at FROM looks WHERE id = ?`,
     lookId,
   );
-  if (!look) return ["Look not found."];
+  if (!look || look.deleted_at) return ["Look not found."];
+  // Hidden until its artist's look spots are paid for (lib/look-spots.ts).
+  if (look.unpaid_at) return ["This look is hidden until your look spots are paid for. Pay what you owe from your Looks page, and it comes back."];
   // Taken down by our team after a report (lib/moderation.ts): only our team can put it back.
   if (look.removed_at) return ["Our team took this look down, so it can’t be published again."];
   // Off sale until it's fixed (lib/look-hold.ts): it goes back on sale once our team has checked the new video.
@@ -103,11 +115,16 @@ export async function publishProblems(lookId: string): Promise<string[]> {
   if (!await one(`SELECT 1 FROM expert_profiles e WHERE e.user_id = ? AND ${CARD_WORKS("e")}`, look.expert_id)) {
     problems.push(
       await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND card_pm_id IS NOT NULL", look.expert_id)
-        ? "Your saved card has expired. Save a new one on the Payouts page to publish."
-        : "Save a card on the Payouts page. It’s only charged if you owe Blurbule something, like the card fee of a refund that was your fault.",
+        ? "Your card on file has expired. Save a new one on the Payouts page to publish."
+        : "Save a card on the Payouts page. It’s charged for any look spots or team checks you pay for, and anything you owe Blurbule.",
     );
   }
-  if (look.title === "Untitled look") problems.push("Give the look a name.");
+  if (look.title === UNTITLED) problems.push("Give the look a name.");
+  else {
+    // One name per look of theirs (sameNameAs): a look named before this rule, or as another was, is renamed first.
+    const other = await sameNameAs(look.expert_id, look.title, lookId);
+    if (other) problems.push(sameNameProblem(other));
+  }
   // Taught as a video tutorial, live, or both (the user, 2026-12-12): each needs its own price.
   if (!look.sell_tutorial && !look.sell_live) problems.push("Choose how you’ll teach it: as a video tutorial, live, or both.");
   if (look.sell_tutorial && look.price_cents <= 0) problems.push("Set the tutorial’s price.");
@@ -122,7 +139,11 @@ export async function publishProblems(lookId: string): Promise<string[]> {
     if (await one("SELECT 1 FROM video_jobs WHERE look_id = ? AND status IN ('queued','running')", lookId)) {
       problems.push(look.video_file ? "Wait for your new video to finish processing." : "Wait for your video to finish processing.");
     } else if (!look.video_file) problems.push("Upload the video tutorial.");
-    else if (!await tutorialChecked(lookId, look.video_file)) problems.push(CHECKLIST_PROBLEM);
+    else {
+      if (!await tutorialChecked(lookId, look.video_file)) problems.push(CHECKLIST_PROBLEM);
+      // Timestamps saved for an earlier video (the user, 2026-12-17: "Require timestamps to match the new video").
+      if (await chaptersToCheck(lookId)) problems.push(CHAPTERS_PROBLEM);
+    }
   }
   const products = await all<{ verify_status: string; brand: string; name: string }>(
     "SELECT verify_status, brand, name FROM look_products WHERE look_id = ?",

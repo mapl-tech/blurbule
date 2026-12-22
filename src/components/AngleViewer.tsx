@@ -61,7 +61,7 @@ export function AngleViewer({ pairs, name }: { pairs: Pair[]; name: string }) {
         ).map(([tag, src], i) => (
           <figure
             key={tag}
-            className="relative aspect-[4/5] overflow-hidden bg-blush-100"
+            className="relative aspect-[3/4] overflow-hidden bg-blush-100"
             style={{ borderRadius: i === 0 ? "26px 6px 6px 26px" : "6px 26px 26px 6px" }}
           >
             {src ? (

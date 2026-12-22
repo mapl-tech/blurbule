@@ -5,6 +5,7 @@ import { HLS_MIME } from "./storage-keys";
 import { reviewAgain } from "./studio";
 import { notifyLookVideo } from "./notifications";
 import { bindUploadTick } from "./checklists";
+import { deleteReplacedVideo, giveFixToBuyers, keepVideoForBuyers, newVideoIsFix } from "./snapshots";
 import { getSetting, setSetting } from "./settings";
 import { mailTeamAlert } from "./mails";
 import { timeUp } from "./job-runs";
@@ -119,8 +120,11 @@ export async function settleVideoJobs(only?: { lookId: string }): Promise<{ done
 }
 
 /**
- * The new video takes its look's place; the one it replaces and the upload are deleted, and our team checks the look
- * again. False if another call finished it first.
+ * The new video takes its look's place, and the upload is deleted. The one it replaces stays for learners who bought it,
+ * with its step times and captions (lib/snapshots.ts; the user, 2026-12-17: "Existing learners retain their original
+ * video"), and is deleted once none has it. The look's captions start again for the new video, and its step times wait
+ * to be checked against it ("Require timestamps to match the new video and replace captions if provided"). False if
+ * another call finished it first.
  */
 async function finish(job: VideoJob): Promise<boolean> {
   const look = await one<{ video_file: string | null; expert_id: string }>("SELECT video_file, expert_id FROM looks WHERE id = ?", job.look_id);
@@ -132,6 +136,13 @@ async function finish(job: VideoJob): Promise<boolean> {
     return false;
   }
   const outputFile = job.output_file;
+  // The video it replaces, if any: learners who bought it keep it, unless this one is a fix our team asked for, which
+  // they get instead (lib/snapshots.ts).
+  const replaced = look.video_file && look.video_file !== outputFile ? look.video_file : null;
+  const fix = !!replaced && (await newVideoIsFix(job.look_id));
+  // Kept for a fix too (logic audit 2026-12-18, #7): its record (look_videos) is what keeps the video the learner
+  // bought stored while their report or dispute is open (snapshots.videoInUse), though buyers then watch the fix.
+  if (replaced) await keepVideoForBuyers(job.look_id);
   const finished = await tx(async () => {
     const claimed = await run("UPDATE video_jobs SET status = 'done', progress = 1, finished_at = ? WHERE id = ? AND status = 'encoded'", nowIso(), job.id);
     if (!claimed.changes) return false;
@@ -140,13 +151,25 @@ async function finish(job: VideoJob): Promise<boolean> {
       outputFile, look.expert_id, job.output_path, HLS_MIME, job.out_bytes ?? 0,
     );
     const seconds = job.out_seconds ?? job.seconds_hint;
-    await run("UPDATE looks SET video_file = ?, video_seconds = ? WHERE id = ?", outputFile, seconds && seconds > 0 ? seconds : null, job.look_id);
+    // A new video has no captions until they're added again, and its step times wait to be checked against it
+    // (lib/snapshots.ts chaptersToCheck): if no video was noted for them, they were made for the one it replaces.
+    await run(
+      "UPDATE looks SET video_file = ?, video_seconds = ?, transcript = NULL, chapters_video = COALESCE(chapters_video, ?) WHERE id = ?",
+      outputFile,
+      seconds && seconds > 0 ? seconds : null,
+      replaced,
+      job.look_id,
+    );
     // The checklist ticked before the upload (a look on sale) goes with the video it was ticked for.
     await bindUploadTick(job.look_id, outputFile, job.created_at);
     return true;
   });
   if (!finished) return false;
-  if (look.video_file && look.video_file !== outputFile) await deleteFile(look.video_file);
+  if (replaced) {
+    // A fix also reaches learners whose report was about an older video than the one replaced (lib/snapshots.ts).
+    const movedOff = fix ? await giveFixToBuyers(job.look_id, replaced, outputFile) : [replaced];
+    for (const file of movedOff) await deleteReplacedVideo(file);
+  }
   await deleteFile(job.source_file);
   await reviewAgain(job.look_id);
   await notifyLookVideo(job.look_id, "ready").catch((err) => console.error("[video] Couldn't tell the artist their video is ready.", err));

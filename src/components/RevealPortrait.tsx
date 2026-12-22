@@ -16,6 +16,9 @@ export type RevealPhoto = { src: string; srcSet?: string; alt: string };
  * With `intro`, the made-up side sweeps in once, when both photos have loaded and at least half the portrait is on
  * screen, so the sweep is seen rather than played below the fold. It is skipped when the visitor has asked for
  * reduced motion.
+ *
+ * Not used at the moment: the home page's proof became overlapping photo cards (ShuffleCards) on 2026-12-18 (the user:
+ * "heavily overlapping cards but can be shuffled animation"). Kept in case the slider comes back.
  */
 export function RevealPortrait({
   before,

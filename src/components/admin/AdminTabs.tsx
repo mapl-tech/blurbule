@@ -55,6 +55,24 @@ function TabList({ current, counts = {} }: { current?: string | null; counts?: A
     row.scrollLeft = lit.offsetLeft - (row.clientWidth - lit.offsetWidth) / 2;
   }, [current]);
 
+  // Which ends have more tabs past them (the scrollbar is hidden): globals.css fades those edges, so a phone shows the
+  // row goes on rather than cutting a tab off mid-word (design review, 2026-12-19).
+  useEffect(() => {
+    const row = list.current;
+    if (!row) return;
+    const mark = () => {
+      row.dataset.moreStart = String(row.scrollLeft > 2);
+      row.dataset.moreEnd = String(row.scrollLeft + row.clientWidth < row.scrollWidth - 2);
+    };
+    mark();
+    row.addEventListener("scroll", mark, { passive: true });
+    window.addEventListener("resize", mark);
+    return () => {
+      row.removeEventListener("scroll", mark);
+      window.removeEventListener("resize", mark);
+    };
+  }, [current]);
+
   return (
     <div className="admin-bar">
       <Link href="/admin" className="flex shrink-0 items-center gap-3 rounded-full pr-1">

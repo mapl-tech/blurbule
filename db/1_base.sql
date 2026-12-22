@@ -137,7 +137,11 @@ CREATE TABLE IF NOT EXISTS bookings (
   expert_seen_at text COLLATE "C",
   user_seen_at text COLLATE "C",
   confirming_at text COLLATE "C",
-  snapshot_id text COLLATE "C"
+  snapshot_id text COLLATE "C",
+  call_meeting_id text COLLATE "C",
+  call_artist_pass text,
+  call_learner_pass text,
+  call_recording_claim_at text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS checklists (
@@ -282,7 +286,8 @@ CREATE TABLE IF NOT EXISTS expert_profiles (
   card_warned text COLLATE "C",
   account_nudged_at text COLLATE "C",
   debt_reminded_at text COLLATE "C",
-  card_keep_until text COLLATE "C"
+  card_keep_until text COLLATE "C",
+  spots_until text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS face_profiles (
@@ -370,7 +375,9 @@ CREATE TABLE IF NOT EXISTS ledger (
   memo text COLLATE "C" NOT NULL DEFAULT '',
   available_at text COLLATE "C" NOT NULL,
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  charge_key text COLLATE "C"
+  charge_key text COLLATE "C",
+  tax_province text COLLATE "C",
+  payout_id text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS look_chapters (
@@ -436,7 +443,13 @@ CREATE TABLE IF NOT EXISTS looks (
   badge_removed_at text COLLATE "C",
   badge_removed_by text COLLATE "C",
   badge_removed_video text COLLATE "C",
-  badge_removed_note text COLLATE "C"
+  badge_removed_note text COLLATE "C",
+  deleted_at text COLLATE "C",
+  unpaid_at text COLLATE "C",
+  unpaid_published bigint NOT NULL DEFAULT 0,
+  -- The video its step times were saved for (lib/snapshots.ts chaptersToCheck): learners see them while that's the one it
+  -- has. Empty: the one it has (a new video notes the one it replaced).
+  chapters_video text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS newsletter_deliveries (
@@ -478,7 +491,7 @@ CREATE TABLE IF NOT EXISTS newsletter_subscribers (
 CREATE TABLE IF NOT EXISTS notifications (
   id text COLLATE "C" PRIMARY KEY,
   user_id text COLLATE "C" NOT NULL,
-  kind text COLLATE "C" NOT NULL CHECK (kind IN ('new_match','booking_new','booking_cancelled','booking_moved','look_verified','look_changes','booking_move_asked','booking_time_chosen','session_missed','booking_requested','booking_confirmed','booking_not_confirmed','move_requested','move_confirmed','move_not_confirmed','payout','look_video','moderation','session_reminder','learner_away')),
+  kind text COLLATE "C" NOT NULL CHECK (kind IN ('new_match','booking_new','booking_cancelled','booking_moved','look_verified','look_changes','booking_move_asked','booking_time_chosen','session_missed','booking_requested','booking_confirmed','booking_not_confirmed','move_requested','move_confirmed','move_not_confirmed','payout','look_video','moderation','session_reminder','learner_away','in_room')),
   expert_id text COLLATE "C",
   booking_id text COLLATE "C",
   score bigint,
@@ -523,7 +536,7 @@ CREATE TABLE IF NOT EXISTS payments (
   id text COLLATE "C" PRIMARY KEY,
   user_id text COLLATE "C" NOT NULL,
   expert_id text COLLATE "C" NOT NULL,
-  kind text COLLATE "C" NOT NULL CHECK (kind IN ('video','live','settle')),
+  kind text COLLATE "C" NOT NULL CHECK (kind IN ('video','live','settle','spots','check')),
   ref_id text COLLATE "C" NOT NULL,
   price_cents bigint NOT NULL,
   user_fee_cents bigint NOT NULL,
@@ -577,7 +590,9 @@ CREATE TABLE IF NOT EXISTS payout_accounts (
   returned_at text COLLATE "C",
   refused_at text COLLATE "C",
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  updated_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  updated_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  currency text COLLATE "C" NOT NULL DEFAULT 'USD',
+  bank_details text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS payouts (
@@ -597,7 +612,10 @@ CREATE TABLE IF NOT EXISTS payouts (
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   sent_at text COLLATE "C",
   settled_at text COLLATE "C",
-  sending_at text COLLATE "C"
+  sending_at text COLLATE "C",
+  currency text COLLATE "C" NOT NULL DEFAULT 'USD',
+  received_amount numeric,
+  rate numeric
 );
 
 CREATE TABLE IF NOT EXISTS problem_reports (
@@ -644,6 +662,26 @@ CREATE TABLE IF NOT EXISTS recordings (
   preparing_until text COLLATE "C"
 );
 
+-- Each recording Cloudflare makes of a live session, until it's copied into our storage (db/18_calls.sql,
+-- lib/call-recordings.ts).
+CREATE TABLE IF NOT EXISTS call_recordings (
+  id text COLLATE "C" PRIMARY KEY,
+  booking_id text COLLATE "C" NOT NULL,
+  status text COLLATE "C" NOT NULL,
+  seconds double precision,
+  size bigint,
+  started_at text COLLATE "C",
+  stopped_at text COLLATE "C",
+  checked_at text COLLATE "C",
+  file_id text COLLATE "C",
+  copy_key text COLLATE "C",
+  copy_upload_id text COLLATE "C",
+  copy_attempts bigint NOT NULL DEFAULT 0,
+  copy_after text COLLATE "C",
+  error text,
+  created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
 -- A look as it was at checkout (db/8_snapshots.sql, lib/snapshots.ts).
 CREATE TABLE IF NOT EXISTS look_snapshots (
   id text COLLATE "C" PRIMARY KEY,
@@ -661,6 +699,52 @@ CREATE TABLE IF NOT EXISTS look_snapshots (
   live_price_cents bigint,
   products text COLLATE "C" NOT NULL DEFAULT '[]',
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+-- A tutorial video replaced while a learner's version of the look still names it: its length, step times and captions as
+-- they were for it (db/16_artist_portal.sql, lib/snapshots.ts).
+CREATE TABLE IF NOT EXISTS look_videos (
+  video_file text COLLATE "C" PRIMARY KEY,
+  look_id text COLLATE "C" NOT NULL,
+  video_seconds bigint,
+  chapters text COLLATE "C" NOT NULL DEFAULT '[]',
+  transcript text COLLATE "C",
+  replaced_at text COLLATE "C" NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS look_spots (
+  id text COLLATE "C" PRIMARY KEY,
+  expert_id text COLLATE "C" NOT NULL,
+  kind text COLLATE "C" NOT NULL CHECK (kind IN ('buy','renew','grace')),
+  spots bigint NOT NULL CHECK (spots > 0),
+  cycle_start text COLLATE "C" NOT NULL,
+  cycle_end text COLLATE "C" NOT NULL,
+  cents bigint NOT NULL DEFAULT 0,
+  tax_cents bigint NOT NULL DEFAULT 0,
+  tax_province text COLLATE "C",
+  status text COLLATE "C" NOT NULL CHECK (status IN ('pending','paid','failed','owed','lapsed','free')),
+  payment_id text COLLATE "C",
+  charge_key text COLLATE "C",
+  created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  paid_at text COLLATE "C"
+);
+
+-- Our team's check of a tutorial, paid for by its artist (db/17_look_checks.sql, lib/look-checks.ts).
+CREATE TABLE IF NOT EXISTS look_checks (
+  id text COLLATE "C" PRIMARY KEY,
+  look_id text COLLATE "C" NOT NULL,
+  expert_id text COLLATE "C" NOT NULL,
+  payment_id text COLLATE "C",
+  status text COLLATE "C" NOT NULL CHECK (status IN ('pending','failed','waiting','changes','passed','closed')),
+  video_file text COLLATE "C",
+  items text,
+  note text,
+  checked_by text COLLATE "C",
+  checked_at text COLLATE "C",
+  checks bigint NOT NULL DEFAULT 0,
+  asked_at text COLLATE "C",
+  created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  paid_at text COLLATE "C"
 );
 
 CREATE TABLE IF NOT EXISTS refund_retries (
@@ -687,7 +771,9 @@ CREATE TABLE IF NOT EXISTS refunds (
   removed_access bigint NOT NULL DEFAULT 0,
   created_at text COLLATE "C" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   fault text COLLATE "C" CHECK (fault IN ('artist','learner','blurbule','nobody')),
-  tax_cents bigint NOT NULL DEFAULT 0
+  tax_cents bigint NOT NULL DEFAULT 0,
+  provider_ref text COLLATE "C",
+  artist_tax_cents bigint NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS reminders (
@@ -787,7 +873,7 @@ CREATE TABLE IF NOT EXISTS tax_profiles (
   first_name text COLLATE "C",
   last_name text COLLATE "C",
   tin_country text COLLATE "C",
-  gst_number text COLLATE "C"
+  gst_number text COLLATE "C" CHECK (gst_number ~ '^[0-9]{9}RT[0-9]{4}$')
 );
 
 CREATE TABLE IF NOT EXISTS traffic_daily (

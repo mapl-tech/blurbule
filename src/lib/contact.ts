@@ -1,12 +1,15 @@
-/** Where people can write to Blurbule about anything general. A placeholder until the real inbox is set in CONTACT_EMAIL. */
-export const CONTACT_EMAIL = process.env.CONTACT_EMAIL || "hello@blurbule.example";
+/**
+ * Where people can write to Blurbule about anything general (the user, 2026-12-11: hello@ is "for general inquiries"):
+ * CONTACT_EMAIL, or the real inbox when it isn't set.
+ */
+export const CONTACT_EMAIL = process.env.CONTACT_EMAIL || "hello@blurbule.com";
 
 /**
  * Where orders, payments, bookings and refunds go (the user, 2026-12-11: orders@ is "for anything orders, payments,
  * bookings, refunds"): those emails are sent from it and answered to it, and Contact us messages about them are copied
- * to it. CONTACT_EMAIL until ORDERS_EMAIL is set.
+ * to it. ORDERS_EMAIL, or the real inbox when it isn't set.
  */
-export const ORDERS_EMAIL = process.env.ORDERS_EMAIL || CONTACT_EMAIL;
+export const ORDERS_EMAIL = process.env.ORDERS_EMAIL || "orders@blurbule.com";
 
 /** Every kind of question or problem someone might bring. The keys are stored with each message. */
 export const CONTACT_TOPICS = {
@@ -45,15 +48,18 @@ export const CONTACT_GROUPS: { label: string; topics: ContactTopic[] }[] = [
 ];
 
 /** What helps us answer each kind of message, shown under the message box once that topic is chosen. */
+/** The hint for a message about anything without a hint of its own (the user, 2026-12-17). */
+const ANY_DETAIL = "Any detail that helps us get back to you or resolve your issue.";
+
 export const CONTACT_HINTS: Record<ContactTopic, { text: string; link?: { href: string; label: string } }> = {
   bug: { text: "Tell us what you were doing, what you expected and what happened instead. We add your browser and device for you." },
   account: { text: "Tell us what’s happening, and write from the email address on your account if you can. Never send us your password." },
-  payment: { text: "Your receipt number helps us find it fast. It’s on each receipt on your Payments page." },
+  payment: { text: "Your order number helps us find it fast. It’s on your Payments page, on each receipt and in our emails about it." },
   tutorial: { text: "Which tutorial, and what’s wrong? For example, the video won’t play, a step is missing or a product link is broken." },
   live: { text: "Which session is it, and when is it, or when was it?" },
   matching: { text: "Tell us what doesn’t look right: a feature, your skin tone or type, or the artists you’re seeing." },
-  learner: { text: "Finding a look, unlocking it, or getting it to work on you: ask away." },
-  artist: { text: "Publishing looks, the Verified badge, live sessions or your profile: ask away." },
+  learner: { text: ANY_DETAIL },
+  artist: { text: ANY_DETAIL },
   payout: { text: "Tell us the country your payouts go to and what your Earnings page shows." },
   report: {
     text: "The quickest way is the Report it link on the look or the artist’s page. Or tell us here where it is (a link is best) and why it should come down. For a copyright complaint, include the details our Terms list.",
@@ -65,7 +71,7 @@ export const CONTACT_HINTS: Record<ContactTopic, { text: string; link?: { href: 
   },
   feedback: { text: "Something you’d love us to add, or something that bugs you? We read every message." },
   press: { text: "Tell us who you are and what you have in mind." },
-  other: { text: "Tell us what’s on your mind." },
+  other: { text: ANY_DETAIL },
 };
 
 /**

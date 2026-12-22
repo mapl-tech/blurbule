@@ -3,10 +3,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 /**
- * On phones, keeps a page's main action within thumb reach: a bar pinned to the bottom of the screen (on top of a
- * member's tab bar) while the inline button it repeats (the element with id `watch`) is off screen. It steps aside,
- * sliding down behind the tab bar, whenever that button or the footer is in view, so it never doubles the button or
- * covers the footer's links. With `after`, it waits until the button has been scrolled past, for a button that sits
+ * On phones, keeps a page's main action within thumb reach: a bar pinned to the bottom of the screen while the inline
+ * button it repeats (the element with id `watch`) is off screen. It steps aside, sliding down off the screen, whenever
+ * that button or the footer is in view, so it never doubles the button or covers the footer's links. With `after`, it waits until the button has been scrolled past, for a button that sits
  * further down the page on purpose.
  */
 export function StickyAction({ watch, after, children }: { watch: string; after?: boolean; children: ReactNode }) {
@@ -32,7 +31,7 @@ export function StickyAction({ watch, after, children }: { watch: string; after?
 
   return (
     <div
-      className={`fixed inset-x-0 bottom-[var(--tabs-h)] z-30 border-t border-line bg-paper/95 pt-2.5 pr-[max(1rem,env(safe-area-inset-right))] pb-[max(10px,var(--safe-b))] pl-[max(1rem,env(safe-area-inset-left))] backdrop-blur-md transition-[translate,visibility] duration-200 ease-out md:hidden ${
+      className={`fixed inset-x-0 bottom-0 z-30 border-t border-line bg-paper/95 pt-2.5 pr-[max(1rem,env(safe-area-inset-right))] pb-[max(10px,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] backdrop-blur-md transition-[translate,visibility] duration-200 ease-out md:hidden ${
         show ? "translate-y-0" : "invisible translate-y-full"
       }`}
       aria-hidden={!show}

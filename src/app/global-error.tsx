@@ -27,7 +27,7 @@ export default function GlobalError({ error, retry }: { error: unknown; retry: (
           {/* The logo as a plain image: nothing from the app around this page can be relied on. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={LOGO.src} alt="Blurbule" width={Math.round((72 * LOGO.width) / LOGO.height)} height={72} style={{ display: "block", margin: "0 0 40px" }} />
-          <h1 style={{ margin: 0, fontWeight: 700, fontSize: 38, lineHeight: 1.1, letterSpacing: "-0.025em" }}>Blurbule didn&apos;t load</h1>
+          <h1 style={{ margin: 0, fontWeight: 700, fontSize: 38, lineHeight: 1.1, letterSpacing: "-0.025em" }}>Blurbule didn’t load</h1>
           <p style={{ margin: "16px 0 0", fontSize: 18, lineHeight: 1.55, color: "#74514a" }}>
             Something went wrong on our side. Try again, and if it keeps happening,{" "}
             {/* A full page load, like the home link below: the app around this page isn't working. */}

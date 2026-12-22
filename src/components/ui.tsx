@@ -5,14 +5,18 @@ import { mediaUrl, photoSrcSet } from "@/lib/media";
 import { ChevronLeft } from "@/components/icons";
 import { formatInZone } from "@/lib/zones";
 
-/** What a learner actually pays for an artist's price: the price plus the 10% service fee and their half of payment processing. */
+/** What a learner actually pays for an artist's price: the price plus the 10% platform fee and their half of payment processing. */
 export const allInCents = (priceCents: number) => splitFees(priceCents).totalCents;
 export const formatAllIn = (priceCents: number) => formatUsd(allInCents(priceCents));
 
 /**
- * Before and after side by side, same size and same crop, so the only thing that changes is the makeup. The pair
- * reads as one photo cut in two: round outer corners, tight inner ones, a hairline between. No frame: the photos sit
- * straight on the page. "sm" is for lookbook grids, "md" for a page, "lg" beside a form.
+ * A look's finished photo, with the bare face small in its bottom-left corner (the user, 2026-12-19: "i like this
+ * design but lets try with a smaller before picture so it doesnt block the after picture, also remove the before
+ * after tags", and "everywhere but designed properly"). No labels: the small corner photo reads as the before, and
+ * each photo's alt text says which it is. Always the whole photo, in the 3:4 frame (a phone selfie's shape) the studio shows the artist when
+ * they add it (the user, 2026-12-19: "the photo shouldnt be cutoff, everything should be contained in what you see"):
+ * where a card has no height for it, the photo is drawn narrower, beside the words, never cropped. "sm" is for cards,
+ * "md" for a page, "lg" beside a form; `sizes` says how wide it's drawn where that isn't a card's width.
  */
 export function BeforeAfter({
   before,
@@ -20,62 +24,99 @@ export function BeforeAfter({
   name,
   size = "md",
   priority,
+  sizes: drawn,
 }: {
   before: string | null;
   after: string | null;
   name: string;
-  size?: "sm" | "md" | "lg";
+  /** deck: on a swipe-deck card, its corners a share of the card's width (DeckCardFrame), as the home page's picture of the deck shows them. */
+  size?: "sm" | "md" | "lg" | "deck";
   priority?: boolean;
+  /** How wide the finished photo is drawn (an img `sizes`), where that isn't a card's width. */
+  sizes?: string;
 }) {
-  const gap = size === "sm" ? "gap-1" : size === "md" ? "gap-1.5" : "gap-2";
-  const outer = size === "sm" ? "18px" : size === "md" ? "22px" : "26px";
-  const tag = size === "sm" ? "photo-tag px-2 py-1.5 left-2 bottom-2" : "photo-tag";
-  // How wide one photo of the pair is drawn, so the browser fetches no more of it than that.
-  const sizes =
-    size === "sm"
-      ? "(min-width: 1024px) 200px, (min-width: 768px) 25vw, 50vw"
-      : size === "md"
-        ? "(min-width: 1024px) 320px, 50vw"
-        : "(min-width: 1024px) 300px, 50vw";
+  // The deck's are the home page's picture of the deck (DeckDemo: 22px, 10px in and 12px on a 354px card), in shares of
+  // the card's width, so a card the fit makes smaller is rounded as that picture is (the user, 2026-12-19: "use this
+  // border radius").
+  const round = { sm: "rounded-[18px]", md: "rounded-[22px]", lg: "rounded-[26px]", deck: "rounded-[6.2cqw]" }[size];
+  const corner = {
+    sm: "left-2 bottom-2 rounded-[10px]",
+    md: "left-2.5 bottom-2.5 rounded-[12px]",
+    lg: "left-3 bottom-3 rounded-[14px]",
+    deck: "left-[2.8cqw] bottom-[2.8cqw] rounded-[3.4cqw]",
+  }[size];
+  // How wide the finished photo is drawn, so the browser fetches no more of it than that.
+  const sizes = drawn ?? (size === "sm" ? "(min-width: 1024px) 400px, (min-width: 640px) 50vw, 100vw" : "(min-width: 1024px) 480px, 100vw");
   return (
-    <div className={`grid grid-cols-2 ${gap}`}>
-      {(
-        [
-          ["Before", before, `${name} without makeup`],
-          ["After", after, `${name} wearing the finished look`],
-        ] as const
-      ).map(([label, id, alt], i) => (
-        <figure
-          key={label}
-          className="relative aspect-[4/5] overflow-hidden bg-blush-100"
-          style={{ borderRadius: i === 0 ? `${outer} 6px 6px ${outer}` : `6px ${outer} ${outer} 6px` }}
-        >
-          {id ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={mediaUrl(id)!}
-              srcSet={photoSrcSet(mediaUrl(id))}
-              sizes={sizes}
-              alt={alt}
-              className="zoom size-full object-cover"
-              loading={priority ? "eager" : "lazy"}
-              fetchPriority={priority ? "high" : undefined}
-              decoding="async"
-            />
-          ) : (
-            <span className="flex size-full items-center justify-center p-4 text-center text-label text-ink-3">No photo yet</span>
-          )}
-          <figcaption className={tag}>{label}</figcaption>
-        </figure>
-      ))}
-    </div>
+    <figure className={`relative aspect-[3/4] overflow-hidden ${round} bg-blush-100`}>
+      {before ? (
+        <span className={`ba-before ${corner} w-1/4`}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={mediaUrl(before)!}
+            srcSet={photoSrcSet(mediaUrl(before))}
+            sizes="112px"
+            alt={`${name} without makeup`}
+            className="size-full object-cover"
+            loading={priority ? "eager" : "lazy"}
+            decoding="async"
+          />
+        </span>
+      ) : null}
+      {after ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={mediaUrl(after)!}
+          srcSet={photoSrcSet(mediaUrl(after))}
+          sizes={sizes}
+          alt={`${name} wearing the finished look`}
+          className="zoom size-full object-cover"
+          loading={priority ? "eager" : "lazy"}
+          fetchPriority={priority ? "high" : undefined}
+          decoding="async"
+        />
+      ) : (
+        <span className="flex size-full items-center justify-center p-4 text-center text-label text-ink-3">
+          {before ? "No photo of the finished look yet" : "No photo yet"}
+        </span>
+      )}
+    </figure>
+  );
+}
+
+/**
+ * Just the finished look, on the artist's own list of looks (the user, 2026-12-18: "on the artist page here only put
+ * the after look"): one photo in the pair's 3:4 frame, with its outer corners. No label: there's no before beside it.
+ * `children`: what sits on the photo (the Looks page's tags in its corner).
+ */
+export function AfterPhoto({ after, name, children }: { after: string | null; name: string; children?: React.ReactNode }) {
+  return (
+    <figure className="relative aspect-[3/4] overflow-hidden rounded-[22px] bg-blush-100">
+      {after ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={mediaUrl(after)!}
+          srcSet={photoSrcSet(mediaUrl(after))}
+          sizes="(min-width: 1024px) 320px, (min-width: 640px) 45vw, 90vw"
+          alt={`${name} wearing the finished look`}
+          className="zoom size-full object-cover"
+          loading="lazy"
+          decoding="async"
+        />
+      ) : (
+        <span className="flex size-full items-center justify-center p-4 text-center text-label text-ink-3">No photo of the finished look yet</span>
+      )}
+      {children}
+    </figure>
   );
 }
 
 /** A product shade, painted like a swatch on the back of a hand. Decorative: the shade name sits beside it as text. */
 export function Swatch({ hex, glossy, className = "h-7 w-14" }: { hex: string | null; glossy?: boolean; className?: string }) {
   if (!hex) {
-    return <span aria-hidden className={`inline-block rounded-full border border-dashed border-line-strong/60 ${className}`} />;
+    // A product with no shade (a clear primer, a translucent powder): an empty space the swatch's size keeps the
+    // names in line (design review, 2026-12-19: a dashed outline read as a missing picture).
+    return <span aria-hidden className={`inline-block shrink-0 ${className}`} />;
   }
   return (
     <svg viewBox="0 0 96 40" aria-hidden className={`shrink-0 ${className}`} preserveAspectRatio="none">
@@ -115,7 +156,7 @@ export function looksCount(total: number, verified: number) {
   return `${total} look${total === 1 ? "" : "s"}${verified > 0 ? ` (${verified} verified)` : ""}`;
 }
 
-/** On a tutorial whose video a learner's checklist has confirmed (lib/badge.ts). Never on an artist. */
+/** On a tutorial whose video a learner's checklist, or our team's check, has confirmed (lib/badge.ts). Never on an artist. */
 export function VerifiedBadge() {
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-sage-soft px-2.5 py-0.5 text-tag font-semibold text-sage">
@@ -144,7 +185,7 @@ export function Receipt({ rows, label }: { rows: [string, string][]; label?: str
 
 /** An empty list, said plainly, with the one thing to do next. Three swatches stand in for the missing content. */
 /** `heading`: the title as the page's own heading, when the empty state is the whole page. */
-export function EmptyState({ title, body, action, heading = false }: { title: string; body: string; action?: { href: string; label: string }; heading?: boolean }) {
+export function EmptyState({ title, body, action, heading = false, children }: { title: string; body: string; action?: { href: string; label: string }; heading?: boolean; children?: React.ReactNode }) {
   const Title = heading ? "h1" : "p";
   return (
     <div className="flex flex-col items-center gap-3 rounded-[28px] border-2 border-card-edge bg-tint-soft px-6 py-14 text-center md:py-16">
@@ -160,7 +201,22 @@ export function EmptyState({ title, body, action, heading = false }: { title: st
           {action.label}
         </Link>
       )}
+      {children}
     </div>
+  );
+}
+
+/**
+ * An email address inside a sentence, with the punctuation that follows it (`after`). It moves to the next line whole
+ * where it fits, so a hyphen in it is never split like a word at a line's end ("lf-" / "prev@…"), and its full stop
+ * stays with it. Only an address longer than the line breaks inside it (the body's overflow-wrap). 2026-12-21.
+ */
+export function InlineEmail({ email, after = "", className = "font-semibold" }: { email: string; after?: string; className?: string }) {
+  return (
+    <span className="inline-block max-w-full">
+      <span className={className}>{email}</span>
+      {after}
+    </span>
   );
 }
 

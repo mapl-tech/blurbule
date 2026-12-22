@@ -2,7 +2,7 @@ import "server-only";
 import { all, one, run, newId, nowIso, tx } from "./db";
 import { notifyModeration } from "./notifications";
 import { artistLeftSale, lookLeftSale } from "./off-sale";
-import { DETAILS_NEEDED, REPORT_DETAILS_MAX, REPORT_REASONS, type ReportReason, type ReportTargetKind } from "./report-reasons";
+import { DETAILS_NEEDED, REPORT_DETAILS_MAX, reasonsFor, withOtherReasons, type ReportReason, type ReportTargetKind } from "./report-reasons";
 
 // ---------------------------------------------------------------------------------------------
 // Reports, and what our team does about them (the user, 2026-12-11: "report, review and remove content"). Anyone
@@ -56,20 +56,26 @@ export async function openReportBy(reporterId: string, t: ReportTarget) {
   );
 }
 
-/** Files a report. Answers why it couldn't be, in the reporter's words, or null once it's in. */
-export async function fileReport(reporterId: string, t: ReportTarget, reason: ReportReason, details: string): Promise<string | null> {
+/**
+ * Files a report, with one reason or several (report-reasons.withOtherReasons). Answers why it couldn't be, in the
+ * reporter's words, or null once it's in.
+ */
+export async function fileReport(reporterId: string, t: ReportTarget, chosen: readonly ReportReason[], details: string): Promise<string | null> {
   if (t.artistId === reporterId) return t.kind === "look" ? "You can’t report your own look." : "You can’t report yourself.";
-  if (!(REPORT_REASONS[reason].for as readonly ReportTargetKind[]).includes(t.kind)) return "Choose what’s wrong.";
+  // The reasons that fit what's reported, each once, in the form's order.
+  const reasons = reasonsFor(t.kind).filter((r) => chosen.includes(r));
+  if (!reasons.length || reasons.length !== new Set(chosen).size) return "Choose what’s wrong.";
   const words = details.trim().slice(0, REPORT_DETAILS_MAX);
-  if (DETAILS_NEEDED.includes(reason) && words.length < 10) {
-    return reason === "copyright" ? "Tell us whose work it copies, and where the original is." : "Tell us what’s wrong, in a few words.";
+  if (reasons.some((r) => DETAILS_NEEDED.includes(r)) && words.length < 10) {
+    return reasons.includes("copyright") ? "Tell us whose work it copies, and where the original is." : "Tell us what’s wrong, in a few words.";
   }
+  const { reason, details: stored } = withOtherReasons(reasons, words);
   if (await openReportBy(reporterId, t)) return null;
   const today = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM reports WHERE reporter_id = ? AND created_at > ?", reporterId, new Date(Date.now() - 86_400_000).toISOString()))!.n;
   if (today >= DAILY_REPORTS) return "You’ve sent a lot of reports today. Please try again tomorrow, or write to us on our Contact us page.";
   await run(
     "INSERT INTO reports (id, reporter_id, artist_id, look_id, reason, details) VALUES (?, ?, ?, ?, ?, ?)",
-    newId(), reporterId, t.artistId, t.lookId, reason, words,
+    newId(), reporterId, t.artistId, t.lookId, reason, stored,
   );
   return null;
 }
@@ -137,12 +143,17 @@ export async function removedLooks() {
 const handled = (status: "actioned" | "dismissed", by: string) => ({ status, at: nowIso(), by });
 
 /**
- * Takes a published look down: it leaves the shop and its artist can't publish it again, but learners who bought it
- * keep it. Its open reports are closed, and its artist is told why.
+ * Takes a look down, one on sale or one off sale until it's fixed (lib/look-hold.ts; the person's file offers both, and
+ * a held one used to stay as it was: logic audit 2026-12-18): it leaves the shop and its artist can't publish it again,
+ * but learners who bought it keep it. Its open reports are closed, and its artist is told why. A held one stays held
+ * underneath, so putting it back (restoreLook) leaves it off sale until it's fixed.
  */
 export async function takeDownLook(lookId: string, note: string, adminId: string) {
-  const l = await one<{ expert_id: string; title: string; status: string; removed_at: string | null }>("SELECT expert_id, title, status, removed_at FROM looks WHERE id = ?", lookId);
-  if (!l || l.removed_at || l.status !== "published") return false;
+  const l = await one<{ expert_id: string; title: string; status: string; removed_at: string | null; held_at: string | null }>(
+    "SELECT expert_id, title, status, removed_at, held_at FROM looks WHERE id = ?",
+    lookId,
+  );
+  if (!l || l.removed_at || (l.status !== "published" && !l.held_at)) return false;
   const h = handled("actioned", adminId);
   await tx(async () => {
     await run("UPDATE looks SET status = 'draft', removed_at = ?, removed_note = ? WHERE id = ?", h.at, note, lookId);
@@ -159,18 +170,35 @@ export async function takeDownLook(lookId: string, note: string, adminId: string
   return true;
 }
 
-/** Puts a look our team took down back on sale, as it was, and tells its artist. */
-export async function restoreLook(lookId: string) {
-  const l = await one<{ expert_id: string; title: string; removed_at: string | null }>("SELECT expert_id, title, removed_at FROM looks WHERE id = ?", lookId);
-  if (!l?.removed_at) return false;
-  await run("UPDATE looks SET status = 'published', removed_at = NULL, removed_note = NULL WHERE id = ?", lookId);
+/**
+ * Puts a look our team took down back on sale, as it was, and tells its artist. Not one its artist deleted since; one
+ * hidden until their look spots are paid for (lib/look-spots.ts) goes back on sale once they are; and one that was off
+ * sale until it's fixed when it was taken down stays so, until our team has checked the fix (lib/look-hold.ts). "held"
+ * for that one, "back" for the others, false when there was nothing to put back.
+ */
+export async function restoreLook(lookId: string): Promise<false | "back" | "held"> {
+  const l = await one<{ expert_id: string; title: string; removed_at: string | null; deleted_at: string | null; unpaid_at: string | null; held_at: string | null }>(
+    "SELECT expert_id, title, removed_at, deleted_at, unpaid_at, held_at FROM looks WHERE id = ?",
+    lookId,
+  );
+  if (!l?.removed_at || l.deleted_at) return false;
+  await run(
+    `UPDATE looks SET status = CASE WHEN unpaid_at IS NULL AND held_at IS NULL THEN 'published' ELSE 'draft' END,
+            unpaid_published = CASE WHEN unpaid_at IS NULL OR held_at IS NOT NULL THEN unpaid_published ELSE 1 END, removed_at = NULL, removed_note = NULL
+      WHERE id = ? AND deleted_at IS NULL`,
+    lookId,
+  );
   await notifyModeration(l.expert_id, {
-    title: `“${l.title}” is back on Blurbule`,
-    body: "Our team looked again and put it back. Learners can find it as before.",
+    title: l.held_at ? `“${l.title}” is no longer taken down` : `“${l.title}” is back on Blurbule`,
+    body: l.held_at
+      ? "Our team looked again and undid the take-down. It’s still off sale until it’s fixed: upload a better video on the look’s page, and it goes back on sale once we’ve checked it."
+      : l.unpaid_at
+        ? "Our team looked again and put it back. It goes back on sale once your look spots are paid for: pay what you owe on your Looks page."
+        : "Our team looked again and put it back. Learners can find it as before.",
     path: `/studio/looks/${lookId}`,
     lookId,
   });
-  return true;
+  return l.held_at ? "held" : "back";
 }
 
 /**

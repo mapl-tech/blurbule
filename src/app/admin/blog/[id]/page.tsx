@@ -32,7 +32,7 @@ async function EditPost({ params }: { params: PageProps<"/admin/blog/[id]">["par
     <div className="container-page pt-8">
       <BackLink href="/admin/blog">All posts</BackLink>
       <header className="max-w-[44rem]">
-        <h2 className="display display-3 text-ink">{post.title}</h2>
+        <h1 className="display display-3 text-ink">{post.title}</h1>
         <p className="mt-3 text-small text-ink-2">
           {isOut ? (
             <>

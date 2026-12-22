@@ -4,7 +4,8 @@ import { DateTime } from "luxon";
 import { requireUser } from "@/lib/auth";
 import { all, one } from "@/lib/db";
 import { formatUsd } from "@/lib/money";
-import { bookingLabel, freeTimesDeadline, inOvertime, nextSessionReminder, pickDeadline, requestDeadline, settleBookings, type Booking } from "@/lib/bookings";
+import { bookingLabel, freeTimesDeadline, inOvertime, nextSessionReminder, pastGrace, pickDeadline, requestDeadline, settleBookings, type Booking } from "@/lib/bookings";
+import { attendanceOf, meantToHappen, minutesFromStart, type Attendance, type SideAttendance } from "@/lib/room-attendance";
 import { adminZone, formatInZone } from "@/lib/zones";
 import { checklistsSince, sessionChecks, type CheckState } from "@/lib/admin-checklists";
 import { AFTER_FORM_MISSING_SQL } from "@/lib/checklists";
@@ -13,14 +14,14 @@ import { Countdown } from "@/components/Countdown";
 import { CheckList } from "@/components/admin/CheckChip";
 import { PageSkeleton, formatWhen } from "@/components/ui";
 import { Envelope } from "@/components/icons";
-import { lengthShort, lengthWords } from "@/lib/booking-rules";
+import { JOIN_EARLY_MINUTES, lengthShort, lengthWords } from "@/lib/booking-rules";
 
 export const metadata = { title: "Admin: Bookings" };
 
 type Row = Pick<
   Booking,
   | "id" | "starts_at" | "ends_at" | "minutes" | "status" | "move_asked_at" | "free_times_at" | "proposed_at" | "requested_at" | "user_joined_at" | "expert_joined_at" | "moved_at"
-  | "created_at" | "reminded_3d_at" | "reminded_1d_at" | "expert_seen_at"
+  | "created_at" | "reminded_3d_at" | "reminded_1d_at" | "expert_seen_at" | "user_seen_at" | "learner_away_at" | "ended_at" | "ended_by"
 > & {
   artist: string; learner: string; total_cents: number | null; refunded_cents: number | null; payment_id: string | null; payment_status: string | null; paid_at: string | null;
   /** Reminder emails about it (lib/reminders.ts): the email service took them, or they didn't go. */
@@ -42,7 +43,7 @@ const FILTERS = {
 type Filter = keyof typeof FILTERS;
 
 const BASE = `SELECT b.id, b.starts_at, b.ends_at, b.minutes, b.status, b.move_asked_at, b.free_times_at, b.proposed_at, b.requested_at, b.user_joined_at,
-                     b.expert_joined_at, b.moved_at, b.created_at, b.reminded_3d_at, b.reminded_1d_at, b.expert_seen_at, a.name AS artist, le.name AS learner,
+                     b.expert_joined_at, b.moved_at, b.created_at, b.reminded_3d_at, b.reminded_1d_at, b.expert_seen_at, b.user_seen_at, b.learner_away_at, b.ended_at, b.ended_by, a.name AS artist, le.name AS learner,
                      p.total_cents, p.refunded_cents, p.id AS payment_id, p.status AS payment_status, p.paid_at,
                      (SELECT COUNT(*) FROM reminders r JOIN email_log e ON e.reminder_id = r.id
                        WHERE r.kind = 'session' AND r.ref_id = b.id AND e.status = 'sent' AND COALESCE(e.provider, '') != 'log') AS reminders_sent,
@@ -62,14 +63,21 @@ function nextStep(b: Row, now: string, after: CheckState): { text: string; until
     return { text: `${b.learner} sends the times they’re free`, until: freeTimesDeadline(b) ?? undefined, label: "Time left to send free times", tone: "warn" };
   if (b.status === "confirmed" && b.free_times_at) return { text: `${b.artist} picks one of ${b.learner}’s times`, until: pickDeadline(b) ?? undefined, label: "Time left to pick a time", tone: "warn" };
   if (b.status === "confirmed" && b.starts_at > now) return { text: "The session", until: b.starts_at, label: "Until it starts", tone: "plain" };
+  if (b.status === "confirmed" && b.ended_at) return { text: `Being settled: ${b.ended_by === "artist" ? b.artist : b.learner} ended it by leaving`, tone: "plain" };
   if (b.status === "confirmed")
     return { text: b.ends_at > now ? "Happening now" : inOvertime(b) ? "Running over: the artist is finishing the look" : "Being settled", tone: "plain" };
   if ((b.status === "completed" || b.status === "no_show_user") && after.state === "waiting") return { text: `${b.artist} sends their after-session form: their pay waits for it`, tone: "warn" };
   if (b.status === "completed") return { text: "Nothing: it went ahead", tone: "done" };
   if (b.status === "no_show_expert") return { text: "Check the artist was charged and hidden", tone: "done" };
   // The learner wasn't there (the user, 2026-12-13): the artist recorded it for them, paid in full.
-  if (b.status === "no_show_user") return { text: "Nothing: recorded for the learner, who didn’t join", tone: "done" };
-  if (b.status === "no_show_both") return { text: "Nothing: neither joined, the learner was refunded less the card and service fees", tone: "done" };
+  if (b.status === "no_show_user") return { text: `Nothing: recorded for the learner, who ${b.learner_away_at ? "couldn’t make it" : "didn’t join"}`, tone: "done" };
+  if (b.status === "no_show_both")
+    return {
+      text: b.expert_joined_at
+        ? `Nothing: the learner ${b.learner_away_at ? "couldn’t make it" : "didn’t join"} and nothing was recorded, so they were refunded less their platform fee, the card processing fee and the taxes on them`
+        : `Nothing: neither joined${b.learner_away_at ? " (the learner had asked for a recording)" : ""}, so the learner was refunded less their platform fee, the card processing fee and the taxes on them`,
+      tone: "done",
+    };
   return { text: "Nothing: it didn’t go ahead", tone: "done" };
 }
 
@@ -97,7 +105,7 @@ function Reminders({ b, tz, now }: { b: Row; tz: string; now: string }) {
  * The list's columns, once it has room beside the calendar (the user, 2026-12-13: like the Reports table): where it
  * stands, who it's between, when it is, what happens next, the checklists, and what was paid.
  */
-const GRID = "@5xl:grid @5xl:grid-cols-[10.5rem_minmax(0,1fr)_8.5rem_minmax(0,1.25fr)_minmax(0,1fr)_7.5rem] @5xl:items-start @5xl:gap-x-5";
+const GRID = "@5xl:grid @5xl:grid-cols-[10.5rem_minmax(0,1fr)_10.5rem_minmax(0,1.25fr)_minmax(0,1fr)_7.5rem] @5xl:items-start @5xl:gap-x-5";
 
 /**
  * Where a session stands, as a short chip in the words of the pills above the list, with the rest on the line under it
@@ -106,7 +114,7 @@ const GRID = "@5xl:grid @5xl:grid-cols-[10.5rem_minmax(0,1fr)_8.5rem_minmax(0,1.
  */
 function statusChip(b: Row, now: string): { text: string; sub?: string; tone: string } {
   const waiting = "bg-amber-soft text-amber";
-  const booked = "bg-blush-100 text-rose-800";
+  const booked = "bg-blush-200 text-rose-800";
   const held = "bg-sage-soft text-sage";
   const off = "bg-paper-2 text-ink-2";
   switch (b.status) {
@@ -114,15 +122,18 @@ function statusChip(b: Row, now: string): { text: string; sub?: string; tone: st
       return { text: "Waiting for the artist", tone: waiting };
     case "confirmed":
       if (b.move_asked_at && b.ends_at > now) return { text: "Being moved", sub: b.free_times_at ? "The artist picks a new time" : "The learner sends free times", tone: waiting };
-      return { text: "Confirmed", tone: booked };
+      // The learner can't make it and asked for a recording within 24 hours (the owner, 2026-12-16 and 2026-12-19).
+      return b.learner_away_at ? { text: "Confirmed", sub: "Learner can’t make it: to be recorded for them", tone: booked } : { text: "Confirmed", tone: booked };
     case "completed":
       return { text: "Completed", tone: held };
     case "no_show_user":
-      return { text: "Learner didn’t join", sub: "Recorded for them", tone: held };
+      return { text: b.learner_away_at ? "Learner couldn’t make it" : "Learner didn’t join", sub: "Recorded for them", tone: held };
     case "no_show_expert":
       return { text: "Artist didn’t join", sub: "Learner refunded", tone: off };
     case "no_show_both":
-      return { text: "Neither joined", sub: "Learner part refunded", tone: off };
+      return b.expert_joined_at
+        ? { text: "Not recorded", sub: `Learner ${b.learner_away_at ? "couldn’t make it" : "didn’t join"}, part refunded`, tone: off }
+        : { text: "Neither joined", sub: "Learner part refunded", tone: off };
     case "withdrawn":
       return { text: "Withdrawn", sub: "By the learner, not charged", tone: off };
     case "not_confirmed":
@@ -134,10 +145,44 @@ function statusChip(b: Row, now: string): { text: string; sub?: string; tone: st
     case "cancelled_by_expert":
       return { text: "Cancelled", sub: b.move_asked_at ? "The artist couldn’t make it and picked no new time; learner refunded" : "By the artist, learner refunded", tone: off };
     case "cancelled_by_expert_late":
-      return { text: "Cancelled late", sub: "By the artist, learner refunded", tone: off };
+      return { text: "Cancelled late", sub: "By the artist within 24 hours, learner refunded", tone: off };
     default:
       return { text: bookingLabel(b), tone: off };
   }
+}
+
+/**
+ * Under when a session was meant to start, when each of them came into the room (the user, 2026-12-19: "the admin
+ * dashboard should collect info on what time learner and artist join the live session and when the session was meant to
+ * start"): from when the room opens, for a session that was meant to go ahead. The case file has the rest: rejoins, when
+ * each was last in the room, and any try to come in once it was closed to them (lib/room-attendance.ts).
+ */
+function Joined({ b, a, tz, now }: { b: Row; a: Attendance | undefined; tz: string; now: string }) {
+  if (!a || !meantToHappen(b) || b.move_asked_at) return null;
+  if (Date.parse(now) < Date.parse(b.starts_at) - JOIN_EARLY_MINUTES * 60_000) return null;
+  const clock = (iso: string) => formatInZone(iso, tz, { hour: "numeric", minute: "2-digit" });
+  const lines: { text: string; bad: boolean }[] = [];
+  const side = (who: string, s: SideAttendance) => {
+    if (s.first) {
+      const m = minutesFromStart(b, s.first);
+      lines.push({ text: `${who} joined ${clock(s.first)}, ${m < 0 ? `${-m} min early` : m > 0 ? `${m} min late` : "on time"}`, bad: false });
+    } else {
+      lines.push(pastGrace(b) ? { text: `${who} didn’t join`, bad: true } : { text: `${who} not in yet`, bad: false });
+    }
+    const tried = s.refused[0];
+    if (tried) lines.push({ text: `${who} tried to join ${clock(tried.at)}, ${minutesFromStart(b, tried.at)} min late`, bad: true });
+  };
+  side("Artist", a.artist);
+  side("Learner", a.learner);
+  return (
+    <ul role="list" className="mt-1.5 flex flex-col gap-0.5 text-tag">
+      {lines.map((l) => (
+        <li key={l.text} className={l.bad ? "font-semibold text-rose-700" : "text-ink-2"}>
+          {l.text}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /** The line under what was paid, when nothing was refunded: what happened to the money. */
@@ -148,7 +193,7 @@ function paidWord(status: string | null) {
   return "Nothing refunded";
 }
 
-async function BookingRow({ b, tz, now, since }: { b: Row; tz: string; now: string; since: string }) {
+async function BookingRow({ b, a, tz, now, since }: { b: Row; a?: Attendance; tz: string; now: string; since: string }) {
   const c = await sessionChecks(b, b.payment_id && b.payment_status ? { id: b.payment_id, status: b.payment_status, paid_at: b.paid_at } : null, since);
   const n = nextStep(b, now, c.after);
   const s = statusChip(b, now);
@@ -180,6 +225,7 @@ async function BookingRow({ b, tz, now, since }: { b: Row; tz: string; now: stri
         <span className="text-tag text-ink-2 tabular-nums">
           {formatInZone(b.starts_at, tz, { hour: "numeric", minute: "2-digit", timeZoneName: "short" })}, {lengthShort(b.minutes)}
         </span>
+        <Joined b={b} a={a} tz={tz} now={now} />
       </div>
 
       <div className="flex min-w-0 flex-col items-start gap-1">
@@ -267,6 +313,9 @@ async function AdminBookings({ searchParams }: { searchParams: PageProps<"/admin
         now,
         ...(q ? [q] : []),
       );
+
+  // When each of them came into the room, for the rows shown (lib/room-attendance.ts).
+  const attendance = await attendanceOf(rows);
 
   // A dot on each day of the month in view with a session that's on or was held.
   const [y, m] = month.split("-").map(Number);
@@ -372,7 +421,7 @@ async function AdminBookings({ searchParams }: { searchParams: PageProps<"/admin
                 }
               >
                 {rows.map((b) => (
-                  <BookingRow key={b.id} b={b} tz={tz} now={now} since={since} />
+                  <BookingRow key={b.id} b={b} a={attendance.get(b.id)} tz={tz} now={now} since={since} />
                 ))}
               </TableCard>
             </div>

@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import type { Side } from "@/lib/sides";
 import { Bell } from "@/components/icons";
 import { useSide } from "@/components/useSide";
+import { usePortalShown } from "@/components/portal-shown";
 
 /** What the header shows of a member's portal: where it starts, its name, and how many notifications are new in it. */
 export type PortalSummary = { home: string; title: string; unread: number };
@@ -35,22 +37,20 @@ export function BellLink(props: Props) {
 
 /**
  * The way back to the portal from any page. Outlined, so on the home page the hero's own button still leads. On phones
- * the portal is the tab bar, so this steps aside.
+ * the portal is the menu behind the person's initial (PortalMenu), so this steps aside. On a page of the portal it stays
+ * outlined (the user, 2026-12-19: "desktop keeps the BEFORE look"), and tells screen readers it's the portal you're in:
+ * the current page on its home, the current place on the others.
  */
 export function PortalButton(props: Props) {
   const { home, title } = usePortal(props);
+  const inPortal = usePortalShown();
+  const pathname = usePathname();
   return (
-    <Link href={home} className="btn btn-secondary btn-sm whitespace-nowrap max-lg:hidden">
-      {title}
-    </Link>
-  );
-}
-
-/** The portal's entry in the phone's menu. */
-export function PortalMenuLink(props: Props) {
-  const { home, title } = usePortal(props);
-  return (
-    <Link href={home} className="flex min-h-12 items-center rounded-[16px] px-4 text-body font-semibold text-ink hover:bg-blush-100">
+    <Link
+      href={home}
+      aria-current={inPortal ? (pathname === home ? "page" : "true") : undefined}
+      className="header-portal btn btn-secondary btn-sm whitespace-nowrap max-lg:hidden"
+    >
       {title}
     </Link>
   );

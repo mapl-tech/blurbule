@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useId, useRef, useState, useTransition, type ReactNode } from "react";
-import { TUTORIAL_CHECKLIST } from "@/lib/checklist-items";
+import { tutorialChecklist } from "@/lib/checklist-items";
 import { ChecklistBoxes } from "./Checklists";
 
 // On a tutorial that's on sale, every change its artist saves waits for the checklist (the user, 2026-12-15: "whenever
@@ -16,14 +16,18 @@ const EditChecklistContext = createContext<{ ask: Ask; tutorial: boolean } | nul
 
 const NONE: ReadonlySet<string> = new Set();
 
-/** Wraps a look's page. `on`: the look is on sale; `tutorial`: it's sold as a tutorial. */
-export function EditChecklist({ on, tutorial, children }: { on: boolean; tutorial: boolean; children: ReactNode }) {
+/**
+ * Wraps a look's page. `on`: the look is on sale; `tutorial`: it's sold as a tutorial; `kind`: what the look covers, which
+ * the checklist names (lib/look-kinds.ts).
+ */
+export function EditChecklist({ on, tutorial, kind, children }: { on: boolean; tutorial: boolean; kind?: string | null; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const answer = useRef<((ticked: string[] | null) => void) | null>(null);
   const [ticked, setTicked] = useState<ReadonlySet<string>>(NONE);
   const [act, setAct] = useState("Save changes");
   const titleId = useId();
-  const all = TUTORIAL_CHECKLIST.every((i) => ticked.has(i.id));
+  const items = tutorialChecklist(kind);
+  const all = items.every((i) => ticked.has(i.id));
 
   const ask = useCallback<Ask>(
     (label) =>
@@ -77,7 +81,7 @@ export function EditChecklist({ on, tutorial, children }: { on: boolean; tutoria
             </p>
             <fieldset className="mt-5">
               <legend className="sr-only">Your tutorial</legend>
-              <ChecklistBoxes items={TUTORIAL_CHECKLIST} ticked={ticked} onToggle={toggle} />
+              <ChecklistBoxes items={items} ticked={ticked} onToggle={toggle} />
             </fieldset>
             <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end">
               <button type="button" className="btn btn-secondary w-full sm:w-auto" onClick={() => finish(null)}>

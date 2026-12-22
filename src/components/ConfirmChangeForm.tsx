@@ -2,11 +2,26 @@
 
 import Link from "next/link";
 import { useActionForm } from "./useActionForm";
-import { confirmChange, type ConfirmState } from "@/app/actions/confirm";
+import { confirmChange, confirmNewEmail, type ConfirmState } from "@/app/actions/confirm";
 
-/** The last button on the page a confirmation link opens, and what happened when it was pressed. */
-export function ConfirmChangeForm({ token, label, danger, next }: { token: string; label: string; danger: boolean; next: { href: string; label: string } }) {
-  const [state, action, pending] = useActionForm<ConfirmState, FormData>(confirmChange.bind(null, token), undefined);
+/**
+ * The last button on the page a confirmation link opens, and what happened when it was pressed. `newEmail`: the link a
+ * new address gets, which moves the account there (app/verify-email/use).
+ */
+export function ConfirmChangeForm({
+  token,
+  label,
+  danger,
+  next,
+  newEmail = false,
+}: {
+  token: string;
+  label: string;
+  danger: boolean;
+  next: { href: string; label: string };
+  newEmail?: boolean;
+}) {
+  const [state, action, pending] = useActionForm<ConfirmState, FormData>((newEmail ? confirmNewEmail : confirmChange).bind(null, token), undefined);
   if (state?.done) {
     return (
       <div className="flex flex-col items-start gap-6">

@@ -1,16 +1,17 @@
 import "server-only";
-import { one, run, parseJson } from "./db";
+import { one, run, parseJson, nowIso } from "./db";
 import {
   CHECKLIST_NOTE_MAX,
   CHECKLIST_VERSION,
-  LEARNER_RECORDING_CHECKLIST,
-  LEARNER_SESSION_CHECKLIST,
-  LEARNER_TUTORIAL_CHECKLIST,
+  learnerSessionChecklist,
+  learnerTutorialChecklist,
   type ChecklistItem,
 } from "./checklist-items";
+import { bookedLookKind } from "./checklists";
 import { REPORT_HOURS } from "./booking-rules";
 import { getPayment, type Payment } from "./payments";
 import { canReport, reportDeadline, reportProblem } from "./problem-reports";
+import { boughtVideo } from "./snapshots";
 
 // ---------------------------------------------------------------------------------------------
 // Learners' checklists (the user, 2026-12-12: "the learner should also receive a checklist that they complete after the
@@ -22,11 +23,28 @@ import { canReport, reportDeadline, reportProblem } from "./problem-reports";
 // few words on what was missing: a problem report (lib/problem-reports.ts), so the artist's pay waits for our team.
 // ---------------------------------------------------------------------------------------------
 
-type Result = { ok: true; reported: boolean } | { error: string };
+/** `payNow`: the artist whose share became theirs with this checklist, to send it straight away (actions/problem-report.ts). */
+type Result = { ok: true; reported: boolean; payNow?: string } | { error: string };
 export type LearnerCheck = { items: { id: string; text: string; ticked: boolean }[]; note: string | null; created_at: string };
 
-export const learnerChecklist = (kind: "video" | "live", recorded = false): readonly ChecklistItem[] =>
-  kind === "video" ? LEARNER_TUTORIAL_CHECKLIST : recorded ? LEARNER_RECORDING_CHECKLIST : LEARNER_SESSION_CHECKLIST;
+export const learnerChecklist = (kind: "video" | "live", recorded = false, lookKind: string | null = null): readonly ChecklistItem[] =>
+  kind === "video" ? learnerTutorialChecklist(lookKind) : learnerSessionChecklist(lookKind, recorded);
+
+/** The kind of look a payment bought, as it was then (lib/snapshots.ts): its tutorial checklist names what it covers. */
+export const boughtLookKind = async (paymentId: string) =>
+  (
+    await one<{ kind: string | null }>(
+      `SELECT COALESCE(s.kind, l.kind) AS kind FROM payments p
+         LEFT JOIN look_snapshots s ON s.id = p.snapshot_id
+         LEFT JOIN looks l ON l.id = p.ref_id
+        WHERE p.id = ?`,
+      paymentId,
+    )
+  )?.kind ?? null;
+
+/** The kind of look a tutorial or live session was paid for, as it was then: its checklist names what the look covers. */
+export const paidLookKind = async (p: Pick<Payment, "id" | "kind" | "ref_id">) =>
+  p.kind === "live" ? bookedLookKind(p.ref_id) : boughtLookKind(p.id);
 
 /** A live session the learner wasn't at, so the artist recorded it for them (the user, 2026-12-13): its checklist is of the recording. */
 export const isRecordedSession = async (p: Pick<Payment, "kind" | "ref_id">) =>
@@ -73,13 +91,14 @@ export async function sendLearnerCheck(paymentId: string, userId: string, ticked
   if (!await canCheck(p, userId)) {
     return { error: `A checklist can be sent for ${REPORT_HOURS} hours after you buy a tutorial, or after your session. For anything else, use Contact us.` };
   }
-  const items = learnerChecklist(p.kind, await isRecordedSession(p));
+  const items = learnerChecklist(p.kind, await isRecordedSession(p), await paidLookKind(p));
   const set = new Set(ticked.filter((id) => items.some((i) => i.id === id)));
   const missed = items.filter((i) => !set.has(i.id));
   const words = note.replace(/\s+/g, " ").trim().slice(0, CHECKLIST_NOTE_MAX);
   if (missed.length && words.length < 10) return { error: "Tell us what was missing or wrong, in a sentence or two." };
-  // Which video they checked: a look's video can be replaced later.
-  const videoFile = p.kind === "video" ? ((await one<{ video_file: string | null }>("SELECT video_file FROM looks WHERE id = ?", p.ref_id))?.video_file ?? null) : null;
+  // Which video they checked: the one they bought, which they keep if the artist replaces it (lib/snapshots.ts), so a
+  // checklist about an older video never counts towards the Verified badge of the new one (lib/badge.ts).
+  const videoFile = p.kind === "video" ? await boughtVideo(p.id) : null;
   const added = Number(
     (await run(
       "INSERT OR IGNORE INTO learner_checks (payment_id, user_id, kind, version, items, note, video_file) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -87,7 +106,13 @@ export async function sendLearnerCheck(paymentId: string, userId: string, ticked
     )).changes,
   );
   if (!added) return { error: "You’ve sent this checklist already." };
-  if (!missed.length) return { ok: true, reported: false };
+  if (!missed.length) {
+    // Everything ticked: the artist's share is theirs now (the user, 2026-12-17: "right after the checklist"), rather than
+    // when the 72 hours are up. A live session's still waits for the artist's own after-session checklist (lib/payouts.ts).
+    const now = nowIso();
+    await run("UPDATE ledger SET available_at = ? WHERE payment_id = ? AND type = 'earning' AND available_at > ?", now, p.id, now);
+    return { ok: true, reported: false, payNow: p.expert_id };
+  }
   const reason = p.kind === "video" && !set.has("plays") ? "wont_play" : missed.every((i) => i.id === "else") ? "other" : "incomplete";
   const res = await reportProblem(p.id, userId, reason, words, missed.map((i) => i.text));
   if ("error" in res) {

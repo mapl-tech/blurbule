@@ -10,8 +10,11 @@ import { videoJobState } from "./video-jobs";
 // Fixes (the user, 2026-12-12). When a learner reports a tutorial as incomplete, or not what its page described, or
 // their bank disputes it for that, our team can give the artist FIX_HOURS to put it right: upload a new video (every
 // buyer gets it) and tell us it's ready, or tell us why it was right all along. Our team checks it. With no answer in
-// time, a report is refunded and the artist isn't paid for the sale (problem-reports.ts); a dispute, if the bank takes
-// the money, is theirs to pay in full (disputes.ts). Both owe the card payment's cost, charged to their saved card.
+// time, nothing happens by itself (the user, 2026-12-13: "the site should not make decisions by itself"): the report,
+// or the dispute once the bank has decided, waits for our team, who are reminded until they've decided it
+// (problem-reports.expireReportFixes, disputes.ts, team-reminders.ts). Ruled the artist's: a report is refunded and the
+// artist isn't paid for the sale; a dispute the bank took the money for is theirs to pay in full. Both owe the card
+// payment's cost, charged to their saved card.
 // ---------------------------------------------------------------------------------------------
 
 export type FixRequest = {
@@ -83,8 +86,8 @@ export async function requestFix(f: { paymentId: string; reportId?: string; disp
   const learner = await firstName(p.user_id, "The learner");
   const artist = await firstName(p.expert_id, "The artist");
   const ifNot = f.disputeId
-    ? `If you don’t, and their bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card payment’s cost and the bank’s fees, charged to your card.`
-    : `If you don’t, our team decides what happens. If ${learner} is refunded, you aren’t paid for this sale, and you owe the card payment’s cost.`;
+    ? `If you don’t, and their bank takes the money back, you owe everything Blurbule loses: what you were paid for the sale, the card processing fee and the bank’s fees, plus any applicable taxes, charged to your card.`
+    : `If you don’t, our team decides what happens. If ${learner} is refunded, you aren’t paid for this sale, and you owe the card processing fee, plus any applicable taxes.`;
   await Promise.all([
     notifyPayout(p.expert_id, {
       title: `Please fix “${title}” within ${FIX_HOURS} hours`,

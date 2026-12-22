@@ -7,8 +7,10 @@ import { SITE_URL } from "./site-url";
 // ---------------------------------------------------------------------------------------------
 // Product links. Rules set by the business:
 //   1. Any online store is accepted, as long as the link is real: a link is "verified" only if the page exists AND
-//      it matches the item's brand and name (any store since 2026-12-11, the user's rule). Only verified links are
-//      shown to learners.
+//      it matches the item's brand and name (any store since 2026-12-11, the user's rule), and the artist's own store
+//      too (the user, 2026-12-17). Learners see every product and its cleaned link, checked or not, as a store may not
+//      let us open its pages; a verified one has a badge (components/ProductList.tsx). A link that goes to the wrong
+//      page, or isn't allowed, has none until it's fixed.
 //   2. Artists can't use links that earn them money or credit (the user, 2026-12-11): affiliate, referral, discount
 //      and tracking codes are stripped, a discount-code page gives way to the product page it opens, shorteners and
 //      affiliate redirectors are refused, and a link that picks up a code on its way to the store is replaced by the
@@ -513,7 +515,8 @@ export const HAND_CHECKED = {
 
 /** A link accepted from its own words (linkNamesProduct), and one left for our team to open by hand. */
 export const LINK_NAMED = "Checked from its link: the store didn’t let us open the page, but the link names this product. Make sure it’s for the right shade.";
-export const TEAM_WILL_CHECK = "The store didn’t let us open this page, so our team will check the link by hand. You can still publish. Learners get the link once it’s checked.";
+const TEAM_CHECKS = "The store didn’t let us open this page, so our team will check the link by hand.";
+export const TEAM_WILL_CHECK = `${TEAM_CHECKS} You can still publish, and learners see the link meanwhile.`;
 
 /**
  * For a store that won't let the checker open its pages (Sephora's product pages, say), or doesn't answer: whether the
@@ -541,8 +544,8 @@ export function linkNamesProduct(url: string, item: { name: string }) {
  * product and its look.
  */
 export const LINK_TO_CHECK_SQL = `p.verify_status = 'unreachable' AND p.clean_url IS NOT NULL AND p.checked_at IS NOT NULL
-  AND p.verify_detail LIKE '${TEAM_WILL_CHECK.replace(/'/g, "''")}%'
-  AND l.removed_at IS NULL AND l.left_at IS NULL`;
+  AND p.verify_detail LIKE '${TEAM_CHECKS.replace(/'/g, "''")}%'
+  AND l.removed_at IS NULL AND l.left_at IS NULL AND l.deleted_at IS NULL`;
 
 /**
  * Someone at Blurbule has opened a link the checker couldn't (the user, 2026-12-15): it's the product the artist named,

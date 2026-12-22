@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowRight, Check } from "@/components/icons";
 import { FaqList } from "@/components/FaqList";
 import { FaqHashOpen } from "@/components/FaqHashOpen";
 import { FAQ_GROUPS } from "@/lib/faq";
+import { CtaPanel, FindMatchesAction, MatchesPicture } from "@/components/CtaPanel";
 
 export const metadata: Metadata = {
   title: "Questions and answers",
@@ -63,8 +63,9 @@ export default function FaqPage() {
 
       <div className="container-page max-w-[52rem] pt-4 pb-16 md:pb-20">
         {FAQ_GROUPS.map((g, i) => (
-          <section key={g.id} id={g.id} aria-labelledby={`${g.id}-h`} className="scroll-mt-24 pt-12 md:pt-16">
-            <h2 id={`${g.id}-h`} className="display s-h3 mb-5 text-cocoa">
+          <section key={g.id} aria-labelledby={g.id} className="pt-12 md:pt-16">
+            {/* The heading carries the topic's id, so a link to it lands the heading just under the header. */}
+            <h2 id={g.id} className="display s-h3 mb-5 text-cocoa">
               {g.title}
             </h2>
             <FaqList items={g.items} anchors openFirst={i === 0} />
@@ -74,26 +75,15 @@ export default function FaqPage() {
 
       <section className="s-section !pt-0" aria-labelledby="faq-close-h">
         <div className="container-page">
-          <div className="s-panel">
-            <h2 id="faq-close-h" className="display s-h2 mx-auto text-white">
-              See who shares your features
+          <CtaPanel picture={<MatchesPicture />}>
+            <h2 id="faq-close-h" className="display s-h2 mx-auto text-white lg:mx-0">
+              See who shares <span className="s-panel-accent">your features</span>
             </h2>
-            <p className="mx-auto mt-5 max-w-[32rem] text-[18px] leading-relaxed text-white">
+            <p className="mx-auto mt-6 max-w-[32rem] text-[18px] leading-relaxed text-white lg:mx-0">
               One bare-face selfie is all it takes. The pros closest to your skin tone and features come first.
             </p>
-            <Link href="/start" className="btn btn-light btn-lg mt-8 w-full sm:w-auto">
-              Find my matches
-              <ArrowRight />
-            </Link>
-            <ul role="list" className="s-checks mt-6">
-              {["Browse matches for free", "No sign-up needed"].map((t) => (
-                <li key={t}>
-                  <Check />
-                  {t}
-                </li>
-              ))}
-            </ul>
-          </div>
+            <FindMatchesAction />
+          </CtaPanel>
         </div>
       </section>
     </div>

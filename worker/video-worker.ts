@@ -9,13 +9,15 @@
 // or "rejected" with why, and the site is asked to finish it (/api/video-jobs): the look gets its new video, the artist
 // is told. With no uploads waiting, a session recording whose session is over is joined up from the pieces the artist's
 // browser sent, made ready the same way at about half the size, and swapped in for the pieces. Uploads always come first:
-// a recording being made ready gives way to one and starts again after it.
+// a recording being made ready gives way to one and starts again after it. Last, a session recorded in parts (the
+// artist started it again after a Stop, or after a dropped call) has its parts joined into one video once the session is
+// over and every part is in our storage (the user, 2026-12-19: "will be one stitched video").
 //
 // Several workers can run at once: each job is claimed in the database first. If a worker stops part way, what it was
 // doing is taken up again (by the site's scheduled jobs for uploads, by the next worker for recordings).
 // Written without TypeScript-only syntax: it runs in plain Node, with --conditions=react-server so that the site's
 // modules it shares (storage) load outside Next.
-import { createWriteStream, mkdirSync, rmSync } from "node:fs";
+import { closeSync, createWriteStream, mkdirSync, openSync, readSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -23,10 +25,10 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import pg from "pg";
 import { SUPABASE_ROOT_CA } from "../src/lib/supabase-ca.ts";
-import { deletePrefix, getObject, listAll, storageReady } from "../src/lib/storage.ts";
+import { abortMultipart, completeMultipart, deletePrefix, getObject, listAll, listParts, presignPart, startMultipart, storageReady } from "../src/lib/storage.ts";
 import { HLS_MIME, PLAYLIST } from "../src/lib/storage-keys.ts";
 import { LENGTH_GRACE_SECONDS, VIDEO_LIMITS } from "../src/lib/video-limits.ts";
-import { RECORDING_PLAN, encodeHls, ffmpegAvailable, probeVideo } from "./encode.ts";
+import { RECORDING_PLAN, encodeHls, ffmpegAvailable, joinVideos, probeVideo } from "./encode.ts";
 import { uploadPlaylist } from "./playlist.ts";
 
 /** How often it looks for work when there's none. */
@@ -443,6 +445,187 @@ async function runRecording(rec: Recording) {
   }
 }
 
+// ---- Joining a session's recording parts ------------------------------------------------------------------------------
+
+type Part = { file_id: string; path: string; size: number; created_at: string };
+type Joining = { booking_id: string; owner_id: string; parts: Part[] };
+
+/** How long a claim on joining a session's parts holds without being renewed. */
+const JOIN_LEASE_MS = 5 * 60_000;
+/** The size of each piece a joined video is put in storage in. */
+const UPLOAD_PIECE = 32 * 1024 ** 2;
+
+/**
+ * Takes the next session to join, if there is one: over and settled, recorded in two parts or more, each copied from
+ * Cloudflare into our storage (lib/call-recordings.ts: one MP4 each) and none still on its way. After 3 tries the parts
+ * stay as they are (the session page shows them one after the other).
+ */
+async function claimJoin(): Promise<Joining | null> {
+  const t = now();
+  const [b] = await q<{ id: string; expert_id: string }>(
+    `UPDATE bookings SET recording_join_until = $2, recording_join_attempts = recording_join_attempts + 1
+      WHERE id = (
+        SELECT b.id FROM bookings b
+         WHERE b.status <> 'confirmed' AND b.ends_at < $3 AND b.recording_join_attempts < 3
+           AND (b.recording_join_until IS NULL OR b.recording_join_until < $1)
+           AND (SELECT count(*) FROM recordings r WHERE r.booking_id = b.id) >= 2
+           AND NOT EXISTS (SELECT 1 FROM recordings r JOIN files f ON f.id = r.file_id
+                            WHERE r.booking_id = b.id AND (r.shrunk_at IS NULL OR f.mime <> 'video/mp4' OR f.path LIKE '%/${PLAYLIST}'))
+           AND NOT EXISTS (SELECT 1 FROM call_recordings c WHERE c.booking_id = b.id AND c.status NOT IN ('copied','lost'))
+         ORDER BY b.ends_at LIMIT 1 FOR UPDATE OF b SKIP LOCKED)
+      RETURNING id, expert_id`,
+    [t, new Date(Date.now() + JOIN_LEASE_MS).toISOString(), new Date(Date.now() - RECORDING_SETTLE_MS).toISOString()],
+  );
+  if (!b) return null;
+  const parts = await q<Part>(
+    "SELECT r.file_id, f.path, f.size, r.created_at FROM recordings r JOIN files f ON f.id = r.file_id WHERE r.booking_id = $1 ORDER BY r.created_at, r.file_id",
+    [b.id],
+  );
+  return { booking_id: b.id, owner_id: b.expert_id, parts };
+}
+
+/** Lets go of a session to join: `again` puts the try back (it gave way, or the worker is stopping), else it counts. */
+const releaseJoin = (j: Joining, again: boolean) =>
+  q(`UPDATE bookings SET recording_join_until = NULL${again ? ", recording_join_attempts = GREATEST(recording_join_attempts - 1, 0)" : ""} WHERE id = $1`, [j.booking_id]);
+
+/** Puts a file in storage at `key`, in UPLOAD_PIECE pieces. */
+async function uploadFile(file: string, key: string, signal: AbortSignal) {
+  const size = statSync(file).size;
+  const uploadId = await startMultipart(key, "video/mp4");
+  const fd = openSync(file, "r");
+  try {
+    const count = Math.max(1, Math.ceil(size / UPLOAD_PIECE));
+    for (let n = 1; n <= count; n++) {
+      signal.throwIfAborted();
+      const length = Math.min(UPLOAD_PIECE, size - (n - 1) * UPLOAD_PIECE);
+      const bytes = Buffer.alloc(length);
+      readSync(fd, bytes, 0, length, (n - 1) * UPLOAD_PIECE);
+      const put = await fetch(await presignPart(key, uploadId, n, 900), { method: "PUT", body: bytes, signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]) });
+      if (!put.ok) throw new Error(`Storage answered ${put.status} for piece ${n}.`);
+    }
+    const parts = ((await listParts(key, uploadId)) ?? []).filter((p) => p.part <= count).sort((a, b) => a.part - b.part);
+    if (parts.length !== count) throw new Error("Storage is missing pieces of the joined video.");
+    await completeMultipart(key, uploadId, parts);
+  } catch (err) {
+    await abortMultipart(key, uploadId).catch(() => {});
+    throw err;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function runJoin(j: Joining) {
+  const dir = join(WORK_DIR, `join-${j.booking_id}`);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const stop = new AbortController();
+  current = stop;
+  let gaveWay = false;
+  const newId = randomUUID();
+  // Kept as a recording copied from Cloudflare is: a folder, with the one piece named by where it starts.
+  const folder = `${j.owner_id}/recording/${j.booking_id}-${newId}`;
+  const key = `${folder}/${"0".repeat(12)}.mp4`;
+  const beat = setInterval(() => {
+    q("UPDATE bookings SET recording_join_until = $2 WHERE id = $1", [j.booking_id, new Date(Date.now() + JOIN_LEASE_MS).toISOString()])
+      .then(() => q("SELECT 1 FROM video_jobs WHERE status = 'queued' AND (run_after IS NULL OR run_after <= $1) LIMIT 1", [now()]))
+      .then((rows) => {
+        if (rows.length && !stop.signal.aborted) {
+          log("A tutorial upload came in: joining a session's recording gives way, and starts again after it.");
+          gaveWay = true;
+          stop.abort();
+        }
+      })
+      .catch((err) => warn("Couldn't keep the claim on joining a recording.", err.message));
+  }, 30_000);
+  try {
+    log(`Joining the ${j.parts.length} parts of session ${j.booking_id}'s recording.`);
+    let t = Date.now();
+    const files: string[] = [];
+    for (const [i, part] of j.parts.entries()) {
+      const pieces = (await listAll(`${part.path}/`)).filter((o) => /\/\d{12}\.mp4$/.test(o.key)).sort((a, b) => a.key.localeCompare(b.key));
+      if (!pieces.length) throw new Error(`Part ${part.file_id} has nothing in storage.`);
+      const file = join(dir, `part-${i}.mp4`);
+      async function* inOrder() {
+        for (const p of pieces) {
+          stop.signal.throwIfAborted();
+          const res = await getObject(p.key);
+          if (!res?.body) throw new Error(`A piece of part ${part.file_id} couldn't be read.`);
+          for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) yield chunk;
+        }
+      }
+      await pipeline(Readable.from(inOrder()), createWriteStream(file), { signal: stop.signal });
+      files.push(file);
+    }
+    const steps = [`download ${took(t)}`];
+    t = Date.now();
+    const out = join(dir, "joined.mp4");
+    const joined = await joinVideos(files, out, stop.signal);
+    if (!joined.ok) {
+      if (joined.aborted) {
+        await releaseJoin(j, true);
+        return;
+      }
+      warn(`ffmpeg couldn't join the recording of session ${j.booking_id}:\n${joined.detail}`);
+      await releaseJoin(j, false);
+      return;
+    }
+    steps.push(`${joined.copied ? "join" : "join, re-encoded"} ${took(t)}`);
+    t = Date.now();
+    const size = statSync(out).size;
+    await uploadFile(out, key, stop.signal);
+    steps.push(`upload ${took(t)}`);
+    // Swapped in for the parts, in one step, if they're still the same parts (nobody deleted them meanwhile).
+    const client = await db.connect();
+    let swapped = false;
+    let failure: Error | undefined;
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock($1)", [TX_LOCK]);
+      const still = await client.query<{ file_id: string }>("SELECT file_id FROM recordings WHERE booking_id = $1 ORDER BY created_at, file_id", [j.booking_id]);
+      const ids = j.parts.map((p) => p.file_id);
+      if (still.rows.map((r) => r.file_id).join() === ids.join()) {
+        await client.query("INSERT INTO files (id, owner_id, kind, path, mime, size) VALUES ($1, $2, 'recording', $3, 'video/mp4', $4)", [newId, j.owner_id, folder, size]);
+        await client.query("INSERT INTO recordings (file_id, booking_id, created_at, shrunk_at, original_size) VALUES ($1, $2, $3, $4, $5)", [
+          newId, j.booking_id, j.parts[0].created_at, now(), j.parts.reduce((sum, p) => sum + Number(p.size), 0),
+        ]);
+        await client.query("UPDATE call_recordings SET file_id = $1 WHERE booking_id = $2 AND file_id = ANY($3)", [newId, j.booking_id, ids]);
+        await client.query("UPDATE bookings SET recording_file = $1, recording_join_until = NULL WHERE id = $2", [newId, j.booking_id]);
+        // Their recordings rows go with them.
+        await client.query("DELETE FROM files WHERE id = ANY($1)", [ids]);
+        swapped = true;
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      failure = err as Error;
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release(failure);
+    }
+    if (!swapped) {
+      log(`Session ${j.booking_id}'s recording changed while it was being joined: it'll be done again.`);
+      await deletePrefix(`${folder}/`).catch(() => {});
+      await releaseJoin(j, true);
+      return;
+    }
+    for (const p of j.parts) {
+      await deletePrefix(`${p.path}/`).catch((err) => warn(`Couldn't delete part ${p.file_id} of session ${j.booking_id}'s recording. The site's clean-up will.`, err.message));
+    }
+    log(`Session ${j.booking_id}'s recording is one video: ${Math.round(joined.seconds)} s, ${Math.round(size / 1024 ** 2)} MB (${steps.join(", ")}).`);
+  } catch (err) {
+    await deletePrefix(`${folder}/`).catch(() => {});
+    if (stop.signal.aborted) await releaseJoin(j, gaveWay || stopping).catch(() => {});
+    else {
+      warn(`Joining session ${j.booking_id}'s recording went wrong.`, err);
+      await releaseJoin(j, false).catch(() => {});
+    }
+  } finally {
+    clearInterval(beat);
+    current = null;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // ---- The loop ---------------------------------------------------------------------------------------------------------
 
 rmSync(WORK_DIR, { recursive: true, force: true });
@@ -459,6 +642,11 @@ while (!stopping) {
     const rec = await claimRecording();
     if (rec) {
       await runRecording(rec);
+      continue;
+    }
+    const joining = await claimJoin();
+    if (joining) {
+      await runJoin(joining);
       continue;
     }
   } catch (err) {

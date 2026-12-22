@@ -2,12 +2,12 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { DateTime } from "luxon";
 import { requireUser } from "@/lib/auth";
-import { all } from "@/lib/db";
+import { all, one } from "@/lib/db";
 import { PROCESSOR, formatUsd } from "@/lib/money";
 import { adminZone, formatInZone } from "@/lib/zones";
 import { PageIntro, Pills, Stats } from "@/components/admin/Dash";
 import { cashFigures as figures, signedUsd as signed } from "@/lib/cash-figures";
-import { chargesGstHst } from "@/lib/sales-tax";
+import { chargesGstHst, chargesProvincialTax } from "@/lib/sales-tax";
 import { PageSkeleton } from "@/components/ui";
 
 export const metadata = { title: "Admin: Cash flow" };
@@ -36,7 +36,7 @@ const PARTS = [
 
 /** One payment in the table: what it was for, and where its money went. */
 type TxRow = {
-  id: string; kind: string; ref_id: string; paid_at: string; total_cents: number; price_cents: number; user_fee_cents: number; expert_fee_cents: number; expert_net_cents: number;
+  id: string; user_id: string; kind: string; ref_id: string; paid_at: string; total_cents: number; price_cents: number; user_fee_cents: number; expert_fee_cents: number; expert_net_cents: number;
   refunded_cents: number; learner: string; artist: string; title: string | null; settle_side: string | null; share: number; card: number; kept: number; gstHst: number;
 };
 
@@ -51,13 +51,17 @@ const TX_SHOWS = {
   live: { label: "Live sessions", test: (r: TxRow) => r.kind === "live" },
   refunded: { label: "With a refund", test: (r: TxRow) => r.refunded_cents > 0 },
   settle: { label: "Debts paid back", test: (r: TxRow) => r.kind === "settle" },
+  spots: { label: "Look spots", test: (r: TxRow) => r.kind === "spots" },
+  check: { label: "Tutorial checks", test: (r: TxRow) => r.kind === "check" },
 } as const satisfies Record<string, { label: string; test: (r: TxRow) => boolean }>;
 type TxShow = keyof typeof TX_SHOWS;
 
 const KIND: Record<string, { label: string; tone: string }> = {
-  video: { label: "Tutorial", tone: "bg-blush-100 text-rose-800" },
+  video: { label: "Tutorial", tone: "bg-blush-200 text-rose-800" },
   live: { label: "Live session", tone: "bg-tint-olive text-olive-ink" },
   settle: { label: "Debt paid back", tone: "bg-paper-2 text-ink-2" },
+  spots: { label: "Look spots", tone: "bg-amber-soft text-amber" },
+  check: { label: "Tutorial check", tone: "bg-amber-soft text-amber" },
 };
 
 /** What a payment was for, who paid, and its case file. */
@@ -67,6 +71,10 @@ function TxWhat({ r }: { r: TxRow }) {
     <span className="flex min-w-0 flex-col gap-1">
       {r.kind === "settle" ? (
         <span className="font-semibold text-ink">{r.learner} paid back what they owed</span>
+      ) : r.kind === "spots" || r.kind === "check" ? (
+        <Link href={`/admin/people/${r.user_id}`} className="font-semibold text-ink underline decoration-rose-700/30 underline-offset-4 hover:decoration-rose-700">
+          {r.learner} paid for {r.kind === "spots" ? "look spots" : "a check of a tutorial"}
+        </Link>
       ) : (
         <Link href={`/admin/cases/${r.kind === "live" ? r.ref_id : r.id}`} className="font-semibold text-ink underline decoration-rose-700/30 underline-offset-4 hover:decoration-rose-700">
           {r.kind === "video" ? `“${r.title ?? "A tutorial"}”` : `Session with ${r.artist}`}
@@ -74,7 +82,7 @@ function TxWhat({ r }: { r: TxRow }) {
       )}
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-tag text-ink-2">
         <span className={`rounded-full px-2 py-0.5 font-semibold ${kind.tone}`}>{kind.label}</span>
-        {r.kind === "video" ? `By ${r.artist}, bought by ${r.learner}` : r.kind === "live" ? `Booked by ${r.learner}` : r.settle_side === "learner" ? "A learner" : "An artist"}
+        {r.kind === "video" ? `By ${r.artist}, bought by ${r.learner}` : r.kind === "live" ? `Booked by ${r.learner}` : r.kind === "spots" || r.kind === "check" ? "An artist" : r.settle_side === "learner" ? "A learner" : "An artist"}
       </span>
     </span>
   );
@@ -136,14 +144,16 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
   const top = Math.max(1, ...byMonth.map((x) => x.f.collected));
 
   const rows: TxRow[] = (await all<{
-    id: string; kind: string; ref_id: string; paid_at: string; total_cents: number; price_cents: number; user_fee_cents: number; expert_fee_cents: number; expert_net_cents: number;
-    refunded_cents: number; learner: string; artist: string; title: string | null; share: number | null; settle_side: string | null; tax_cents: number; tax_back: number | null; fee_tax: number | null;
+    id: string; user_id: string; kind: string; ref_id: string; paid_at: string; total_cents: number; price_cents: number; user_fee_cents: number; expert_fee_cents: number; expert_net_cents: number;
+    refunded_cents: number; learner: string; artist: string; title: string | null; share: number | null; settle_side: string | null; tax_cents: number; tax_artist_cents: number;
+    tax_back: number | null; fee_tax: number | null; charge_tax: number | null;
   }>(
-    `SELECT p.id, p.kind, p.ref_id, p.paid_at, p.total_cents, p.price_cents, p.user_fee_cents, p.expert_fee_cents, p.expert_net_cents, p.refunded_cents, p.settle_side,
-            lu.name AS learner, au.name AS artist, l.title, p.tax_cents,
+    `SELECT p.id, p.user_id, p.kind, p.ref_id, p.paid_at, p.total_cents, p.price_cents, p.user_fee_cents, p.expert_fee_cents, p.expert_net_cents, p.refunded_cents, p.settle_side,
+            lu.name AS learner, au.name AS artist, l.title, p.tax_cents, p.tax_artist_cents,
             (SELECT SUM(amount_cents) FROM ledger WHERE payment_id = p.id AND type IN ('earning','reversal')) AS share,
             (SELECT SUM(tax_cents) FROM refunds WHERE payment_id = p.id) AS tax_back,
-            (SELECT -SUM(amount_cents) FROM ledger WHERE payment_id = p.id AND charge_key LIKE 'gst-fee:%') AS fee_tax
+            (SELECT -SUM(amount_cents) FROM ledger WHERE payment_id = p.id AND charge_key LIKE 'gst-fee:%') AS fee_tax,
+            (SELECT -SUM(amount_cents) FROM ledger WHERE payment_id = p.id AND charge_key LIKE 'gst-charge:%') AS charge_tax
        FROM payments p JOIN users lu ON lu.id = p.user_id LEFT JOIN users au ON au.id = p.expert_id
        LEFT JOIN looks l ON p.kind = 'video' AND l.id = p.ref_id
       WHERE p.status IN ('paid','refunded') AND p.paid_at >= ? AND p.paid_at < ?
@@ -151,10 +161,18 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
     iso(from),
     iso(to),
   )).map((r) => {
-    const card = r.kind === "settle" ? r.total_cents - r.price_cents : r.total_cents - r.tax_cents - r.user_fee_cents - r.expert_fee_cents - r.expert_net_cents;
+    // A registered artist's own GST/HST is in what the learner paid and in the artist's share (their earning), not the card's.
+    // Look spots: the card fee on top (what's paid less their price and the GST/HST on it).
+    const card =
+      r.kind === "settle"
+        ? r.total_cents - r.price_cents
+        : r.kind === "spots" || r.kind === "check"
+          ? r.total_cents - r.price_cents - r.tax_cents
+          : r.total_cents - r.tax_cents - r.tax_artist_cents - r.user_fee_cents - r.expert_fee_cents - r.expert_net_cents;
     const share = r.share ?? 0;
-    // GST/HST, as cash-figures counts it: the learner's less refunds, and on our fees while the sale stands.
-    const gstHst = Number(r.tax_cents) - Number(r.tax_back ?? 0) + (share > 0 ? Number(r.fee_tax ?? 0) : 0);
+    // GST/HST, as cash-figures counts it: the learner's less refunds, on our fees while the sale stands, and on the
+    // artist's cancellation or no-show fee for it.
+    const gstHst = Number(r.tax_cents) - Number(r.tax_back ?? 0) + (share > 0 ? Number(r.fee_tax ?? 0) : 0) + Number(r.charge_tax ?? 0);
     return { ...r, card, share, gstHst, kept: r.total_cents - card - r.refunded_cents - share - gstHst };
   });
   const txShow: TxShow = typeof sp.show === "string" && Object.hasOwn(TX_SHOWS, sp.show) ? (sp.show as TxShow) : "all";
@@ -172,10 +190,13 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
     { total: 0, card: 0, share: 0, refunded: 0, kept: 0, gstHst: 0 },
   );
 
-  // GST/HST shows once Blurbule charges it, or once there's some in what's shown.
-  const taxShown = chargesGstHst() || f.gstHst !== 0 || byMonth.some((x) => x.f.gstHst !== 0) || rows.some((r) => r.gstHst !== 0);
-  const shownParts = PARTS.filter((p) => p.key !== "gstHst" || taxShown);
-  const txParts = TX_PARTS.filter((p) => p.key !== "gstHst" || taxShown);
+  // GST/HST shows once Blurbule charges it, or once there's some in what's shown. With Quebec's QST or a provincial
+  // sales tax in it too (lib/sales-tax.ts PROVINCIAL_TAX), it's called sales tax: Tax reports splits it.
+  const taxShown = chargesGstHst() || chargesProvincialTax() || f.gstHst !== 0 || byMonth.some((x) => x.f.gstHst !== 0) || rows.some((r) => r.gstHst !== 0);
+  const withPtax = chargesProvincialTax() || !!(await one("SELECT 1 FROM payments WHERE ptax_cents > 0 LIMIT 1"));
+  const taxWord = withPtax ? "Sales tax" : "GST/HST";
+  const shownParts = PARTS.filter((p) => p.key !== "gstHst" || taxShown).map((p) => ({ ...p, label: p.key === "gstHst" ? taxWord : p.label }));
+  const txParts = TX_PARTS.filter((p) => p.key !== "gstHst" || taxShown).map((p) => ({ ...p, label: p.key === "gstHst" ? taxWord : p.label }));
   const parts = { artists: Math.max(0, f.artists), card: f.card, refunded: f.refunded, kept: Math.max(0, f.kept), gstHst: Math.max(0, f.gstHst) };
   const whole = Math.max(1, parts.artists + parts.card + parts.refunded + parts.kept + parts.gstHst);
   const day = (s: string) => formatInZone(s, tz, { month: "short", day: "numeric", year: "numeric" });
@@ -212,12 +233,20 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
       <Stats
         label="Money in and out"
         items={[
-          { label: "Collected", value: formatUsd(f.collected), note: `${f.sales === 1 ? "1 sale or session" : `${f.sales} sales and sessions`}${f.debts ? `, plus ${formatUsd(f.debts)} of debts paid back` : ""}` },
+          { label: "Collected", value: formatUsd(f.collected), note: `${f.sales === 1 ? "1 sale or session" : `${f.sales} sales and sessions`}${f.debts ? `, plus ${formatUsd(f.debts)} of debts paid back` : ""}${f.spots ? `${f.debts ? " and" : ", plus"} ${formatUsd(f.spots)} for look spots (${f.spotsN} payment${f.spotsN === 1 ? "" : "s"})` : ""}${f.checks ? `${f.debts || f.spots ? " and" : ", plus"} ${formatUsd(f.checks)} for tutorial checks (${f.checksN} payment${f.checksN === 1 ? "" : "s"})` : ""}` },
           { label: "Card processing", value: formatUsd(f.card), note: `Estimated: ${CARD_RATE} a payment. Stripe keeps its fees even on refunds` },
           { label: "Artists’ share", value: signed(f.artists), note: `Earned, less what was taken back` },
           { label: "Paid out to artists", value: formatUsd(f.payouts), note: `${f.payoutsN} Wise transfer${f.payoutsN === 1 ? "" : "s"}, ${formatUsd(f.payoutFees)} in fees paid by artists` },
           ...(taxShown
-            ? [{ label: "GST/HST", value: signed(f.gstHst), note: "Charged to learners in Canada and on our fees to artists there, less refunds. Owed to the Canada Revenue Agency" }]
+            ? [
+                {
+                  label: taxWord,
+                  value: signed(f.gstHst),
+                  note: withPtax
+                    ? "GST/HST, QST and provincial sales tax charged to learners in Canada, and GST/HST on our fees to artists there, less refunds. Owed to the Canada Revenue Agency and the provinces: Tax reports splits it"
+                    : "Charged to learners in Canada and on our fees to artists there, less refunds. Owed to the Canada Revenue Agency",
+                },
+              ]
             : []),
         ]}
       />
@@ -226,7 +255,7 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
         <h3 id="split-h" className="display display-4 text-ink">
           Where the money went
         </h3>
-        {f.collected + f.debts === 0 ? (
+        {f.collected + f.debts + f.spots + f.checks === 0 ? (
           <p className="mt-4 border-y border-line py-5 text-small text-ink-2">Nothing came in {PERIODS[period].toLowerCase()}.</p>
         ) : (
           <>
@@ -267,16 +296,19 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
             </div>
           ))}
         </div>
-        <div className="mt-2 flex gap-2 text-center text-[12px] text-ink-2" aria-hidden>
+        {/* Under each bar, in columns as wide as the bars': three letters, centred, a widest name like "May" spilling a pixel or
+            two into the gap; when the row is narrower than 20rem (a 320px phone) three letters would touch, so one letter. */}
+        <div className="@container mt-2 flex gap-2 text-[12px] text-ink-2" aria-hidden>
           {byMonth.map(({ m }) => (
-            <span key={m.toISODate()} className="flex-1">
-              {m.toFormat("LLL")}
+            <span key={m.toISODate()} className="flex min-w-0 flex-1 justify-center whitespace-nowrap">
+              <span className="@min-[20rem]:hidden">{m.toFormat("LLLLL")}</span>
+              <span className="@max-[20rem]:hidden">{m.toFormat("LLL")}</span>
             </span>
           ))}
         </div>
         <details className="mt-4">
           <summary className="inline-flex min-h-11 cursor-pointer items-center text-small font-semibold text-rose-700">Show the months as a table</summary>
-          <div className="card mt-3 overflow-x-auto">
+          <div className="relative card mt-3 overflow-x-auto">
             <table className="w-full min-w-[40rem] border-separate border-spacing-0 text-small">
               <thead className="text-left text-label text-ink-2 [&_th]:border-b [&_th]:border-line">
                 <tr>
@@ -367,7 +399,7 @@ async function CashFlow({ searchParams }: { searchParams: PageProps<"/admin/cash
               role="region"
               aria-label="Table of payments, scrolls sideways"
               tabIndex={0}
-              className="card mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block"
+              className="relative card scroll-shadows-x mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block"
             >
               <table className="w-max min-w-full border-separate border-spacing-0 text-small">
                 <thead className="text-left align-bottom text-label text-ink-2">

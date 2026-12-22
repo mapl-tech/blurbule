@@ -24,8 +24,8 @@ export function ShareFace({ to, photo, next = null }: { to: Side; photo: string 
         {src && (
           <figure className="mt-8 flex items-center gap-4">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={src} srcSet={photoSrcSet(src)} sizes="96px" alt="Your face photo" className="aspect-[4/5] w-24 shrink-0 rounded-[12px] bg-blush-100 object-cover" />
-            <figcaption className="text-small text-ink-2">Your face photo, from your {from} profile. Only you and a few of our staff can open it.</figcaption>
+            <img src={src} srcSet={photoSrcSet(src)} sizes="96px" alt="Your face photo" className="aspect-[3/4] w-24 shrink-0 rounded-[12px] bg-blush-100 object-cover" />
+            <figcaption className="text-small text-ink-2">Your face photo, from your {from} profile. {to === "artist" ? "Learners and other artists" : "Artists and other learners"} never see it.</figcaption>
           </figure>
         )}
         <form action={shareFacePhoto.bind(null, to)} className="mt-8">

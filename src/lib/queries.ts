@@ -79,6 +79,10 @@ export async function deleteFace(userId: string) {
     userId,
   );
   await run("DELETE FROM face_profiles WHERE user_id = ?", userId);
+  // The match scores worked out from it go too: their own matches as a learner, and others' notices about them as an
+  // artist. Here, so every way a face is deleted does it, the 2-year rule's included (lib/cleanup.ts; logic audit,
+  // 2026-12-18; privacy policy: everything "worked out from" a face photo is kept no longer than it).
+  await run("DELETE FROM notifications WHERE kind = 'new_match' AND (user_id = ? OR expert_id = ?)", userId, userId);
   for (const id of new Set(rows.flatMap((p) => [p.photo_front, p.photo_left, p.photo_right]))) await deleteFile(id);
   for (const f of await all<{ id: string }>("SELECT id FROM files WHERE owner_id = ? AND kind = 'bare_photo'", userId)) await deleteFile(f.id);
 }
@@ -139,15 +143,64 @@ export type ExpertCard = {
   full_count: number;
   /** The cheapest tutorial's price. */
   min_price: number | null;
-  /** The artist's top look (verified first, then newest) and its own before and finished photos. The artist's face
-   *  profile photo is private (matching only), so it is never part of a card. */
+  /** The look on the artist's card (CARD_LOOK_ORDER: the full look they starred, else a Verified one, then the newest)
+   *  and its own before and finished photos. The artist's face profile photo is private (matching only), so it is never
+   *  part of a card. */
   cover_look_id: string | null;
   cover_before: string | null;
   cover_after: string | null;
 };
 
 /** How an artist's looks are ordered wherever they're listed: tutorials with the Verified badge first (lib/badge.ts), then the newest. */
-export const VERIFIED_FIRST = `${BADGE_SQL} DESC, l.published_at DESC`;
+// The id last, so two looks published at the same moment always come in the same order (the card, Saved and the deck agree).
+export const VERIFIED_FIRST = `${BADGE_SQL} DESC, l.published_at DESC, l.id`;
+
+/**
+ * Which of an artist's published looks is on their card in learners' decks (and on Saved, and in the match previews):
+ * the full look they starred on their Looks page (the user, 2026-12-20: "the artist will get to pick which look (full
+ * look) they want displayed for the card deck"; expert_profiles.card_look_id), else a full look before a smaller one,
+ * a Verified one first, then the newest. `e` is their expert_profiles row and `l` the look; a star on a look that's no
+ * longer a published full look of theirs is passed over.
+ */
+export const CARD_LOOK_ORDER = `(e.card_look_id IS NOT NULL AND l.id = e.card_look_id AND l.kind = 'full') DESC, (l.kind = 'full') DESC, ${VERIFIED_FIRST}`;
+
+/** How many of an artist's full looks their deck card flips through: the rest are on their page. */
+export const DECK_LOOKS_MAX = 6;
+
+/** One of the looks on an artist's deck card. */
+export type DeckLook = { id: string; title: string; photo_before: string | null; photo_front: string | null };
+
+/**
+ * Each artist's published full looks for their card in the decks, in CARD_LOOK_ORDER (the one they starred first), at
+ * most DECK_LOOKS_MAX each: learners tap through them on the card (the user, 2026-12-20: "i like this", of tapping
+ * through the artist's other full looks on the same card, the starred look first, with small dots showing how many,
+ * Save and Pass still for the artist; components/DeckLooks.tsx).
+ */
+export async function deckLooks(expertIds: string[]): Promise<Map<string, DeckLook[]>> {
+  const by = new Map<string, DeckLook[]>();
+  if (expertIds.length === 0) return by;
+  const rows = await all<DeckLook & { expert_id: string }>(
+    `SELECT l.expert_id, l.id, l.title, l.photo_before, l.photo_front
+       FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id
+      WHERE l.expert_id IN (${expertIds.map(() => "?").join(", ")}) AND l.status = 'published' AND l.kind = 'full'
+      ORDER BY l.expert_id, ${CARD_LOOK_ORDER}`,
+    ...expertIds,
+  );
+  for (const { expert_id, ...look } of rows) {
+    const list = by.get(expert_id) ?? [];
+    if (list.length < DECK_LOOKS_MAX) list.push(look);
+    by.set(expert_id, list);
+  }
+  return by;
+}
+
+/**
+ * The looks a learner favourited (actions/favorites.ts), by id: their hearts show only on the artist's page (the user,
+ * 2026-12-20: "remove top right heart from card deck - should only be on artist page looks").
+ */
+export async function favoriteLooks(userId: string): Promise<Set<string>> {
+  return new Set((await all<{ look_id: string }>("SELECT look_id FROM look_favorites WHERE user_id = ?", userId)).map((r) => r.look_id));
+}
 
 /** A look on sale live: published, offered live with a length and price. */
 export const LIVE_LOOK = "l.status = 'published' AND l.sell_live = 1 AND l.live_minutes IS NOT NULL AND l.live_price_cents IS NOT NULL";
@@ -168,11 +221,23 @@ const EXPERT_CARD_SQL = `
     JOIN expert_profiles e ON e.user_id = u.id
     JOIN face_profiles f ON f.user_id = u.id AND f.side = 'artist'
     LEFT JOIN looks cl ON cl.id = (SELECT l.id FROM looks l WHERE l.expert_id = u.id AND l.status = 'published'
-                                    ORDER BY (l.kind = 'full') DESC, ${VERIFIED_FIRST} LIMIT 1)
+                                    ORDER BY ${CARD_LOOK_ORDER} LIMIT 1)
    WHERE u.artist_since IS NOT NULL`;
 
-/** Only artists learners can see: one who missed a session is hidden (bookings.hideArtist) until our team shows them again. */
-const VISIBLE = " AND e.hidden_at IS NULL";
+/**
+ * Only artists learners can see: one who missed a session is hidden (bookings.hideArtist) until our team shows them
+ * again, and one whose tax information isn't in sells nothing until it is (the user, 2026-12-15: "tutorials stop
+ * selling"; live bookings already waited for it), so learners don't find them meanwhile.
+ */
+const VISIBLE = ` AND e.hidden_at IS NULL AND ${TAX_GIVEN("e")}`;
+
+/** Whether learners can see an artist and buy from them (VISIBLE): not hidden, and their tax information in. */
+export const artistShown = async (expertId: string) =>
+  !!await one(`SELECT 1 FROM expert_profiles e WHERE e.user_id = ?${VISIBLE}`, expertId);
+
+/** Their tax information isn't in, so learners can't find or buy anything of theirs yet (VISIBLE). */
+export const awaitingTaxInfo = async (expertId: string) =>
+  !await one(`SELECT 1 FROM expert_profiles e WHERE e.user_id = ? AND ${TAX_GIVEN("e")}`, expertId);
 
 type ExpertRow = Omit<ExpertCard, "specialties"> & { specialties: string; features: string; measurements: string | null };
 
@@ -233,7 +298,9 @@ export async function getPicks(userId: string): Promise<Map<string, PickChoice>>
 /**
  * The artists a learner saved or passed, scored against their face today and in match order. Kept even if they have
  * since dropped below the shortlist (a changed face profile): the learner chose them. Artists with no published look
- * left are left out, as everywhere else.
+ * left are left out, as everywhere else. Each shows the look that was on their card when the learner saved or passed
+ * them, while it's on sale (actions/picks.ts; the user, 2026-12-20: "it should be the with the photos the learner swiped
+ * on"), else their card look (CARD_LOOK_ORDER).
  */
 export async function pickedArtists(learner: FaceProfileForMatch | null, userId: string, choice: PickChoice): Promise<Match[]> {
   const rows = await all<ExpertRow>(
@@ -241,6 +308,21 @@ export async function pickedArtists(learner: FaceProfileForMatch | null, userId:
     userId,
     choice,
   );
+  const swiped = new Map(
+    (
+      await all<{ expert_id: string; id: string; photo_before: string | null; photo_front: string | null }>(
+        `SELECT a.expert_id, l.id, l.photo_before, l.photo_front
+           FROM artist_picks a JOIN looks l ON l.id = a.look_id AND l.expert_id = a.expert_id AND l.status = 'published'
+          WHERE a.user_id = ? AND a.choice = ?`,
+        userId,
+        choice,
+      )
+    ).map((l) => [l.expert_id, l]),
+  );
+  for (const r of rows) {
+    const l = swiped.get(r.id);
+    if (l) Object.assign(r, { cover_look_id: l.id, cover_before: l.photo_before, cover_after: l.photo_front });
+  }
   // Kept even with only partial looks left on sale: the learner chose them.
   if (learner) return scored(learner, rows, userId, false);
   // No face profile (deleted): no scores to give, so the artists are listed by name.
@@ -300,6 +382,14 @@ export type Look = {
   /** Hidden by our team until it shows it again (lib/admin-moderate.ts hideListing), and why. Buyers keep it. */
   hidden_at: string | null;
   hidden_note: string | null;
+  /** Its artist deleted it after learners bought or booked it (lib/look-spots.ts removeLook): gone from their studio, kept for those learners. */
+  deleted_at: string | null;
+  /** Hidden until its artist's look spots are paid for (lib/look-spots.ts), and whether it was on sale before. */
+  unpaid_at: string | null;
+  unpaid_published: number;
+  /** Our team took the Verified badge off this video (lib/admin-moderate.ts removeBadge): when, and which video. */
+  badge_removed_at: string | null;
+  badge_removed_video: string | null;
 };
 
 export type ReviewStatus = "waiting" | "verified" | "changes";

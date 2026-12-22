@@ -1,15 +1,14 @@
 import "server-only";
-import { BADGE_AT_SQL, BADGE_SQL } from "./badge";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cacheLife, cacheTag } from "next/cache";
 import { DateTime } from "luxon";
 import { all, newId, nowIso, one, run } from "./db";
 import { TEAM_ZONE } from "./zones";
-import { parseBody, parseFrontMatter, readingTime, smartQuotes } from "./blog-markdown";
+import { excerpt, parseBody, parseFrontMatter, readingTime, smartQuotes } from "./blog-markdown";
 
-// The blog. Every post starts as a draft, from the articles in src/content/blog or from the monthly round-up of newly
-// verified tutorials, and goes out only once someone at Blurbule has read and approved it. Approved posts are queued
+// The blog. Every post starts as a draft, from the articles in src/content/blog (the monthly round-up of newly verified
+// tutorials stopped, the user, 2026-12-17), and goes out only once someone at Blurbule has read and approved it. Approved posts are queued
 // one a week, or published straight away; a post is public once its time has come.
 
 /** The cache tag on everything the public blog reads: approving, editing or withdrawing a post refreshes it. */
@@ -32,7 +31,13 @@ export type PostRow = {
   updated_at: string;
 };
 
-export type PostListing = { slug: string; title: string; summary: string; publishAt: string; minutes: string };
+export type PostListing = {
+  slug: string; title: string; summary: string; publishAt: string; minutes: string;
+  /** The post's opening words, ending in "…", for the blog's list. */
+  excerpt: string;
+  /** A longer opening, for the newest post, which leads the list across its full width. */
+  lead: string;
+};
 
 /** Approved, and its time has come. Takes the time now as its one parameter. */
 const LIVE = "status = 'scheduled' AND publish_at <= ?";
@@ -48,13 +53,18 @@ export async function livePosts(): Promise<PostListing[]> {
   return (await all<Pick<PostRow, "slug" | "title" | "summary" | "body" | "publish_at">>(
     `SELECT slug, title, summary, body, publish_at FROM blog_posts WHERE ${LIVE} ORDER BY publish_at DESC`,
     nowIso(),
-  )).map((p) => ({
-    slug: p.slug,
-    title: smartQuotes(p.title),
-    summary: smartQuotes(p.summary),
-    publishAt: p.publish_at!,
-    minutes: readingTime(parseBody(p.body).words),
-  }));
+  )).map((p) => {
+    const body = parseBody(p.body);
+    return {
+      slug: p.slug,
+      title: smartQuotes(p.title),
+      summary: smartQuotes(p.summary),
+      publishAt: p.publish_at!,
+      minutes: readingTime(body.words),
+      excerpt: excerpt(body.blocks),
+      lead: excerpt(body.blocks, 520),
+    };
+  });
 }
 
 /** One post anyone can read, or null when there's no such post or it isn't out yet. */
@@ -66,9 +76,9 @@ export async function livePost(slug: string): Promise<PostRow | null> {
   return post ? { ...post, title: smartQuotes(post.title), summary: smartQuotes(post.summary) } : null;
 }
 
-const POST_DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: TEAM_ZONE });
+const POST_DATE = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: TEAM_ZONE });
 
-/** "15 December 2026", on our own clock (Eastern). Plain Intl, which never reads the clock, so the blog's pages can be prerendered. */
+/** "December 15, 2026" (month first, as emails and notices have it: the user, 2026-12-18), on our own clock (Eastern). Plain Intl, which never reads the clock, so the blog's pages can be prerendered. */
 export const postDate = (iso: string) => POST_DATE.format(new Date(iso));
 
 const CONTENT = join(process.cwd(), "src", "content", "blog");
@@ -110,46 +120,4 @@ export async function nextSlot(now = new Date()): Promise<string> {
   let slot = after.startOf("day").set({ hour: SLOT.hour }).plus({ days: (SLOT.weekday - after.weekday + 7) % 7 });
   if (slot <= after) slot = slot.plus({ weeks: 1 });
   return slot.toJSDate().toISOString();
-}
-
-/**
- * On or after the 1st of each month: a draft round-up of the tutorials that earned the Verified badge last month
- * (lib/badge.ts), to be read and approved like any post. Once a month, and only when there are at least three, so it's
- * worth reading.
- */
-export async function draftMonthlyRoundup(now = new Date()): Promise<string | null> {
-  const thisMonth = DateTime.fromJSDate(now, { zone: TEAM_ZONE }).startOf("month");
-  const last = thisMonth.minus({ months: 1 });
-  const slug = `new-on-blurbule-${last.toFormat("yyyy-LL")}`;
-  // Drafted before the rename (2026-12-11), a month's round-up had the old name in its address: still only one a month.
-  if (await one("SELECT 1 FROM blog_posts WHERE slug IN (?, ?)", slug, `new-on-makemeup-${last.toFormat("yyyy-LL")}`)) return null;
-  const looks = await all<{ id: string; title: string; kind: string; artist: string }>(
-    `SELECT l.id, l.title, l.kind, u.display_name AS artist
-       FROM looks l JOIN users u ON u.id = l.expert_id JOIN expert_profiles e ON e.user_id = l.expert_id
-      WHERE l.status = 'published' AND e.hidden_at IS NULL AND ${BADGE_SQL} AND ${BADGE_AT_SQL} >= ? AND ${BADGE_AT_SQL} < ?
-      ORDER BY ${BADGE_AT_SQL}`,
-    last.toJSDate().toISOString(), thisMonth.toJSDate().toISOString(),
-  );
-  if (looks.length < 3) return null;
-  const month = last.setLocale("en-GB").toFormat("LLLL");
-  const body = [
-    // No claim that our team checked them (the user's choice, 2026-12-11): the Verified badge on each video says that.
-    "Here’s our round-up of the latest tutorials from artists on Blurbule.",
-    "",
-    ...looks.map((l) => `- **[${l.title.replace(/[[\]]/g, "")}](/looks/${l.id})** by ${l.artist}`),
-    "",
-    "## Which one is made for you?",
-    "",
-    "The best tutorial for you depends on your face. [Find your matches](/start) to see the artists who share your skin tone, undertone and features first, or [find your shade](/skin-tone) from a single photo.",
-  ].join("\n");
-  await run(
-    "INSERT INTO blog_posts (id, slug, title, summary, tags, body, source) VALUES (?, ?, ?, ?, ?, ?, 'roundup')",
-    newId(),
-    slug,
-    `Tutorials to try: the ${month} round-up`,
-    "The latest tutorials from Blurbule artists, and how to find the ones made for your face.",
-    JSON.stringify(["New tutorials"]),
-    body,
-  );
-  return slug;
 }

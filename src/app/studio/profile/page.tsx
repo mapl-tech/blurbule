@@ -20,16 +20,17 @@ async function Profile({ searchParams }: { searchParams: PageProps<"/studio/prof
     <div className="container-page max-w-[760px] pt-8 md:pt-14">
       {sp.welcome && (
         <p className="notice notice-success mb-8" role="status">
-          Face profile saved. Now tell learners who&apos;s behind the brush.
+          Face profile saved. Now tell learners who’s behind the brush.
         </p>
       )}
       <header>
         <h1 className="display display-2 text-ink">Your artist profile</h1>
-        <p className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-base">
-          <Link href={`/experts/${user.id}`} className="link">
+        {/* Finger-sized targets on a phone (44px tall), as the dashboard's links (design review, 2026-12-19). */}
+        <p className="mt-2 flex flex-wrap gap-x-6 text-base">
+          <Link href={`/experts/${user.id}`} className="link inline-flex min-h-11 items-center">
             See your profile as learners do
           </Link>
-          <Link href="/studio/onboarding?retake=1" className="link">
+          <Link href="/studio/onboarding?retake=1" className="link inline-flex min-h-11 items-center">
             Update your face profile
           </Link>
         </p>

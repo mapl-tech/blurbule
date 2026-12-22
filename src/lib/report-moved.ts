@@ -11,10 +11,15 @@ export const PROBLEM_DISPUTED_SQL = (r: string) =>
 export const PROBLEM_REFUNDED_SQL = (r: string) => `(${r}.status != 'open' AND ${r}.outcome = 'refunded')`;
 /** SQL, true for a learner's report (problem_reports, aliased `r`) that's on the Cases tab now. */
 export const PROBLEM_MOVED_SQL = (r = "r") => `(${PROBLEM_DISPUTED_SQL(r)} OR ${PROBLEM_REFUNDED_SQL(r)})`;
-/** The reporter's latest payment for the tutorial a "Report it" report (reports, aliased `r`) is about. */
+/**
+ * The reporter's payment for the tutorial a "Report it" report (reports, aliased `r`) is about: the one their purchase
+ * stands on, else one not refunded, else the latest. Not just the latest: one paid twice by mistake is later, and
+ * refunded at once (payments.markPaid; logic audit, 2026-12-18).
+ */
 const REPORTER_PAYMENT = (r: string) =>
   `(SELECT xp.id FROM payments xp WHERE xp.user_id = ${r}.reporter_id AND xp.kind = 'video' AND xp.ref_id = ${r}.look_id
-     AND xp.paid_at IS NOT NULL ORDER BY xp.paid_at DESC LIMIT 1)`;
+     AND xp.paid_at IS NOT NULL
+     ORDER BY EXISTS (SELECT 1 FROM purchases xu WHERE xu.payment_id = xp.id) DESC, (xp.status = 'paid') DESC, xp.paid_at DESC LIMIT 1)`;
 export const CONTENT_DISPUTED_SQL = (r: string) =>
   `(${r}.status != 'open' AND EXISTS (SELECT 1 FROM disputes xd WHERE xd.payment_id = ${REPORTER_PAYMENT(r)} AND xd.status != 'warning_closed'))`;
 export const CONTENT_REFUNDED_SQL = (r: string) =>

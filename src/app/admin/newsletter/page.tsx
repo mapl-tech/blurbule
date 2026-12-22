@@ -14,7 +14,9 @@ import {
   issueEmpty,
   issueMonth,
   sendTo,
+  senderLine,
   SOURCE_LABEL,
+  waitingForAddress,
   type Audience,
   type IssueItem,
   type IssueRow,
@@ -75,9 +77,10 @@ async function AdminNewsletter({ searchParams }: { searchParams: PageProps<"/adm
   const admin = await requireUser(["admin"], "/admin/newsletter");
   const sp = await searchParams;
   const zone = adminZone(admin.timezone);
-  // The zone's own short name (EST), which en-GB dates would print as "GMT-5".
-  const when = (iso: string) => `${DateTime.fromISO(iso).setZone(zone).setLocale("en-GB").toFormat("ccc d LLLL 'at' HH:mm")} ${zoneAbbr(zone, iso)}`;
-  const day = (iso: string) => DateTime.fromISO(iso).setZone(zone).setLocale("en-GB").toFormat("d LLL yyyy");
+  // The zone's own short name (EST), which these dates would print as "GMT-5".
+  const when = (iso: string) => `${DateTime.fromISO(iso).setZone(zone).setLocale("en-US").toFormat("ccc, LLLL d 'at' h:mm a")} ${zoneAbbr(zone, iso)}`;
+  const day = (iso: string) => DateTime.fromISO(iso).setZone(zone).setLocale("en-US").toFormat("LLL d, yyyy");
+  const now = nowIso();
   const group: Audience = isAudience(sp.for) ? sp.for : "learners";
   const label = AUDIENCE_LABEL[group];
   const q = typeof sp.q === "string" ? sp.q.trim().slice(0, 80) : "";
@@ -207,8 +210,12 @@ async function AdminNewsletter({ searchParams }: { searchParams: PageProps<"/adm
                   </Link>
                   {!issueEmpty(i) && (
                     <form action={approveIssue.bind(null, i.id, "planned", undefined)}>
-                      <button className="btn btn-secondary btn-sm" aria-label={`Approve “${i.subject}” for ${when(i.send_at)}`}>
-                        Approve for {when(i.send_at)}
+                      {/* Its suggested time has passed: approving it sends it within minutes (design review, 2026-12-19). */}
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        aria-label={i.send_at <= now ? `Approve “${i.subject}” and send it now` : `Approve “${i.subject}” for ${when(i.send_at)}`}
+                      >
+                        {i.send_at <= now ? "Approve and send now" : `Approve for ${when(i.send_at)}`}
                       </button>
                     </form>
                   )}
@@ -237,7 +244,9 @@ async function AdminNewsletter({ searchParams }: { searchParams: PageProps<"/adm
                     {i.status === "sending"
                       ? !mail
                         ? "Approved, waiting for an email service: nothing has been sent yet (see Setup below)."
-                        : `Sending: ${i.sent} of ${i.total} sent so far, up to ${DAILY_LIMIT} a day.${i.failed ? ` ${i.failed} couldn’t be sent and will be tried again.` : ""}`
+                        : waitingForAddress()
+                          ? "Approved, waiting for Blurbule’s mailing address: nothing has been sent yet (see Setup below)."
+                          : `Sending: ${i.sent} of ${i.total} sent so far, up to ${DAILY_LIMIT} a day.${i.failed ? ` ${i.failed} couldn’t be sent and will be tried again.` : ""}`
                       : `Approved: goes out ${when(i.send_at)} to ${groupList(i)}`}
                   </p>
                 </div>
@@ -307,7 +316,7 @@ async function AdminNewsletter({ searchParams }: { searchParams: PageProps<"/adm
             ]}
           />
         </div>
-        <div className="card mt-4 overflow-x-auto">
+        <div className="relative card mt-4 overflow-x-auto">
           <table className="w-full text-small">
             <thead className="border-b border-line text-left text-label text-ink-2">
               <tr>
@@ -377,6 +386,11 @@ async function AdminNewsletter({ searchParams }: { searchParams: PageProps<"/adm
               : mail === "log"
                 ? "No email service yet: newsletters are written to the server log instead of sent. Set EMAIL_PROVIDER, its key and EMAIL_FROM."
                 : "No email service yet, so nothing is sent: approved issues wait until one is set up (EMAIL_PROVIDER, its key and EMAIL_FROM)."}
+          </li>
+          <li>
+            {senderLine()
+              ? `Each newsletter ends with “${senderLine()}”, as Canada’s anti-spam law asks.`
+              : "Newsletters can’t go out until Blurbule’s mailing address is set (BUSINESS_ADDRESS): Canada’s anti-spam law asks every newsletter for the sender’s name, a mailing address and a way to get in touch. Approved issues wait until then."}
           </li>
           <li>
             {timer.running

@@ -103,7 +103,7 @@ export async function storeRecord(): Promise<StoreRow[]> {
   const links = await all<LinkRow>(
     `SELECT p.look_id, l.expert_id, l.status AS look_status, p.clean_url, p.submitted_url, p.retailer, p.verify_status, p.created_at
        FROM look_products p JOIN looks l ON l.id = p.look_id
-      WHERE l.removed_at IS NULL AND l.left_at IS NULL`,
+      WHERE l.removed_at IS NULL AND l.left_at IS NULL AND l.deleted_at IS NULL`,
   );
   for (const p of links) {
     const where = storeOf(p.clean_url ?? p.submitted_url);

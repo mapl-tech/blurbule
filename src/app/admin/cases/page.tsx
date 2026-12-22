@@ -4,8 +4,9 @@ import { Suspense } from "react";
 import { requireUser } from "@/lib/auth";
 import { all, one } from "@/lib/db";
 import { formatUsd } from "@/lib/money";
+import { ORDER_SEARCH_SQL } from "@/lib/order-number";
 import { adminCounts } from "@/lib/admin-counts";
-import { refundCases } from "@/lib/admin-refunds";
+import { disputesOfPaymentsToUs, refundCases } from "@/lib/admin-refunds";
 import { casesHref, DisputesTable, RefundsTable, type CasesTab, type DisputesShow, type RefundsShow } from "@/components/admin/RefundsTable";
 import { DateTile, PageIntro, SearchBox, Segmented, Stats } from "@/components/admin/Dash";
 import { PageSkeleton } from "@/components/ui";
@@ -39,10 +40,10 @@ async function AdminCases({ searchParams }: { searchParams: PageProps<"/admin/ca
         `SELECT p.id, p.kind, p.ref_id, p.total_cents, p.refunded_cents, p.status, p.paid_at, lu.name AS learner, au.name AS artist, l.title
            FROM payments p JOIN users lu ON lu.id = p.user_id JOIN users au ON au.id = p.expert_id
            LEFT JOIN looks l ON p.kind = 'video' AND l.id = p.ref_id
-          WHERE p.kind IN ('video','live') AND p.paid_at IS NOT NULL
+          WHERE p.kind IN ('video','live') AND (p.paid_at IS NOT NULL OR p.authorized_at IS NOT NULL)
             AND (instr(lower(lu.name), lower(?1)) > 0 OR instr(lower(lu.email), lower(?1)) > 0 OR instr(lower(au.name), lower(?1)) > 0 OR instr(lower(au.email), lower(?1)) > 0
-                 OR instr(lower(COALESCE(l.title, '')), lower(?1)) > 0 OR p.id = ?1 OR p.ref_id = ?1 OR p.provider_ref = ?1)
-          ORDER BY p.paid_at DESC LIMIT 30`,
+                 OR instr(lower(COALESCE(l.title, '')), lower(?1)) > 0 OR p.ref_id = ?1 OR ${ORDER_SEARCH_SQL("p")})
+          ORDER BY COALESCE(p.paid_at, p.authorized_at) DESC LIMIT 30`,
         q,
       )
     : [];
@@ -51,16 +52,26 @@ async function AdminCases({ searchParams }: { searchParams: PageProps<"/admin/ca
   // refunds we made without a bank are kept apart (the user, 2026-12-13); a refunded sale that was disputed too is a
   // dispute. Disputes waiting for our team come first, then the latest.
   const everything = await refundCases("all");
-  const owedTotal = everything.cases.reduce((s, x) => s + x.owed.cents, 0);
+  // Payments made to Blurbule itself that a bank disputed (an artist's look spots, our check or what they owed; a
+  // learner's what they owed): no sale in them, so listed under the table, and counted with the bank disputes.
+  const toUs = await disputesOfPaymentsToUs();
+  const toUsOwed = toUs.filter((o) => o.owedCents > 0);
+  const owedTotal = everything.cases.reduce((s, x) => s + x.owed.cents, 0) + toUsOwed.reduce((s, o) => s + o.owedCents, 0);
+  const owedCount = everything.counts.owed + toUsOwed.length;
   const isOwed = (c: (typeof everything.cases)[number]) => c.owed.cents > 0;
   const disputeCases = everything.cases
     .filter((c) => c.dispute)
     .sort((a, b) => Number(b.dispute!.needsYou.length > 0) - Number(a.dispute!.needsYou.length > 0));
   const refundOnly = everything.cases.filter((c) => !c.dispute);
-  const dCounts = { all: disputeCases.length, waiting: disputeCases.filter((c) => c.dispute!.needsYou.length > 0).length, owed: disputeCases.filter(isOwed).length };
+  const dCounts = {
+    all: disputeCases.length + toUs.length,
+    waiting: disputeCases.filter((c) => c.dispute!.needsYou.length > 0).length + toUs.filter((o) => o.needsYou).length,
+    owed: disputeCases.filter(isOwed).length + toUsOwed.length,
+  };
   const rCounts = { all: refundOnly.length, owed: refundOnly.filter(isOwed).length };
   const dShown = dShow === "waiting" ? disputeCases.filter((c) => c.dispute!.needsYou.length > 0) : dShow === "owed" ? disputeCases.filter(isOwed) : disputeCases;
   const rShown = rShow === "owed" ? refundOnly.filter(isOwed) : refundOnly;
+  const toUsShown = dShow === "waiting" ? toUs.filter((o) => o.needsYou) : dShow === "owed" ? toUsOwed : toUs;
   const params = { q, tab, d: dShow, r: rShow };
   // "Owed to us" opens the tab with something owed on it, disputes first.
   const owedTab: CasesTab = dCounts.owed || !rCounts.owed ? "disputes" : "refunds";
@@ -94,7 +105,7 @@ async function AdminCases({ searchParams }: { searchParams: PageProps<"/admin/ca
           {
             label: "Owed to us",
             value: formatUsd(owedTotal),
-            note: owedTotal ? `On ${everything.counts.owed} case${everything.counts.owed === 1 ? "" : "s"}` : "Nothing owed",
+            note: owedTotal ? `On ${owedCount} case${owedCount === 1 ? "" : "s"}` : "Nothing owed",
             tone: owedTotal ? "warn" : "plain",
             href: owedTotal ? casesHref(params, { tab: owedTab, d: "owed", r: "owed" }, "cases") : undefined,
           },
@@ -141,7 +152,7 @@ async function AdminCases({ searchParams }: { searchParams: PageProps<"/admin/ca
           ]}
         />
         {tab === "disputes" ? (
-          <DisputesTable cases={dShown} counts={dCounts} show={dShow} params={params} tz={tz} />
+          <DisputesTable cases={dShown} toUs={toUsShown} counts={dCounts} show={dShow} params={params} tz={tz} />
         ) : (
           <RefundsTable cases={rShown} counts={rCounts} show={rShow} params={params} tz={tz} />
         )}

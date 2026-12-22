@@ -13,7 +13,6 @@ import { AdminTabs, AdminTabsFallback, type AdminTabCounts } from "@/components/
 export default function AdminLayout({ children }: LayoutProps<"/admin">) {
   return (
     <div data-admin-shell className="admin-shell">
-      <h1 className="sr-only">Blurbule admin</h1>
       {/* The counts need who's asking and the database, and which tab is lit isn't known in advance on a page with
           an id in its address (a blog post's), so the plain links stand in until both are. */}
       <Suspense fallback={<AdminTabsFallback />}>

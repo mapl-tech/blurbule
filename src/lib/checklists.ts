@@ -3,10 +3,10 @@ import { all, one, run, newId, nowIso, parseJson } from "./db";
 import {
   CHECKLIST_NOTE_MAX,
   CHECKLIST_VERSION,
-  SESSION_AFTER_CHECKLIST,
-  SESSION_AFTER_RECORDED_CHECKLIST,
-  SESSION_BEFORE_CHECKLIST,
   TUTORIAL_CHECKLIST,
+  sessionAfterChecklist,
+  sessionBeforeChecklist,
+  tutorialChecklist,
   type ChecklistItem,
 } from "./checklist-items";
 import { mailTeamAlert } from "./mails";
@@ -51,13 +51,13 @@ export const tickBeforeUpload = (look: { status: string; held_at: string | null 
 
 /** Ticks off the look's video as it is now (to publish it, or for a look on sale since before checklists began). */
 export async function tickTutorial(lookId: string, artistId: string, ticked: string[]): Promise<Result> {
-  const look = await one<{ expert_id: string; video_file: string | null }>("SELECT expert_id, video_file FROM looks WHERE id = ?", lookId);
+  const look = await one<{ expert_id: string; video_file: string | null; kind: string | null }>("SELECT expert_id, video_file, kind FROM looks WHERE id = ?", lookId);
   if (!look || look.expert_id !== artistId) return { error: "That look isn’t yours." };
   if (!look.video_file) return { error: "Upload your video first." };
   const set = new Set(ticked);
   if (TUTORIAL_CHECKLIST.some((i) => !set.has(i.id))) return { error: "Tick every item: each one has to be true of your video." };
   if (!await tutorialChecked(lookId, look.video_file)) {
-    await insert({ kind: "tutorial", userId: artistId, lookId, videoFile: look.video_file, items: asShown(TUTORIAL_CHECKLIST, set) });
+    await insert({ kind: "tutorial", userId: artistId, lookId, videoFile: look.video_file, items: asShown(tutorialChecklist(look.kind), set) });
   }
   return { ok: true };
 }
@@ -76,7 +76,10 @@ export async function tickForUpload(lookId: string, artistId: string, ticked: st
   if (TUTORIAL_CHECKLIST.some((i) => !set.has(i.id))) {
     return recent ? { ok: true } : { error: "Tick each item of the checklist before you upload your new video." };
   }
-  if (!recent) await insert({ kind: "tutorial", userId: artistId, lookId, items: asShown(TUTORIAL_CHECKLIST, set) });
+  if (!recent) {
+    const look = await one<{ kind: string | null }>("SELECT kind FROM looks WHERE id = ?", lookId);
+    await insert({ kind: "tutorial", userId: artistId, lookId, items: asShown(tutorialChecklist(look?.kind), set) });
+  }
   return { ok: true };
 }
 
@@ -114,8 +117,8 @@ export const allTicked = (ticked: readonly string[]) => {
  * Keeps an artist's ticks for a change to their tutorial on sale, with what changed (`what`, for our team). They count
  * for its video as it is now too, if that wasn't ticked yet (a look on sale since before checklists began).
  */
-export async function keepEditTicks(look: { id: string; video_file: string | null }, userId: string, what: string) {
-  const items = asShown(TUTORIAL_CHECKLIST, new Set(TUTORIAL_CHECKLIST.map((i) => i.id)));
+export async function keepEditTicks(look: { id: string; video_file: string | null; kind?: string | null }, userId: string, what: string) {
+  const items = asShown(tutorialChecklist(look.kind), new Set(TUTORIAL_CHECKLIST.map((i) => i.id)));
   await insert({ kind: "tutorial_edit", userId, lookId: look.id, videoFile: look.video_file, items, note: what });
   if (look.video_file && !await tutorialChecked(look.id, look.video_file)) {
     await insert({ kind: "tutorial", userId, lookId: look.id, videoFile: look.video_file, items });
@@ -132,6 +135,22 @@ export async function sessionChecklist(bookingId: string, kind: "session_before"
   return row ? { items: parseJson<Ticked[]>(row.items, []), note: row.note, created_at: row.created_at } : null;
 }
 
+/**
+ * The kind of look a live session was booked for, as it was booked (lib/snapshots.ts): its checklists name what the look
+ * covers (checklist-items.ts sessionBeforeChecklist and the rest). Sessions booked before versions were kept use the look
+ * as it is now.
+ */
+export const bookedLookKind = async (bookingId: string) =>
+  (
+    await one<{ kind: string | null }>(
+      `SELECT COALESCE(s.kind, l.kind) AS kind FROM bookings b
+         LEFT JOIN look_snapshots s ON s.id = b.snapshot_id
+         LEFT JOIN looks l ON l.id = b.look_id
+        WHERE b.id = ?`,
+      bookingId,
+    )
+  )?.kind ?? null;
+
 /** Whether the artist has said they're ready for a session: they can join only then. */
 export const readyToTeach = async (bookingId: string) => !!await one("SELECT 1 FROM checklists WHERE kind = 'session_before' AND booking_id = ?", bookingId);
 
@@ -140,7 +159,8 @@ export async function markReady(bookingId: string, artistId: string): Promise<Re
   const b = await one<{ expert_id: string; status: string }>("SELECT expert_id, status FROM bookings WHERE id = ?", bookingId);
   if (!b || b.expert_id !== artistId) return { error: "That session isn’t yours." };
   if (b.status !== "confirmed") return { error: "This session isn’t going ahead." };
-  await insert({ kind: "session_before", userId: artistId, bookingId, items: asShown(SESSION_BEFORE_CHECKLIST, new Set(SESSION_BEFORE_CHECKLIST.map((i) => i.id))) });
+  const list = sessionBeforeChecklist(await bookedLookKind(bookingId));
+  await insert({ kind: "session_before", userId: artistId, bookingId, items: asShown(list, new Set(list.map((i) => i.id))) });
   return { ok: true };
 }
 
@@ -168,7 +188,7 @@ export async function sendAfterChecklist(bookingId: string, artistId: string, ti
   if (!b || b.expert_id !== artistId) return { error: "That session isn’t yours." };
   if (b.status !== "completed" && b.status !== "no_show_user") return { error: "You can send this once the session is over." };
   // Recorded for a learner who wasn't there (the user, 2026-12-13): no questions to answer.
-  const list = b.status === "no_show_user" ? SESSION_AFTER_RECORDED_CHECKLIST : SESSION_AFTER_CHECKLIST;
+  const list = sessionAfterChecklist(await bookedLookKind(bookingId), b.status === "no_show_user");
   const set = new Set(ticked.filter((id) => list.some((i) => i.id === id)));
   const missed = list.filter((i) => !set.has(i.id));
   const words = note.replace(/\s+/g, " ").trim().slice(0, CHECKLIST_NOTE_MAX);
@@ -205,8 +225,8 @@ export async function sendAfterChecklist(bookingId: string, artistId: string, ti
  */
 export const AFTER_CHECKLIST_REMINDER_HOURS = [24, 72] as const;
 
-/** When the session really ended: its booked end, or later if it ran over (sessionEnd in lib/bookings.ts). */
-const SESSION_ENDED_SQL = (b = "b") => `GREATEST(${b}.ends_at, COALESCE(${b}.expert_seen_at, ''))`;
+/** When the session really ended: when someone ended it by leaving, else its booked end, or later if it ran over (sessionEnd in lib/bookings.ts). */
+const SESSION_ENDED_SQL = (b = "b") => `COALESCE(${b}.ended_at, GREATEST(${b}.ends_at, COALESCE(${b}.expert_seen_at, '')))`;
 
 /** Pay for the session still owed to the artist: what they earned from it, less anything taken back by a refund. */
 const PAY_OWED_SQL = (b = "b") =>

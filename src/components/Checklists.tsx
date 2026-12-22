@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useActionForm } from "./useActionForm";
 import { readyForSession, sendSessionChecklist, tickTutorialChecklist, type ChecklistState } from "@/app/actions/checklists";
-import { CHECKLIST_NOTE_MAX, SESSION_AFTER_CHECKLIST, SESSION_AFTER_RECORDED_CHECKLIST, TUTORIAL_CHECKLIST, type ChecklistItem } from "@/lib/checklist-items";
+import { CHECKLIST_NOTE_MAX, sessionAfterChecklist, tutorialChecklist, type ChecklistItem } from "@/lib/checklist-items";
 
 // The artists' checklists (lib/checklists.ts): their tutorial's video, being ready for a live session, and what they did
 // in it. The items are in lib/checklist-items.ts.
@@ -62,8 +62,11 @@ export function ChecklistBoxes({
   );
 }
 
-/** Ticks off a look's video as it is now: to publish the look, or for a look on sale since before checklists began. */
-export function TutorialChecklistForm({ lookId }: { lookId: string }) {
+/**
+ * Ticks off a look's video as it is now: to publish the look, or for a look on sale since before checklists began.
+ * `kind`: what the look covers, which the checklist names (lib/look-kinds.ts).
+ */
+export function TutorialChecklistForm({ lookId, kind }: { lookId: string; kind?: string | null }) {
   const action = useMemo(() => tickTutorialChecklist.bind(null, lookId), [lookId]);
   const [state, onSubmit, pending] = useActionForm<ChecklistState, FormData>(action, undefined);
   const [ticked, toggle] = useTicks();
@@ -71,7 +74,7 @@ export function TutorialChecklistForm({ lookId }: { lookId: string }) {
     <form onSubmit={onSubmit} className="flex flex-col gap-5">
       <fieldset>
         <legend className="sr-only">Your video</legend>
-        <ChecklistBoxes items={TUTORIAL_CHECKLIST} ticked={ticked} onToggle={toggle} />
+        <ChecklistBoxes items={tutorialChecklist(kind)} ticked={ticked} onToggle={toggle} />
       </fieldset>
       <Status state={state} />
       <button className="btn btn-primary self-start" disabled={pending}>
@@ -100,12 +103,21 @@ export function SessionReadyForm({ bookingId }: { bookingId: string }) {
 }
 
 /** What the artist did in a session, ticked off, with a note on anything they didn't tick. Their pay waits for it. */
-export function SessionAfterForm({ bookingId, recorded = false }: { bookingId: string; recorded?: boolean }) {
+export function SessionAfterForm({
+  bookingId,
+  recorded = false,
+  lookKind = null,
+}: {
+  bookingId: string;
+  recorded?: boolean;
+  /** The kind of look booked, which its 'complete' line names (lib/checklist-items.ts sessionAfterChecklist). */
+  lookKind?: string | null;
+}) {
   const action = useMemo(() => sendSessionChecklist.bind(null, bookingId), [bookingId]);
   const [state, onSubmit, pending] = useActionForm<ChecklistState, FormData>(action, undefined);
   const [ticked, toggle] = useTicks();
   // Recorded for a learner who wasn't there (the user, 2026-12-13): no questions to answer.
-  const items = recorded ? SESSION_AFTER_RECORDED_CHECKLIST : SESSION_AFTER_CHECKLIST;
+  const items = useMemo(() => sessionAfterChecklist(lookKind, recorded), [lookKind, recorded]);
   const missed = items.some((i) => !ticked.has(i.id));
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-6">

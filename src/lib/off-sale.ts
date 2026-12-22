@@ -1,9 +1,18 @@
 import "server-only";
 import { all, one, run, nowIso } from "./db";
-import { releasePayment } from "./payments";
+import { closeCheckouts, releasePayment } from "./payments";
 import { notifyBooking } from "./notifications";
 import { logEvent } from "./events";
 import { LIVE_LOOK } from "./queries";
+
+/**
+ * SQL, true for a booking (unaliased) no artist is confirming this minute (bookings.answerRequest): a claim older than
+ * CONFIRMING_MINUTES has stopped half way. Its parameter: confirmingStale(). Kept here, not in bookings.ts (which
+ * imports this file), so a request leaving sale waits for a confirm under way too (logic audit 2026-12-18, #12).
+ */
+export const NOT_CONFIRMING = "(confirming_at IS NULL OR confirming_at < ?)";
+const CONFIRMING_MINUTES = 2;
+export const confirmingStale = () => new Date(Date.now() - CONFIRMING_MINUTES * 60_000).toISOString();
 
 // ---------------------------------------------------------------------------------------------
 // A look or an artist leaving sale (the user, 2026-12-15: "Decline them, release the money"). When an artist is hidden
@@ -36,10 +45,18 @@ export async function confirmedSessions(scope: OffSaleScope): Promise<number> {
 
 type Waiting = { id: string; payment_id: string | null; expert_id: string; user_id: string; starts_at: string };
 
-/** One request off: declined for the artist, the hold released, the learner told (and the artist, when they didn't do it). */
+/**
+ * One request off: declined for the artist, the hold released, the learner told (and the artist, when they didn't do it).
+ * Not while the artist is confirming it this minute (NOT_CONFIRMING), as a withdraw or the deadline leave it then: the
+ * card is being charged, and declining it too ended in a charge given back and both "declined" and "confirmed" sent
+ * (logic audit 2026-12-18, #12). If that confirm doesn't go through, the next sweep declines it (declineUnbookable).
+ */
 async function declineOne(b: Waiting, reason: OffSaleReason, tellArtist: boolean, actorId: string | null) {
   const off = Number(
-    (await run("UPDATE bookings SET status = 'not_confirmed', declined_reason = ?, cancelled_at = ? WHERE id = ? AND status = 'requested'", reason, nowIso(), b.id)).changes,
+    (await run(
+      `UPDATE bookings SET status = 'not_confirmed', declined_reason = ?, cancelled_at = ? WHERE id = ? AND status = 'requested' AND ${NOT_CONFIRMING}`,
+      reason, nowIso(), b.id, confirmingStale(),
+    )).changes,
   );
   if (!off) return false;
   await logEvent("booking", b.id, "declined_off_sale", actorId, { reason, starts_at: b.starts_at });
@@ -56,12 +73,9 @@ async function declineOne(b: Waiting, reason: OffSaleReason, tellArtist: boolean
  */
 export async function declineWaitingRequests(scope: OffSaleScope, reason: OffSaleReason, opts: { tellArtist?: boolean; actorId?: string | null } = {}) {
   const [where, id] = scoped(scope);
-  // Checkouts under way: the time held for them ends now, and their payment can't be finished (payments.stillPayable).
-  await run(
-    `UPDATE payments SET status = 'expired' WHERE status = 'pending' AND kind = 'live'
-       AND ref_id IN (SELECT id FROM bookings WHERE ${where} AND status = 'pending_payment')`,
-    id,
-  );
+  // Checkouts under way: the time held for them ends now, and their payment can't be finished (payments.stillPayable),
+  // Stripe's form closed too (payments.closeCheckouts).
+  await closeCheckouts(`kind = 'live' AND ref_id IN (SELECT id FROM bookings WHERE ${where} AND status = 'pending_payment')`, id);
   await run(`UPDATE bookings SET status = 'expired' WHERE ${where} AND status = 'pending_payment'`, id);
   let declined = 0;
   for (const b of await all<Waiting>(`SELECT id, payment_id, expert_id, user_id, starts_at FROM bookings WHERE ${where} AND status = 'requested'`, id)) {
@@ -70,13 +84,13 @@ export async function declineWaitingRequests(scope: OffSaleScope, reason: OffSal
   return declined;
 }
 
-/** Tutorial checkouts started and not paid yet, for one look or all of an artist's: they can't be finished now. */
+/**
+ * Tutorial checkouts started and not paid yet, for one look or all of an artist's: they can't be finished now, here or
+ * on Stripe's form (payments.closeCheckouts; logic audit 2026-12-18, #1).
+ */
 export async function closeTutorialCheckouts(scope: OffSaleScope) {
-  if ("lookId" in scope) {
-    await run("UPDATE payments SET status = 'expired' WHERE kind = 'video' AND ref_id = ? AND status = 'pending'", scope.lookId);
-  } else {
-    await run("UPDATE payments SET status = 'expired' WHERE kind = 'video' AND status = 'pending' AND expert_id = ?", scope.artistId);
-  }
+  if ("lookId" in scope) await closeCheckouts("kind = 'video' AND ref_id = ?", scope.lookId);
+  else await closeCheckouts("kind = 'video' AND expert_id = ?", scope.artistId);
 }
 
 /**
@@ -105,7 +119,7 @@ const BOOKABLE_SQL = `
   EXISTS (SELECT 1 FROM expert_profiles e JOIN users ua ON ua.id = e.user_id
            WHERE e.user_id = b.expert_id AND e.live_enabled = 1 AND e.hidden_at IS NULL AND ua.suspended_at IS NULL)
   AND (b.look_id IS NULL OR EXISTS (SELECT 1 FROM looks l WHERE l.id = b.look_id AND ${LIVE_LOOK} AND l.live_minutes > 0 AND l.live_price_cents > 0
-                                     AND l.removed_at IS NULL AND l.held_at IS NULL AND l.hidden_at IS NULL AND l.left_at IS NULL))`;
+                                     AND l.removed_at IS NULL AND l.held_at IS NULL AND l.hidden_at IS NULL AND l.left_at IS NULL AND l.deleted_at IS NULL))`;
 
 /**
  * Requests whose look or artist can't be booked any more, declined as when it left sale: any that came in while it was

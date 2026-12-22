@@ -1099,6 +1099,16 @@
   {
    "name": "charge_key",
    "type": "text"
+  },
+  {
+   "name": "tax_province",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "payout_id",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "look_chapters": [
@@ -1334,6 +1344,11 @@
   {
    "name": "badge_removed_note",
    "type": "text"
+  },
+  {
+   "name": "chapters_video",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "newsletter_deliveries": [
@@ -1758,6 +1773,26 @@
    "name": "expert_tax_province",
    "type": "text",
    "new_in_postgres": true
+  },
+  {
+   "name": "ptax_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "ptax_base_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "ptax_name",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "ptax_rate_ppm",
+   "type": "bigint",
+   "new_in_postgres": true
   }
  ],
  "payout_accounts": [
@@ -1824,6 +1859,16 @@
   {
    "name": "updated_at",
    "type": "text"
+  },
+  {
+   "name": "currency",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "bank_details",
+   "type": "text",
+   "new_in_postgres": true
   }
  ],
  "payouts": [
@@ -1894,6 +1939,21 @@
   {
    "name": "sending_at",
    "type": "text"
+  },
+  {
+   "name": "currency",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "received_amount",
+   "type": "numeric",
+   "new_in_postgres": true
+  },
+  {
+   "name": "rate",
+   "type": "numeric",
+   "new_in_postgres": true
   }
  ],
  "problem_reports": [
@@ -2125,6 +2185,21 @@
   },
   {
    "name": "tax_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "provider_ref",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "artist_tax_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "ptax_cents",
    "type": "bigint",
    "new_in_postgres": true
   }
@@ -2785,6 +2860,110 @@
   },
   {
    "name": "created_at",
+   "type": "text",
+   "new_in_postgres": true
+  }
+ ],
+ "look_spots": [
+  {
+   "name": "id",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "expert_id",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "kind",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "spots",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "cycle_start",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "cycle_end",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "tax_cents",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "tax_province",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "status",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "payment_id",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "charge_key",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "created_at",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "paid_at",
+   "type": "text",
+   "new_in_postgres": true
+  }
+ ],
+ "look_videos": [
+  {
+   "name": "video_file",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "look_id",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "video_seconds",
+   "type": "bigint",
+   "new_in_postgres": true
+  },
+  {
+   "name": "chapters",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "transcript",
+   "type": "text",
+   "new_in_postgres": true
+  },
+  {
+   "name": "replaced_at",
    "type": "text",
    "new_in_postgres": true
   }

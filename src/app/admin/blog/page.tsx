@@ -1,3 +1,4 @@
+import { PageIntro } from "@/components/admin/Dash";
 import Link from "next/link";
 import { Suspense } from "react";
 import { requireUser } from "@/lib/auth";
@@ -24,19 +25,17 @@ async function AdminBlog() {
 
   return (
     <div className="container-page pt-10">
-      <header className="max-w-[44rem]">
-        <p className="lede">
-          Nothing is published until you approve it. Approved posts go out one a week, on Tuesday mornings, in the order you
-          approve them, or straight away if you choose.
-        </p>
-      </header>
+      <PageIntro title="Blog">
+        Nothing is published until you approve it. Approved posts go out one a week, on Tuesday mornings, in the order you
+        approve them, or straight away if you choose.
+      </PageIntro>
 
       <section className="mt-12" aria-labelledby="drafts-h">
         <h2 id="drafts-h" className="display display-4 text-ink">
           Waiting for approval
         </h2>
         {drafts.length === 0 ? (
-          <p className="mt-4 border-y border-line py-5 text-small text-ink-2">No drafts. New articles and the monthly round-up appear here.</p>
+          <p className="mt-4 border-y border-line py-5 text-small text-ink-2">No drafts. New articles appear here.</p>
         ) : (
           <ul role="list" className="mt-4 border-t border-line">
             {drafts.map((p) => {

@@ -7,11 +7,12 @@ import { bookingLabel } from "@/lib/bookings";
 import { knownUndertone, shadesName, toShades } from "@/lib/face";
 import { formatUsd } from "@/lib/money";
 import { expertBalance } from "@/lib/payments";
-import { payoutAccount } from "@/lib/payout-account";
+import { accountWords, bankWords, payoutAccount } from "@/lib/payout-account";
+import { currencyPlural } from "@/lib/payout-routes";
 import { lookKindLabel } from "@/lib/look-kinds";
 import { problemReasonLabel } from "@/lib/problem-reasons";
 import { taxProfile, taxWords } from "@/lib/tax";
-import { parseJson } from "@/lib/db";
+import { one, parseJson } from "@/lib/db";
 import { videoLength } from "@/lib/video";
 import { adminZone, formatInZone, zoneLabel } from "@/lib/zones";
 import { showArtist } from "@/app/actions/admin";
@@ -20,12 +21,14 @@ import { mediaUrl } from "@/lib/media";
 import { isPlaylist } from "@/lib/storage-keys";
 import { StoredVideo } from "@/components/StoredVideo";
 import { BadgeForm, FacePhotoForm, ListingForm, SuspendForm, type ListingChoice } from "@/components/admin/PersonActions";
+import { REMOVE_FOR_EVERYONE } from "@/lib/listing-choices";
 import { Segmented, Stats } from "@/components/admin/Dash";
 import { CheckChip, CheckList } from "@/components/admin/CheckChip";
 import { checklistsSince, sessionChecks, tutorialCheckState, tutorialSaleChecks, verifiedBadgeState, type CheckItem } from "@/lib/admin-checklists";
 import { badgeWords } from "@/components/admin/BadgeChip";
 import { lengthShort } from "@/lib/booking-rules";
 import { cardExpiry } from "@/lib/payment-issues";
+import { FREE_LOOKS, looksWords, spotsOf } from "@/lib/look-spots";
 
 export const metadata = { title: "Admin: Person" };
 
@@ -72,6 +75,7 @@ function Photo({ id, label, alt }: { id: string | null; label: string; alt: stri
       <a href={src} target="_blank" rel="noopener" className="block overflow-hidden rounded-[14px] bg-blush-100 ring-1 ring-line">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={`${src}?w=320`} alt={alt} loading="lazy" className="aspect-[3/4] w-full object-cover" />
+        <span className="sr-only"> (opens in a new tab)</span>
       </a>
       <figcaption className="text-tag text-ink-2">{label}</figcaption>
     </figure>
@@ -207,7 +211,7 @@ const td = "py-3 pr-4 align-top";
 /** A table that scrolls sideways on a narrow screen rather than squeezing. */
 function Table({ head, children }: { head: ReactNode; children: ReactNode }) {
   return (
-    <div className="-mx-5 overflow-x-auto px-5 md:-mx-6 md:px-6">
+    <div className="relative -mx-5 overflow-x-auto px-5 md:-mx-6 md:px-6">
       <table className="w-full min-w-[640px] text-small">
         <thead className="border-b border-line">
           <tr>{head}</tr>
@@ -278,7 +282,7 @@ async function PersonFile({ params, searchParams }: { params: PageProps<"/admin/
 
       <header className="mt-4 flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
         <div className="min-w-0">
-          <h2 className="display display-3 text-ink">{p.deleted ? "Deleted account" : p.name}</h2>
+          <h1 className="display display-3 text-ink">{p.deleted ? "Deleted account" : p.name}</h1>
           <p className="mt-2 text-ink-2">
             {p.deleted ? (
               <>Deleted {day(p.deleted_at, tz) ?? "(date not recorded)"}. Name and email were removed; what they bought, sold and booked is kept for the records.</>
@@ -475,6 +479,11 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
   const account = await payoutAccount(p.id);
   const tax = await taxProfile(p.id);
   const pr = a.profile;
+  // Look spots (lib/look-spots.ts): their first looks are free (one taught both ways counts as 2), and each look above them takes a spot a month.
+  const spots = await spotsOf(p.id);
+  const spotsFree = spots.until
+    ? !!(await one("SELECT 1 FROM look_spots WHERE expert_id = ? AND cycle_end = ? AND kind = 'grace'", p.id, spots.until))
+    : false;
   const up = a.looks.filter((l) => l.status === "published").length;
   const liveUp = a.looks.filter((l) => l.status === "published" && l.sell_live).length;
   // Counted as the People list counts them (isSale): a live session only once it's booked, held or missed by the learner.
@@ -550,12 +559,27 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
                   : "Off",
               ],
               ["Live sessions coming up", String(upcoming)],
-              ["Paid to", account ? `${account.method === "wise" ? "Wise account" : "US bank account"} ending ${account.account_last4}` : "No payout account yet"],
+              [
+                "Paid to",
+                !account
+                  ? "No payout account yet"
+                  : account.method === "local"
+                    ? `${accountWords(account)}${bankWords(account) ? ` (${bankWords(account)})` : ""}, paid by Wise in ${currencyPlural(account.currency)}`
+                    : `${account.method === "wise" ? "Wise account" : "US bank account"} ending ${account.account_last4}`,
+              ],
               ["Tax information", tax ? taxWords(tax, tz) : "Not given yet: payouts and new live bookings wait for it"],
               // Expired, new bookings and publishing pause until a new card is saved (the user, 2026-12-15).
               ["Card on file", pr.card_last4
                 ? `${pr.card_brand ?? "Card"} ending ${pr.card_last4}${pr.card_exp ? `, expires ${pr.card_exp}` : ""}${cardExpiry(pr.card_exp) === "expired" ? ". Expired: new bookings and publishing are paused" : ""}`
                 : "None saved, so they can’t publish looks or be booked"],
+              [
+                "Look spots",
+                `${looksWords(spots.looks)} counted, ${FREE_LOOKS} free` +
+                  (spots.until && spots.paid ? `; ${spots.paid} spot${spots.paid === 1 ? "" : "s"} ${spotsFree ? "free" : "paid"} until ${day(spots.until, tz)}` : "; no spots") +
+                  (spots.owed
+                    ? `. Renewal owed: ${formatUsd(spots.owed.cents + spots.owed.tax_cents)}, ${looksWords(spots.hidden.length)} hidden until it’s paid, deleted after ${day(spots.owed.cycle_end, tz)}`
+                    : ""),
+              ],
               ["Videos uploaded", a.uploads ? `${a.uploads.n} (${(a.uploads.bytes / 1e9).toFixed(2)} GB)` : "0"],
               ["Bio", pr.bio || "Not written"],
             ]}
@@ -595,8 +619,14 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
  * deleted (lib/studio lookTakenSql): they keep watching it, or keep its name and products on their session page.
  */
 function listingChoices(l: ArtistLook): ListingChoice[] {
-  if (l.left_at) return [];
-  if (l.removed_at) return [{ value: "putback", label: "Put it back on sale" }];
+  const legal = l.removable ? [REMOVE_FOR_EVERYONE] : [];
+  return [...ownChoices(l), ...legal];
+}
+
+function ownChoices(l: ArtistLook): ListingChoice[] {
+  if (l.left_at || l.deleted_at) return [];
+  // One taken down while it was off sale until it's fixed goes back to that (moderation.restoreLook).
+  if (l.removed_at) return [{ value: "putback", label: l.held_at ? "Undo the take-down (still off sale until it’s fixed)" : "Put it back on sale" }];
   if (l.held_at) return [{ value: "unhold", label: "Back on sale (fix checked)" }, { value: "takedown", label: "Take it down" }];
   const del = l.taken ? [] : [{ value: "delete" as const, label: "Delete the listing" }];
   if (l.hidden_at) return [{ value: "show", label: "Show it again" }, ...del];
@@ -664,11 +694,17 @@ async function TutorialRow({ l, tz }: { l: ArtistLook; tz: string }) {
         {choices.length ? (
           <ListingForm lookId={l.id} choices={choices} />
         ) : (
-          <Empty>{l.left_at ? "The artist deleted their profile. It stays only for the learners who bought it." : "Nothing to do."}</Empty>
+          <Empty>
+            {l.left_at
+              ? "The artist deleted their profile. It stays only for the learners who bought it."
+              : l.deleted_at
+                ? "The artist deleted this look. It stays only for the learners who bought or booked it."
+                : "Nothing to do."}
+          </Empty>
         )}
-        {l.sold > 0 && !l.left_at ? (
+        {l.sold > 0 && !l.left_at && !l.deleted_at ? (
           <p className="mt-3 text-tag text-ink-2">Bought by {l.sold} learner{l.sold === 1 ? "" : "s"}, so it can’t be deleted: they keep watching it. Take it down instead.</p>
-        ) : l.taken && !l.left_at ? (
+        ) : l.taken && !l.left_at && !l.deleted_at ? (
           <p className="mt-3 text-tag text-ink-2">Booked for a live session, so it can’t be deleted: learners keep its name and products on their session pages. Take it down instead.</p>
         ) : null}
         {l.sell_tutorial && badge.state !== "not" ? (

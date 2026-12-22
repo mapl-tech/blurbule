@@ -34,9 +34,12 @@ function BadgeControl({ b, lookId }: { b: BadgeState; lookId: string }) {
   );
 }
 
+type View = "tutorials" | "sales" | "checks";
+
 type LookRow = {
   id: string; title: string; status: string; kind: string; published_at: string | null; video_file: string | null; video_seconds: number | null;
   left_at: string | null; removed_at: string | null; held_at: string | null; hidden_at: string | null; review_status: string;
+  deleted_at: string | null; unpaid_at: string | null;
   artist_id: string; artist: string; artist_deleted: number; video_at: string | null;
   sales: number; paid_cents: number; sent: number; sent_missed: number; reported: number; due: number; late: number;
 };
@@ -80,6 +83,27 @@ const SALE_FILTERS = {
   late: { label: "Not completed in time", sql: `NOT ${SENT} AND NOT ${REPORTED} AND p.status = 'paid' AND p.paid_at <= ?1 AND p.paid_at >= ?2` },
 } as const;
 type SaleFilter = keyof typeof SALE_FILTERS;
+
+// Tutorial checks artists paid for (lib/look-checks.ts; the user, 2026-12-17). Being paid for, or declined, they're not
+// checks yet. Waiting for us comes first, oldest first: the order to do them in.
+type CheckRow = {
+  id: string; look_id: string; status: string; checks: number; asked_at: string | null; checked_at: string | null; note: string | null;
+  title: string; look_gone: number; artist_id: string; artist: string; artist_deleted: number; total_cents: number | null; checker: string | null;
+};
+const CHECK_SEARCH = "(?3 = '' OR instr(lower(l.title), lower(?3)) > 0 OR instr(lower(u.name), lower(?3)) > 0 OR instr(lower(u.email), lower(?3)) > 0 OR k.id = ?3)";
+const CHECK_FILTERS = {
+  waiting: { label: "Waiting for you", sql: "k.status = 'waiting' AND l.deleted_at IS NULL AND l.left_at IS NULL" },
+  changes: { label: "Changes asked", sql: "k.status = 'changes'" },
+  passed: { label: "Passed", sql: "k.status = 'passed'" },
+  all: { label: "Everything", sql: "TRUE" },
+} as const;
+type CheckFilter = keyof typeof CHECK_FILTERS;
+const CHECK_WORDS: Record<string, { label: string; tone: string }> = {
+  waiting: { label: "Waiting for you", tone: "bg-amber-soft text-amber" },
+  changes: { label: "Changes asked", tone: "bg-paper-2 text-ink-2" },
+  passed: { label: "Passed", tone: "bg-sage-soft text-sage" },
+  closed: { label: "Closed: look deleted", tone: "bg-paper-2 text-ink-2" },
+};
 
 const day = (iso: string | null, tz: string) => (iso ? formatInZone(iso, tz, { month: "short", day: "numeric", year: "numeric" }) : "–");
 
@@ -195,7 +219,7 @@ async function TutorialsView({ rows, tz, since }: { rows: LookRow[]; tz: string;
       </ul>
 
       {/* Wider screens: the table. */}
-      <div role="region" aria-label="Table of uploaded tutorials, scrolls sideways" tabIndex={0} className="card mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
+      <div role="region" aria-label="Table of uploaded tutorials, scrolls sideways" tabIndex={0} className="relative card mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
         <table className="w-full min-w-[68rem] border-separate border-spacing-0 text-small">
           <thead>
             <tr>
@@ -297,7 +321,7 @@ async function SalesView({ rows, tz, since }: { rows: SaleRow[]; tz: string; sin
         ))}
       </ul>
 
-      <div role="region" aria-label="Table of tutorial sales, scrolls sideways" tabIndex={0} className="card mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
+      <div role="region" aria-label="Table of tutorial sales, scrolls sideways" tabIndex={0} className="relative card mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
         <table className="w-full min-w-[64rem] border-separate border-spacing-0 text-small">
           <thead>
             <tr>
@@ -345,6 +369,90 @@ async function SalesView({ rows, tz, since }: { rows: SaleRow[]; tz: string; sin
   );
 }
 
+/** Tutorial checks artists paid for: where each stands, and its page, where it's watched and decided. */
+function ChecksView({ rows, tz }: { rows: CheckRow[]; tz: string }) {
+  const state = (k: CheckRow) => {
+    const w = k.status === "waiting" && k.look_gone ? CHECK_WORDS.closed : (CHECK_WORDS[k.status] ?? CHECK_WORDS.closed);
+    return (
+      <span className="flex flex-col items-start gap-0.5">
+        <span className={`rounded-[10px] px-2.5 py-0.5 text-tag font-semibold ${w.tone}`}>{w.label}</span>
+        {k.checked_at && k.status !== "waiting" && (
+          <span className="text-tag text-ink-2">
+            {day(k.checked_at, tz)}
+            {k.checker ? `, by ${k.checker}` : ""}
+          </span>
+        )}
+      </span>
+    );
+  };
+  const asked = (k: CheckRow) => (
+    <span className="flex flex-col gap-0.5">
+      <span className="text-ink">{day(k.asked_at, tz)}</span>
+      {k.checks > 0 && <span className="text-tag text-ink-2">{k.status === "waiting" ? "Asked again after changes" : k.checks === 1 ? "Checked once" : `Checked ${k.checks} times`}</span>}
+    </span>
+  );
+  const open = (k: CheckRow) => (
+    <Link href={`/admin/tutorials/checks/${k.id}`} className={k.status === "waiting" && !k.look_gone ? "btn btn-primary btn-sm" : "link font-semibold"}>
+      {k.status === "waiting" && !k.look_gone ? "Check it" : "Open"}
+    </Link>
+  );
+  return (
+    <>
+      <ul role="list" className="card mt-4 divide-y divide-line lg:hidden">
+        {rows.map((k) => (
+          <li key={k.id} className="flex flex-col gap-3 p-4 text-small">
+            <div className="min-w-0">
+              <TutorialLink id={k.look_id} title={k.title} />
+              <span className="mt-1 block text-tag text-ink-2">
+                By <PersonLink id={k.artist_id} name={k.artist} deleted={k.artist_deleted} side="artist" />
+              </span>
+            </div>
+            <dl className="grid grid-cols-[minmax(7rem,9rem)_1fr] gap-x-4 gap-y-2.5">
+              <Field label="Asked">{asked(k)}</Field>
+              <Field label="Paid">{k.total_cents !== null ? formatUsd(k.total_cents) : "–"}</Field>
+              <Field label="Where it stands">{state(k)}</Field>
+            </dl>
+            <span className="self-start">{open(k)}</span>
+          </li>
+        ))}
+      </ul>
+
+      <div role="region" aria-label="Table of tutorial checks, scrolls sideways" tabIndex={0} className="relative card mt-4 hidden overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rose-700)] lg:block">
+        <table className="w-full min-w-[56rem] border-separate border-spacing-0 text-small">
+          <thead>
+            <tr>
+              <th scope="col" className={`${th} pl-5`}>Tutorial</th>
+              <th scope="col" className={th}>Artist</th>
+              <th scope="col" className={th}>Asked</th>
+              <th scope="col" className={th}>Paid</th>
+              <th scope="col" className={th}>Where it stands</th>
+              <th scope="col" className={`${th} pr-5`}>
+                <span className="sr-only">Open the check</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((k) => (
+              <tr key={k.id}>
+                <th scope="row" className={`${td} w-[16rem] pl-5 text-left font-normal`}>
+                  <TutorialLink id={k.look_id} title={k.title} />
+                </th>
+                <td className={td}>
+                  <PersonLink id={k.artist_id} name={k.artist} deleted={k.artist_deleted} side="artist" />
+                </td>
+                <td className={`${td} whitespace-nowrap`}>{asked(k)}</td>
+                <td className={`${td} whitespace-nowrap tabular-nums`}>{k.total_cents !== null ? formatUsd(k.total_cents) : "–"}</td>
+                <td className={td}>{state(k)}</td>
+                <td className={`${td} pr-5 text-right whitespace-nowrap`}>{open(k)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
 /** When a sale's REPORT_HOURS to report a problem started, for one still inside them now. */
 const reportWindowStart = () => new Date(Date.now() - REPORT_HOURS * 3_600_000).toISOString();
 
@@ -353,21 +461,22 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
   const tz = adminZone(me.timezone);
   const sp = await searchParams;
   const str = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string) : "");
-  const view: "tutorials" | "sales" = str("view") === "sales" ? "sales" : "tutorials";
-  const filters = view === "sales" ? SALE_FILTERS : LOOK_FILTERS;
-  const show: string = Object.hasOwn(filters, str("show")) ? str("show") : "all";
+  const view: View = str("view") === "sales" ? "sales" : str("view") === "checks" ? "checks" : "tutorials";
+  const filters = view === "sales" ? SALE_FILTERS : view === "checks" ? CHECK_FILTERS : LOOK_FILTERS;
+  const first = view === "checks" ? "waiting" : "all";
+  const show: string = Object.hasOwn(filters, str("show")) ? str("show") : first;
   const q = str("q").trim().slice(0, 100);
   const lookId = view === "sales" ? str("look").slice(0, 64) : "";
   const cut = reportWindowStart();
   const since = await checklistsSince();
   const params = [cut, since, q, lookId] as const;
 
-  const href = (o: { view?: "tutorials" | "sales"; show?: string; q?: string; look?: string }) => {
+  const href = (o: { view?: View; show?: string; q?: string; look?: string }) => {
     const u = new URLSearchParams();
     const v = o.view ?? view;
-    if (v === "sales") u.set("view", "sales");
-    const s = o.show ?? (o.view && o.view !== view ? "all" : show);
-    if (s !== "all") u.set("show", s);
+    if (v !== "tutorials") u.set("view", v);
+    const s = o.show ?? (o.view && o.view !== view ? (v === "checks" ? "waiting" : "all") : show);
+    if (s !== (v === "checks" ? "waiting" : "all")) u.set("show", s);
     const qq = o.q ?? q;
     if (qq) u.set("q", qq);
     const lk = o.look ?? (v === "sales" ? lookId : "");
@@ -393,6 +502,9 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
   ))!;
 
   const lookFrom = `FROM looks l JOIN users u ON u.id = l.expert_id WHERE ${TUTORIAL} AND ${LOOK_SEARCH}`;
+  const checkFrom = `FROM look_checks k JOIN looks l ON l.id = k.look_id JOIN users u ON u.id = k.expert_id
+                    WHERE k.status IN ('waiting','changes','passed','closed') AND ${CHECK_SEARCH}`;
+  const checksWaiting = (await one<{ n: number }>(`SELECT COUNT(*) AS n ${checkFrom.replace(CHECK_SEARCH, "TRUE")} AND ${CHECK_FILTERS.waiting.sql}`))!.n;
   const saleFrom = `FROM payments p JOIN users bu ON bu.id = p.user_id JOIN users se ON se.id = p.expert_id LEFT JOIN looks l ON l.id = p.ref_id
                    WHERE ${SOLD} AND ${SALE_SEARCH}`;
   const counts: Record<string, number> = Object.fromEntries(
@@ -401,7 +513,9 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
         k,
         view === "sales"
           ? (await one<{ n: number }>(`SELECT COUNT(*) AS n ${saleFrom} AND ${f.sql}`, ...params))!.n
-          : (await one<{ n: number }>(`SELECT COUNT(*) AS n ${lookFrom} AND ${f.sql}`, ...params.slice(0, 3)))!.n,
+          : view === "checks"
+            ? (await one<{ n: number }>(`SELECT COUNT(*) AS n ${checkFrom} AND ${f.sql}`, ...params.slice(0, 3)))!.n
+            : (await one<{ n: number }>(`SELECT COUNT(*) AS n ${lookFrom} AND ${f.sql}`, ...params.slice(0, 3)))!.n,
       ]),
     ),
   );
@@ -410,6 +524,7 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
     view === "tutorials"
       ? await all<LookRow>(
           `SELECT l.id, l.title, l.status, l.kind, l.published_at, l.video_file, l.video_seconds, l.left_at, l.removed_at, l.held_at, l.hidden_at, l.review_status,
+                  l.deleted_at, l.unpaid_at,
                   u.id AS artist_id, u.name AS artist, u.password_hash = 'deleted' AS artist_deleted,
                   (SELECT f.created_at FROM files f WHERE f.id = l.video_file) AS video_at,
                   (SELECT COUNT(*) FROM payments p WHERE ${SOLD} AND p.ref_id = l.id) AS sales,
@@ -437,8 +552,22 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
           ...params,
         )
       : [];
+  const checkRows =
+    view === "checks"
+      ? await all<CheckRow>(
+          `SELECT k.id, k.look_id, k.status, k.checks, k.asked_at, k.checked_at, k.note, l.title,
+                  (l.deleted_at IS NOT NULL OR l.left_at IS NOT NULL) AS look_gone,
+                  u.id AS artist_id, u.name AS artist, u.password_hash = 'deleted' AS artist_deleted,
+                  (SELECT p.total_cents FROM payments p WHERE p.id = k.payment_id) AS total_cents,
+                  (SELECT c.name FROM users c WHERE c.id = k.checked_by) AS checker
+             ${checkFrom} AND ${CHECK_FILTERS[show as CheckFilter].sql}
+            ORDER BY CASE WHEN k.status = 'waiting' THEN 0 ELSE 1 END,
+                     CASE WHEN k.status = 'waiting' THEN k.asked_at END ASC, COALESCE(k.checked_at, k.asked_at) DESC LIMIT 300`,
+          ...params.slice(0, 3),
+        )
+      : [];
   const lookTitle = lookId ? ((await one<{ title: string }>("SELECT title FROM looks WHERE id = ?", lookId))?.title ?? "a deleted tutorial") : null;
-  const rows = view === "sales" ? saleRows.length : lookRows.length;
+  const rows = view === "sales" ? saleRows.length : view === "checks" ? checkRows.length : lookRows.length;
 
   return (
     <div className="container-page pt-10 pb-20">
@@ -448,16 +577,17 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
           <SearchBox
             action="/admin/tutorials"
             q={q}
-            keep={{ ...(view === "sales" ? { view } : {}), ...(show !== "all" ? { show } : {}), ...(lookId ? { look: lookId } : {}) }}
+            keep={{ ...(view !== "tutorials" ? { view } : {}), ...(show !== first ? { show } : {}), ...(lookId ? { look: lookId } : {}) }}
             placeholder={view === "sales" ? "A tutorial, a name or an email" : "A tutorial, an artist or an email"}
             clearHref={href({ q: "" })}
-            label={view === "sales" ? "Find a sale" : "Find a tutorial"}
+            label={view === "sales" ? "Find a sale" : view === "checks" ? "Find a check" : "Find a tutorial"}
           />
         }
       >
         Every tutorial artists have uploaded, and every sale of one: whether the artist completed their checklist before the video was uploaded, and whether
         the learner completed theirs after watching. A tutorial is awarded the Verified badge once a learner who paid for it completes their checklist
-        with every item ticked and no complaint. It stays if someone complains later, but you can remove it. Sales refunded in full are on the{" "}
+        with every item ticked and no complaint, or once our team passes a check its artist paid for. Once an artist has paid for a check, only that
+        check can give it. It stays if someone complains later, but you can remove it. Sales refunded in full are on the{" "}
         <Link href="/admin/cases?tab=refunds#cases" className="link">
           Cases
         </Link>{" "}
@@ -499,6 +629,7 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
           items={[
             { label: "Tutorials uploaded", href: href({ view: "tutorials", look: "" }), current: view === "tutorials" },
             { label: "Sales", href: href({ view: "sales" }), current: view === "sales" },
+            { label: checksWaiting ? `Checks (${checksWaiting} waiting)` : "Checks", href: href({ view: "checks", look: "" }), current: view === "checks" },
           ]}
         />
         {lookTitle && (
@@ -514,10 +645,20 @@ async function AdminTutorials({ searchParams }: { searchParams: PageProps<"/admi
 
       {rows === 0 ? (
         <p className="mt-6 border-y border-line py-5 text-small text-ink-2">
-          {q ? `Nothing matches “${q}” here.` : view === "sales" ? "No sales here." : "No tutorials here."}
+          {q
+            ? `Nothing matches “${q}” here.`
+            : view === "sales"
+              ? "No sales here."
+              : view === "checks"
+                ? show === "waiting"
+                  ? "No checks waiting. When an artist pays for one, it shows up here, and we email you."
+                  : "No checks here."
+                : "No tutorials here."}
         </p>
       ) : view === "sales" ? (
         <SalesView rows={saleRows} tz={tz} since={since} />
+      ) : view === "checks" ? (
+        <ChecksView rows={checkRows} tz={tz} />
       ) : (
         <TutorialsView rows={lookRows} tz={tz} since={since} />
       )}

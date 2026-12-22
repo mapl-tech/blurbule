@@ -9,6 +9,7 @@ import { verifiedBadgeState } from "./admin-checklists";
 import { artistLeftSale, lookLeftSale } from "./off-sale";
 import { lookTakenSql } from "./studio";
 import { forgetSnapshots } from "./snapshots";
+import { closeCheckouts } from "./payments";
 
 // What our team can do from someone's file on the admin People page (the user, 2026-12-12: "we should also be able to
 // hide, delete, pull, etc things here depending on the situation"): suspend an account, hide or delete a tutorial
@@ -43,6 +44,10 @@ export async function suspendAccount(userId: string, note: string, adminId: stri
   });
   // An artist can't sell while suspended: requests waiting for their answer are declined, and checkouts closed.
   if (u.artist_since) await artistLeftSale(userId, { tellArtist: true, actorId: adminId });
+  // Nor can they buy or book: their own checkouts not paid yet close too, here and on Stripe's form, and a time kept for
+  // them while they paid is let go (logic audit 2026-12-18, #11). One paid at that very moment goes back to the card.
+  await closeCheckouts("user_id = ? AND kind IN ('video','live')", userId);
+  await run("UPDATE bookings SET status = 'expired' WHERE user_id = ? AND status = 'pending_payment'", userId);
   await logAdmin(adminId, "account_suspended", `Account suspended: ${note}`, { type: "user", id: userId });
   await notifyAccount(userId, {
     title: "Your Blurbule account is suspended",
@@ -79,10 +84,15 @@ export async function suspendedNote(userId: string) {
 
 // --- A tutorial listing ------------------------------------------------------------------------------------------------
 
-type ListingLook = { id: string; expert_id: string; title: string; status: string; removed_at: string | null; held_at: string | null; hidden_at: string | null; left_at: string | null; sold: number };
+type ListingLook = {
+  id: string; expert_id: string; title: string; status: string; removed_at: string | null; held_at: string | null; hidden_at: string | null;
+  left_at: string | null; deleted_at: string | null; unpaid_at: string | null; sold: number;
+};
 const listing = async (lookId: string) =>
   await one<ListingLook>(
-    `SELECT l.id, l.expert_id, l.title, l.status, l.removed_at, l.held_at, l.hidden_at, l.left_at, ${lookTakenSql("l.id")} AS sold FROM looks l WHERE l.id = ?`,
+    `SELECT l.id, l.expert_id, l.title, l.status, l.removed_at, l.held_at, l.hidden_at, l.left_at, l.deleted_at, l.unpaid_at,
+            ${lookTakenSql("l.id")} AS sold
+       FROM looks l WHERE l.id = ?`,
     lookId,
   );
 
@@ -103,15 +113,25 @@ export async function hideListing(lookId: string, note: string, adminId: string)
   return true;
 }
 
-/** Shows a tutorial our team hid: back on sale, as it was. */
+/**
+ * Shows a tutorial our team hid: back on sale, as it was. Not one its artist deleted since; and one hidden until their
+ * look spots are paid for (lib/look-spots.ts) goes back on sale once they are.
+ */
 export async function showListing(lookId: string, adminId: string) {
   const l = await listing(lookId);
-  if (!l?.hidden_at) return false;
-  await run("UPDATE looks SET status = 'published', hidden_at = NULL, hidden_note = NULL WHERE id = ?", lookId);
+  if (!l?.hidden_at || l.deleted_at) return false;
+  await run(
+    `UPDATE looks SET status = CASE WHEN unpaid_at IS NULL THEN 'published' ELSE 'draft' END,
+            unpaid_published = CASE WHEN unpaid_at IS NULL THEN unpaid_published ELSE 1 END, hidden_at = NULL, hidden_note = NULL
+      WHERE id = ? AND deleted_at IS NULL`,
+    lookId,
+  );
   await logAdmin(adminId, "look_shown", `“${l.title}” shown again`, { type: "look", id: lookId });
   await notifyAccount(l.expert_id, {
-    title: `“${l.title}” is back on sale`,
-    body: "Our team has shown it again: learners can find and unlock it as before.",
+    title: l.unpaid_at ? `“${l.title}” isn’t hidden by our team any more` : `“${l.title}” is back on sale`,
+    body: l.unpaid_at
+      ? "Our team has shown it again. It goes back on sale once your look spots are paid for: pay what you owe on your Looks page."
+      : "Our team has shown it again: learners can find and unlock it as before.",
     path: `/studio/looks/${lookId}`,
     label: "Open the look",
   });
@@ -124,7 +144,7 @@ export async function showListing(lookId: string, adminId: string) {
  */
 export async function deleteListing(lookId: string, note: string, adminId: string) {
   const l = await listing(lookId);
-  if (!l || l.sold || l.left_at || !note) return false;
+  if (!l || l.sold || l.left_at || l.deleted_at || !note) return false;
   // Requests waiting for an answer are declined first, and checkouts closed (lib/off-sale.ts).
   await lookLeftSale(lookId, { tellArtist: true, actorId: adminId });
   const row = (await one<{ photo_before: string | null; photo_front: string | null; photo_left: string | null; photo_right: string | null; video_file: string | null }>(
@@ -135,10 +155,12 @@ export async function deleteListing(lookId: string, note: string, adminId: strin
     row.photo_before, row.photo_front, row.photo_left, row.photo_right, row.video_file,
     ...(await all<{ id: string | null }>("SELECT source_file AS id FROM video_jobs WHERE look_id = ?", lookId)).map((j) => j.id),
   ].flatMap((id) => (id ? [id] : []));
-  // Checkouts started for it and never paid can't be finished now; the versions kept for them go with it.
+  // Checkouts started for it and never paid can't be finished now, on Stripe's form either (payments.closeCheckouts);
+  // the versions kept for them go with it.
   await tx(async () => {
-    await run("UPDATE payments SET status = 'expired' WHERE kind = 'video' AND ref_id = ? AND status = 'pending'", lookId);
+    await closeCheckouts("kind = 'video' AND ref_id = ?", lookId);
     await forgetSnapshots(lookId, [row.photo_before, row.photo_front, row.photo_left, row.photo_right]);
+    await run("DELETE FROM look_favorites WHERE look_id = ?", lookId);
     await run("DELETE FROM looks WHERE id = ?", lookId);
   });
   for (const id of new Set(files)) await deleteFile(id);

@@ -15,7 +15,7 @@ export default function Error({ error, retry }: { error: unknown; retry: () => v
   return (
     <div className="container-page py-16 md:py-28">
       <div className="max-w-[560px]" role="alert">
-        <h1 className="display display-2 text-ink">This page didn&apos;t load</h1>
+        <h1 className="display display-2 text-ink">This page didn’t load</h1>
         <p className="lede mt-4">
           Something went wrong on our side. Try again, and if it keeps happening,{" "}
           <Link href={report as "/contact"} className="link font-semibold">

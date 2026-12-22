@@ -28,6 +28,16 @@ export function ExternalLink({ className = "size-4" }: IconProps) {
   );
 }
 
+/** A white tick in a filled circle, in the text's colour: the lines of a list of what you get. */
+export function CheckBadge({ className = "size-6" }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className={`shrink-0 ${className}`}>
+      <circle cx="12" cy="12" r="12" fill="currentColor" />
+      <path d="M7.4 12.4l3.1 3 6.1-6.2" stroke="#fff" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export function CheckCircle({ className = "size-5" }: IconProps) {
   return (
     <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>
@@ -57,7 +67,11 @@ export function Cross({ className = "size-5" }: IconProps) {
   );
 }
 
-/** Save an artist, and the Saved tab. Filled once saved. */
+/**
+ * Save an artist: the deck's Save button and its swipe stamp, the bookmark on an artist's page, and the Saved tab. Filled
+ * once saved. All of Save, so the heart only ever means a favourite look (the user, 2026-12-20: "use a save icon for the
+ * save functionality").
+ */
 export function Bookmark({ className = "size-5", filled }: IconProps & { filled?: boolean }) {
   return (
     <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>
@@ -66,12 +80,28 @@ export function Bookmark({ className = "size-5", filled }: IconProps & { filled?
   );
 }
 
-/** The deck's Save button and its swipe stamp: a heart (the user, 2026-12-11; the Saved list keeps the bookmark). */
+/** A favourite look (LookFavorite), and the bubbles that float up after a save (HeartBubbles, the user, 2026-12-12). */
 export function Heart({ className = "size-5", filled }: IconProps & { filled?: boolean }) {
   return (
     <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>
       <path
         d="M10 16.4S3.2 12.3 3.2 7.7C3.2 5.6 4.8 4 6.8 4c1.4 0 2.6.8 3.2 2 .6-1.2 1.8-2 3.2-2 2 0 3.6 1.6 3.6 3.7 0 4.6-6.8 8.7-6.8 8.7z"
+        {...line}
+        fill={filled ? "currentColor" : "none"}
+      />
+    </svg>
+  );
+}
+
+/**
+ * The look an artist stars for their card in learners' decks (their Looks page, CardLookStar.tsx; the user, 2026-12-20:
+ * "the look gets a corresponding favorite/star badge"): filled on the one learners see.
+ */
+export function Star({ className = "size-5", filled }: IconProps & { filled?: boolean }) {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>
+      <path
+        d="M10 2.9 12.09 7.83 17.42 8.29 13.38 11.8 14.58 17.01 10 14.25 5.42 17.01 6.62 11.8 2.58 8.29 7.91 7.83Z"
         {...line}
         fill={filled ? "currentColor" : "none"}
       />
@@ -322,6 +352,15 @@ export function Swap({ className = "size-5" }: IconProps) {
   return (
     <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>
       <path d="M3.5 7h12M12 3.5 15.5 7 12 10.5M16.5 13h-12M8 9.5 4.5 13 8 16.5" {...line} />
+    </svg>
+  );
+}
+
+/** Adding something new: a plus (the Looks page's New look). */
+export function Plus({ className = "size-5" }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>
+      <path d="M10 4.5v11M4.5 10h11" {...line} />
     </svg>
   );
 }

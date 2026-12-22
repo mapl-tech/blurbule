@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { io } from "next/cache";
 import { one } from "@/lib/db";
-import { liveToken } from "@/lib/account";
+import { liveToken, resetIsFirstProof } from "@/lib/account";
 import { ResetPasswordForm } from "@/components/AccountForms";
 import { PageSkeleton } from "@/components/ui";
 
@@ -15,14 +15,18 @@ async function Reset({ params }: { params: PageProps<"/reset-password/[token]">[
   await io();
   const t = await liveToken(token, "reset");
   const user = t ? await one<{ email: string }>("SELECT email FROM users WHERE id = ?", t.user_id) : undefined;
+  // The first proof of an address nobody had confirmed: the account starts fresh, so the form asks for their name.
+  const askNames = !!user && (await resetIsFirstProof(token));
   return (
     <div className="container-page py-12 md:py-20">
+      {/* The header keeps its "Find my matches" here too (the user, 2026-12-20: "The button in the hero disappears",
+          about the sign-up page). */}
       <div className="mx-auto w-full max-w-[440px]">
         {user ? (
           <>
             <h1 className="display display-2 text-ink">Choose a new password</h1>
             <p className="mt-3 mb-8 text-body text-ink-2">For {user.email}. Saving it logs you out on every other device.</p>
-            <ResetPasswordForm token={token} email={user.email} />
+            <ResetPasswordForm token={token} email={user.email} askNames={askNames} />
           </>
         ) : (
           <>

@@ -238,11 +238,11 @@ export function TranscriptEditor({
 
       {savedForOldVideo && !dirty && (
         <p className="notice notice-warn">
-          These captions were made from the video you had before, so learners don&apos;t see them. Draft them again from the new
+          These captions were made from the video you had before, so learners don’t see them. Draft them again from the new
           video, or delete them.
         </p>
       )}
-      {restored && <p className="notice notice-info">Your unsaved draft from last time is back. Check it and save it when it&apos;s ready.</p>}
+      {restored && <p className="notice notice-info">Your unsaved draft from last time is back. Check it and save it when it’s ready.</p>}
 
       {busy ? (
         <div className="flex flex-col gap-3" aria-live="polite">
@@ -257,7 +257,7 @@ export function TranscriptEditor({
           >
             <div className="h-full bg-rose-700 transition-[width]" style={{ width: `${Math.max(2, percent * 100)}%` }} />
           </div>
-          <p className="text-label text-ink-2">Keep this page open while it works. Lines appear below as they&apos;re written.</p>
+          <p className="text-label text-ink-2">Keep this page open while it works. Lines appear below as they’re written.</p>
           <button type="button" className="btn btn-ghost btn-sm -ml-3.5 self-start" onClick={stop}>
             Stop
           </button>
@@ -268,7 +268,7 @@ export function TranscriptEditor({
             Draft captions
           </button>
           <p className="field-hint max-w-[40rem]">
-            The sound is turned into text on this device: your video isn&apos;t sent anywhere. The first time, this device downloads
+            The sound is turned into text on this device: your video isn’t sent anywhere. The first time, this device downloads
             about {DOWNLOAD_MB} MB to do it. A 20-minute video takes a few minutes, and a computer is quickest.
           </p>
         </div>
@@ -288,6 +288,8 @@ export function TranscriptEditor({
             formAction(e);
           }}
           className="flex flex-col gap-5"
+          data-draft=""
+          data-dirty={dirty ? "" : undefined}
         >
           <input type="hidden" name="lines" />
           {!busy && (

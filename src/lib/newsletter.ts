@@ -6,6 +6,8 @@ import { emailProvider, sendEmail, type Message } from "./email";
 import { SITE_URL } from "./site-url";
 import { TEAM_ZONE, zoneAbbr } from "./zones";
 import { timeUp } from "./job-runs";
+import { TAX_GIVEN } from "./card-sql";
+import { CONTACT_EMAIL } from "./contact";
 
 // The monthly newsletters. Someone subscribes with their email address and confirms from the email we send (double
 // opt-in), or ticks the box when they make an account or pay (the user, 2026-12-15; never ticked for them, as CASL
@@ -115,16 +117,32 @@ export async function requestSubscription(email: string): Promise<string | null>
   return token;
 }
 
+/**
+ * Who sends the newsletter and how to reach them, under every issue and every email asking someone to confirm it:
+ * Canada's anti-spam law (CASL) asks each one for the sender's name, a mailing address, and an email address, phone
+ * number or website. The address is set in BUSINESS_ADDRESS; null until it is.
+ */
+export function senderLine(): string | null {
+  const address = process.env.BUSINESS_ADDRESS?.replace(/\s+/g, " ").trim();
+  return address ? `Sent by Blurbule, ${address}. Write to us at ${CONTACT_EMAIL}.` : null;
+}
+
+/** Newsletters that would really be emailed (not just written to the server log) wait for that address. */
+export function waitingForAddress(): boolean {
+  const provider = emailProvider();
+  return (provider === "resend" || provider === "postmark") && !senderLine();
+}
+
 export function confirmMessage(email: string, origin: string, token: string): Message {
   return {
     to: email,
     subject: "Confirm your Blurbule newsletter",
     paragraphs: [
-      "Confirm, and you’ll get Blurbule’s newsletter: new guides from the blog and the latest looks from our artists, or news for artists if you teach on Blurbule.",
+      "Confirm, and you’ll get Blurbule’s newsletter: new guides from the blog, plus the latest looks from our artists if you learn on Blurbule, or news for artists if you teach on it.",
       "Didn’t ask for it? Ignore this email and you won’t hear from us.",
     ],
     action: { label: "Confirm my subscription", url: confirmUrl(origin, token) },
-    footnote: `This link works for ${CONFIRM_DAYS} days.`,
+    footnote: [`This link works for ${CONFIRM_DAYS} days.`, senderLine()].filter(Boolean).join(" "),
   };
 }
 
@@ -188,6 +206,14 @@ export async function accountEmailConfirmed(userId: string) {
 }
 
 /**
+ * A sign-up waiting on an address nobody had confirmed, when someone first proves the address (lib/account.ts,
+ * startFresh): dropped, not started. Whoever signed up may have mistyped their own address, so its owner never asked.
+ */
+export async function dropPendingSignup(email: string) {
+  await run("DELETE FROM newsletter_subscribers WHERE status = 'pending' AND source IN ('signup','checkout') AND lower(email) = lower(?)", email);
+}
+
+/**
  * An account moved to a new email address: its newsletter subscription (or the record that they left) moves with it,
  * so it keeps matching their account, unless the new address has one of its own.
  */
@@ -219,21 +245,25 @@ export async function unsubscribe(token: string): Promise<boolean> {
  * What's new between two times, for an issue written for `audience`: posts that went out, and looks first published
  * then that are on show (not hidden, held, taken down or left behind by an artist who left). Since 2026-12-12 our team
  * doesn't check each video, so a look counts as new when it's published, not when it's verified. The artists' issue
- * is the team's own news, so nothing is collected for it.
+ * is the team's own news, so nothing is collected for it. Artists' looks go to learners only, never to subscribers
+ * without an account (the owner's notes, 2026-12-16: "that's going to be private to the people who have created an
+ * account"), so the general issue has the blog's guides alone, without the monthly round-up of tutorials.
  */
 async function whatsNew(audience: Audience, since: string, until: string, origin: string): Promise<IssueItem[]> {
   if (audience === "artists") return [];
   const posts = await all<{ slug: string; title: string; summary: string }>(
-    "SELECT slug, title, summary FROM blog_posts WHERE status = 'scheduled' AND publish_at > ? AND publish_at <= ? ORDER BY publish_at",
+    `SELECT slug, title, summary FROM blog_posts WHERE status = 'scheduled' AND publish_at > ? AND publish_at <= ?
+        ${audience === "general" ? "AND source <> 'roundup'" : ""} ORDER BY publish_at`,
     since, until,
   );
+  if (audience === "general") return posts.map((p) => ({ title: p.title, text: p.summary, url: `${origin}/blog/${p.slug}` }));
   const looks = await all<{ id: string; title: string; artist: string; video: number; live: number }>(
     `SELECT l.id, l.title, u.display_name AS artist,
             CASE WHEN l.sell_tutorial = 1 AND l.video_file IS NOT NULL THEN 1 ELSE 0 END AS video, l.sell_live AS live
        FROM looks l JOIN users u ON u.id = l.expert_id JOIN expert_profiles e ON e.user_id = l.expert_id
       WHERE l.status = 'published' AND l.published_at > ? AND l.published_at <= ?
-        AND l.removed_at IS NULL AND l.held_at IS NULL AND l.hidden_at IS NULL AND l.left_at IS NULL
-        AND e.hidden_at IS NULL AND u.suspended_at IS NULL AND u.password_hash != 'deleted'
+        AND l.removed_at IS NULL AND l.held_at IS NULL AND l.hidden_at IS NULL AND l.left_at IS NULL AND l.deleted_at IS NULL
+        AND e.hidden_at IS NULL AND ${TAX_GIVEN("e")} AND u.suspended_at IS NULL AND u.password_hash != 'deleted'
       ORDER BY l.published_at DESC LIMIT 6`,
     since, until,
   );
@@ -259,6 +289,12 @@ async function issueStart(audience: Audience, now: Date, before?: string) {
 
 // Issues don't claim our team verified anything (the user's choice, 2026-12-11).
 export const DEFAULT_INTRO: Record<Audience, string> = {
+  learners: "Here’s what’s new on Blurbule this month.",
+  artists: "Here’s what’s new for artists on Blurbule this month.",
+  general: "Here’s what’s new on Blurbule this month.",
+};
+/** The opening words issues were made with until 2026-12-18: an issue made then with nothing added is still empty. */
+const EARLIER_INTRO: Record<Audience, string> = {
   learners: "Here's what's new on Blurbule since we last wrote.",
   artists: "Here's what's new for artists on Blurbule.",
   general: "Here's what's new on Blurbule since we last wrote.",
@@ -269,7 +305,8 @@ const subjectFor = (audience: Audience, month: string) =>
 
 /** Nothing in it but the opening words it was made with: there's nothing to send yet. */
 export const issueEmpty = (issue: Pick<IssueRow, "audience" | "intro" | "items">) =>
-  !parseJson<IssueItem[]>(issue.items, []).length && issue.intro.trim() === DEFAULT_INTRO[issue.audience];
+  !parseJson<IssueItem[]>(issue.items, []).length &&
+  [DEFAULT_INTRO[issue.audience], EARLIER_INTRO[issue.audience]].includes(issue.intro.trim());
 
 /**
  * This month's issue for a group, if it hasn't been made. Made by itself in the first week of the month: the learners'
@@ -340,11 +377,12 @@ export function issueMessage(issue: Pick<IssueRow, "subject" | "intro" | "items"
       label: "Tell them about Blurbule",
       url: mailto(
         "Teach your looks on Blurbule",
-        `On Blurbule, makeup artists teach their looks in video tutorials and live sessions, to learners who share their skin tone, undertone and features: ${origin}/teach`,
+        `On Blurbule, makeup artists teach their looks from wherever they’re comfiest, in video tutorials and live sessions, to learners who share their skin tone, undertone and features: ${origin}/teach`,
       ),
     },
   };
-  const invite = "Do makeup professionally? Teach your looks on Blurbule, in video tutorials, live sessions or both, to learners who share your skin tone, undertone and features.";
+  // The user, 2026-12-18: "teach from the comfort of your home" / "make money straight from your couch", then "shouldnt be exact and redundant, use common sense and creativty": each place says it its own way.
+  const invite = "Do makeup professionally? Teach your looks on Blurbule without leaving the house, in video tutorials, live sessions or both, to learners who share your skin tone, undertone and features.";
   const action: Message["action"] = forArtists
     ? reader.teaches
       ? { label: "Go to your studio", url: `${origin}/studio` }
@@ -352,19 +390,23 @@ export function issueMessage(issue: Pick<IssueRow, "subject" | "intro" | "items"
     : reader.learns
       ? { label: "See your matches", url: `${origin}/matches` }
       : { label: "Find my matches", url: `${origin}/start` };
+  const items = parseJson<IssueItem[]>(issue.items, []);
+  // Not asked twice: an issue that already invites artists in one of its items (like the launch issue) has no line
+  // under it saying the same.
+  const invitesArtists = items.some((i) => /\/teach\/?$/.test(i.url ?? ""));
   const closing: NonNullable<Message["closing"]> = forArtists
     ? [tellArtist]
-    : issue.audience === "general" && !reader.teaches
-      ? [{ text: "Do makeup professionally?", link: { label: "Teach on Blurbule", url: `${origin}/teach` } }, tellLearner]
+    : issue.audience === "general" && !reader.teaches && !invitesArtists
+      ? [{ text: "Do makeup professionally? Make money straight from your couch.", link: { label: "Teach on Blurbule", url: `${origin}/teach` } }, tellLearner]
       : [tellLearner];
   return {
     to: reader.email,
     subject: issue.subject,
     paragraphs: issue.intro.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean),
-    items: parseJson<IssueItem[]>(issue.items, []).map(({ title, text, url }) => ({ title, text, url })),
+    items: items.map(({ title, text, url }) => ({ title, text, url })),
     action,
     closing,
-    footnote: "You’re getting this because you subscribed to Blurbule’s newsletter.",
+    footnote: ["You’re getting this because you subscribed to Blurbule’s newsletter.", senderLine()].filter(Boolean).join(" "),
     unsubscribe: { page: unsubscribeUrl(origin, reader.token), oneClick: oneClickUrl(origin, reader.token) },
   };
 }
@@ -392,7 +434,7 @@ export async function newsletterTick(now = new Date()): Promise<{ built: string 
       if (issue) built.push(issue);
     }
     if (built.length) {
-      const when = (iso: string) => `${DateTime.fromISO(iso).setZone(TEAM_ZONE).setLocale("en-GB").toFormat("d LLLL 'at' HH:mm")} ${zoneAbbr(TEAM_ZONE, iso)}`;
+      const when = (iso: string) => `${DateTime.fromISO(iso).setZone(TEAM_ZONE).setLocale("en-US").toFormat("LLLL d 'at' h:mm a")} ${zoneAbbr(TEAM_ZONE, iso)}`;
       await mailAdmins(
         built.length === 1 ? `This month’s ${AUDIENCE_LABEL[built[0].audience].toLowerCase()} newsletter is waiting for you` : "This month’s newsletters are waiting for you",
         [
@@ -429,8 +471,9 @@ export async function newsletterTick(now = new Date()): Promise<{ built: string 
 }
 
 async function sendBatch(now: Date): Promise<number> {
-  // With no email service set up on a live site, nothing would arrive: wait until there is one.
-  if (!emailProvider()) return 0;
+  // With no email service set up on a live site, nothing would arrive: wait until there is one. Nor without the mailing
+  // address every newsletter has to show (senderLine).
+  if (!emailProvider() || waitingForAddress()) return 0;
   const lastDay = (await one<{ n: number }>(
     "SELECT COUNT(*) AS n FROM newsletter_deliveries WHERE sent_at > ?",
     new Date(now.getTime() - 86_400_000).toISOString(),

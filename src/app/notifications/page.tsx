@@ -3,10 +3,11 @@ import { Suspense } from "react";
 import { after } from "next/server";
 import { currentSide, requireUser } from "@/lib/auth";
 import { all, run, nowIso } from "@/lib/db";
+import { TAX_GIVEN } from "@/lib/card-sql";
 import { mediaUrl } from "@/lib/media";
-import { noticeSideSql } from "@/lib/portal";
+import { noticeSideSql, noticesSql } from "@/lib/portal";
 import { VERIFIED_FIRST } from "@/lib/queries";
-import { SAID_NOT_FREE_SQL, bookingNoticeText, lookNoticeText, vapidKeys, type BookingNotice, type LookNotice } from "@/lib/notifications";
+import { FEE_TAX_PROVINCE_SQL, FEE_TAX_SQL, SAID_NOT_FREE_SQL, bookingNoticeText, lookNoticeText, vapidKeys, type BookingNotice, type LookNotice } from "@/lib/notifications";
 import { PushToggle } from "@/components/PushToggle";
 import { Coins, PlaySquare, Receipt } from "@/components/icons";
 import { PageSkeleton } from "@/components/ui";
@@ -36,6 +37,11 @@ type Row = {
   // The session's price and what the learner paid: an artist's fee is named in dollars (notifications.feeWords).
   price_cents: number | null;
   total_cents: number | null;
+  expert_fee_cents: number | null;
+  expert_joined_at: string | null;
+  learner_away_at: string | null;
+  fee_tax_cents: number | null;
+  fee_tax_province: string | null;
   // The other person's display name and photo, for a match or a booking.
   name: string;
   photo: string | null;
@@ -49,11 +55,17 @@ type Row = {
   title: string | null;
   body: string | null;
   path: string | null;
+  // Which side it's about (lib/portal.ts): both for one about the whole account, like a suspension.
+  for_artist: number;
+  for_learner: number;
 };
 
 const isLookNotice = (r: Row) => r.kind === "look_verified" || r.kind === "look_changes";
-/** A notice with its own words: a payout, a tutorial video ready or not, or our team acting on a report. */
-const hasOwnWords = (r: Row) => r.kind === "payout" || r.kind === "look_video" || r.kind === "moderation";
+/**
+ * A notice with its own words: a payout, a tutorial video ready or not, our team acting on a report, or our team's check
+ * of a tutorial (lib/look-checks.ts; older look notices have no words of their own).
+ */
+const hasOwnWords = (r: Row) => r.kind === "payout" || r.kind === "look_video" || r.kind === "moderation" || (isLookNotice(r) && !!r.title);
 /** A notice about one of the artist's looks, shown with the look's photo. */
 const aboutLook = (r: Row) => isLookNotice(r) || r.kind === "look_video" || (r.kind === "moderation" && !!r.look_id);
 const hrefOf = (r: Row) =>
@@ -64,7 +76,7 @@ const hrefOf = (r: Row) =>
       : r.kind === "new_match"
       ? `/experts/${r.expert_id}`
       : isLookNotice(r)
-        ? `/studio/looks/${r.look_id}`
+        ? (r.path ?? `/studio/looks/${r.look_id}`)
         : `/sessions/${r.booking_id}`;
 
 /** "Today", "Yesterday", "3 days ago", "2 weeks ago" */
@@ -79,9 +91,12 @@ function ago(iso: string) {
 
 async function Notifications() {
   const user = await requireUser(["learner", "expert"], "/notifications");
-  // Someone who learns and teaches sees the notices of the portal they're in; the other portal's wait there for them.
+  // Someone who learns and teaches sees both sides' notices here, together, each marked with its side (the user,
+  // 2026-12-17: "combined"); the page is the same in both portals.
   const side = await currentSide(user);
+  const both = user.learns && user.teaches;
   const isArtist = side === "artist";
+  const shown = noticesSql(side, both);
   const pushKey = vapidKeys()?.publicKey;
   // The other person: the artist for a new match; for a booking, whoever isn't reading. A notice about one of the
   // artist's own videos has no other person, only the look. A photo shows only for the artist in it, from their top finished
@@ -89,14 +104,17 @@ async function Notifications() {
   const rows = await all<Row>(
     `SELECT n.id, n.kind, n.created_at, n.read_at, n.expert_id, n.score, n.booking_id, b.starts_at, b.minutes, b.status,
             b.move_asked_at, b.proposed_starts_at, b.declined_reason, COALESCE((SELECT bs.title FROM look_snapshots bs WHERE bs.id = b.snapshot_id), (SELECT bl.title FROM looks bl WHERE bl.id = b.look_id)) AS booking_look,
-            CASE WHEN n.kind = 'move_not_confirmed' THEN ${SAID_NOT_FREE_SQL("b")} END AS said_not_free, pay.price_cents, pay.total_cents,
+            CASE WHEN n.kind = 'move_not_confirmed' THEN ${SAID_NOT_FREE_SQL("b")} END AS said_not_free, pay.price_cents, pay.total_cents, pay.expert_fee_cents, b.expert_joined_at, b.learner_away_at, ${FEE_TAX_SQL("b")} AS fee_tax_cents,
+            ${FEE_TAX_PROVINCE_SQL("b")} AS fee_tax_province,
             COALESCE(u.display_name, '') AS name,
-            -- No photo of an artist who's hidden (bookings.hideArtist): learners can't open their looks' photos.
+            -- No photo of an artist who's hidden (bookings.hideArtist) or whose tax information isn't in: learners can't open
+            -- their looks' photos (files.canAccessFile).
             CASE WHEN (n.kind = 'new_match' OR b.expert_id = u.id)
-                  AND NOT EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = u.id AND he.hidden_at IS NOT NULL) THEN
+                  AND EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = u.id AND he.hidden_at IS NULL AND ${TAX_GIVEN("he")}) THEN
               (SELECT l.photo_front FROM looks l WHERE l.expert_id = u.id AND l.status = 'published' ORDER BY ${VERIFIED_FIRST} LIMIT 1)
             END AS photo,
-            n.look_id, lk.title AS look_title, lk.photo_front AS look_photo, lk.review_note, n.title, n.body, n.path
+            n.look_id, lk.title AS look_title, lk.photo_front AS look_photo, lk.review_note, n.title, n.body, n.path,
+            ${noticeSideSql("artist")} AS for_artist, ${noticeSideSql("learner")} AS for_learner
        FROM notifications n
        LEFT JOIN bookings b ON b.id = n.booking_id
        LEFT JOIN payments pay ON pay.id = b.payment_id
@@ -104,8 +122,8 @@ async function Notifications() {
        LEFT JOIN users u ON u.id = CASE WHEN n.kind = 'new_match' THEN n.expert_id
                                        WHEN n.booking_id IS NULL THEN NULL
                                        WHEN b.expert_id = n.user_id THEN b.user_id ELSE b.expert_id END
-      WHERE n.user_id = ? AND ${noticeSideSql(side)} AND (u.id IS NOT NULL OR lk.id IS NOT NULL OR n.kind IN ('payout', 'moderation'))
-        AND NOT (n.kind = 'new_match' AND EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = n.expert_id AND he.hidden_at IS NOT NULL))
+      WHERE n.user_id = ? AND ${shown} AND (u.id IS NOT NULL OR lk.id IS NOT NULL OR n.kind IN ('payout', 'moderation'))
+        AND NOT (n.kind = 'new_match' AND NOT EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = n.expert_id AND he.hidden_at IS NULL AND ${TAX_GIVEN("he")}))
       ORDER BY n.created_at DESC LIMIT 100`,
     user.id,
   );
@@ -114,7 +132,7 @@ async function Notifications() {
     after(async () =>
       await run(
         `UPDATE notifications SET read_at = ? WHERE id IN
-           (SELECT n.id FROM notifications n WHERE n.user_id = ? AND n.read_at IS NULL AND ${noticeSideSql(side)})`,
+           (SELECT n.id FROM notifications n WHERE n.user_id = ? AND n.read_at IS NULL AND ${shown})`,
         nowIso(),
         user.id,
       ),
@@ -125,26 +143,32 @@ async function Notifications() {
       <h1 className="display display-2 text-ink">Notifications</h1>
 
       {pushKey && (
-        <section className="mt-8 border-y border-line py-5" aria-label="Notifications on this device">
+        <section className="card mt-8 rounded-[28px] px-5 py-4" aria-label="Notifications on this device">
           <PushToggle publicKey={pushKey} />
         </section>
       )}
 
       {rows.length === 0 ? (
         <p className="mt-10 text-body text-ink-2">
-          {isArtist
-            ? "All quiet for now. When a learner asks for a live session, moves one or cancels one, when we send you money, or when our team has news about one of your looks, you’ll hear about it here."
-            : "No pings yet. When a new artist matches you, or an artist answers your session request, you’ll hear about it here."}
+          {both
+            ? "All quiet for now. News about your matches, live sessions, looks and payouts shows up here, for both your learner and artist profiles."
+            : isArtist
+              ? "All quiet for now. When a learner asks for a live session, moves one or cancels one, when we send you money, or when our team has news about one of your looks, you’ll hear about it here."
+              : "No pings yet. When a new artist matches you, or an artist answers your session request, you’ll hear about it here."}
         </p>
       ) : (
-        <ul role="list" className="mt-6">
+        // Each notice on its own white card (the user, 2026-12-17: the Payments page as the model); new ones edged in peach.
+        <ul role="list" className="mt-6 flex flex-col gap-3">
           {rows.map((r) => (
-            <li key={r.id} className="border-b border-line">
-              <Link href={hrefOf(r)} className="group flex items-center gap-4 py-4">
+            <li key={r.id}>
+              <Link
+                href={hrefOf(r)}
+                className={`card group flex items-start gap-4 rounded-[28px] p-4 transition-[border-color,box-shadow] duration-150 ease-out hover:border-[var(--edge-peach)] hover:shadow-[var(--shadow-soft)] motion-reduce:transition-none sm:px-5 ${r.read_at ? "" : "border-[var(--edge-peach)]"}`}
+              >
                 {r.kind === "payout" ? (
                   // Money for an artist; for a learner, a tutorial (a report or checklist about it) or a payment.
                   <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-full bg-blush-100 text-rose-700">
-                    {isArtist ? (
+                    {r.for_artist && !r.for_learner ? (
                       <Coins className="size-6" />
                     ) : /^\/(looks|library)/.test(r.path ?? "") ? (
                       <PlaySquare className="size-6" />
@@ -153,12 +177,20 @@ async function Notifications() {
                     )}
                   </span>
                 ) : (aboutLook(r) ? r.look_photo : r.photo) ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={mediaUrl(aboutLook(r) ? r.look_photo : r.photo)!} alt="" className="size-14 shrink-0 rounded-full bg-blush-100 object-cover" />
+                  // The tile is behind the photo, so one that can't be loaded leaves the tile, not a gap (components/BrokenPhotos.tsx).
+                  <span aria-hidden className="size-14 shrink-0 overflow-hidden rounded-full bg-blush-100">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={mediaUrl(aboutLook(r) ? r.look_photo : r.photo)!} alt="" className="size-full object-cover" />
+                  </span>
                 ) : (
-                  <span aria-hidden className="size-14 shrink-0 rounded-full bg-blush-100" />
+                  // No picture to show: a look's notice still says it's about a look (one deleted since, say).
+                  <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-full bg-blush-100 text-rose-700">
+                    {aboutLook(r) && <PlaySquare className="size-6" />}
+                  </span>
                 )}
-                <span className="min-w-0 flex-1">
+                {/* Beside the picture's top: a short notice centred on it, a long one running on below (design review,
+                    2026-12-19: centred, the picture floated mid-way down a seven-line notice). */}
+                <span className="flex min-h-14 min-w-0 flex-1 flex-col justify-center">
                   <span className="block text-body text-ink">
                     {hasOwnWords(r) ? (
                       <>
@@ -171,10 +203,16 @@ async function Notifications() {
                     ) : isLookNotice(r) ? (
                       <LookLine row={r} />
                     ) : (
-                      <BookingLine row={r} toArtist={isArtist} timezone={user.timezone} />
+                      <BookingLine row={r} toArtist={!!r.for_artist} timezone={user.timezone} />
                     )}
                   </span>
-                  <span className="mt-0.5 block text-label text-ink-2">{ago(r.created_at)}</span>
+                  <span className="mt-1 flex flex-wrap items-center gap-2 text-label text-ink-2">
+                    {ago(r.created_at)}
+                    {/* On both sides: which profile it's about (none for one about the whole account). */}
+                    {both && r.for_artist !== r.for_learner && (
+                      <span className="rounded-full border border-line px-2 text-tag font-semibold text-ink-2">{r.for_artist ? "Artist" : "Learner"}</span>
+                    )}
+                  </span>
                 </span>
                 {!r.read_at && (
                   <span className="shrink-0 rounded-full bg-rose-700 px-2.5 py-0.5 text-tag font-semibold text-white">New</span>
@@ -203,11 +241,16 @@ function BookingLine({ row, toArtist, timezone }: { row: Row; toArtist: boolean;
     {
       starts_at: row.starts_at!, minutes: row.minutes!, status: row.status ?? undefined, move_asked_at: row.move_asked_at, proposed_starts_at: row.proposed_starts_at,
       look_title: row.booking_look, declined_reason: row.declined_reason, said_not_free: row.said_not_free,
-      price_cents: row.price_cents, total_cents: row.total_cents,
+      price_cents: row.price_cents, total_cents: row.total_cents, expert_fee_cents: row.expert_fee_cents, fee_tax_cents: row.fee_tax_cents,
+      fee_tax_province: row.fee_tax_province,
+      expert_joined_at: row.expert_joined_at,
+      learner_away_at: row.learner_away_at,
     },
     row.name,
     toArtist,
     timezone,
+    // A reminder says "today" or "tomorrow" as it did when it was sent.
+    row.created_at,
   );
   return (
     <>

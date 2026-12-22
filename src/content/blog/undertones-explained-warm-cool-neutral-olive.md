@@ -85,7 +85,7 @@ Neither of those is your undertone, so never choose a foundation to match a flar
 
 ## Where Blurbule fits in
 
-Blurbule treats your colouring as two parts, too: one of 10 skin shades from Fair to Very deep, plus a warm, cool, neutral or olive undertone, with matching that starts from one bare-face photo measured on your own device. Your matches start with the artists closest to both, so the products and shades in their tutorials were chosen for colouring like yours.
+Blurbule treats your colouring as two parts, too: one of 10 skin shades from Fair to Very deep, plus your undertone (warm, cool, neutral or olive) if you know it. Not sure? That's fine: your shade leads until you add it. Matching starts from one bare-face photo measured on your own device, and your matches start with the artists closest to you, so the products and shades in their tutorials were chosen for colouring like yours.
 
 ## References
 

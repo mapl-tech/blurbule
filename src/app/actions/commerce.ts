@@ -4,7 +4,7 @@ import { suspendedNote } from "@/lib/admin-moderate";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { one } from "@/lib/db";
-import { authorizePayment, createPayment, createSettlement, failPayment, fulfillPayment, getPayment, learnerOwes, needsTaxPlace } from "@/lib/payments";
+import { authorizePayment, buyerBlock, closeCheckouts, createPayment, createSettlement, failPayment, fulfillPayment, getPayment, learnerOwes, needsTaxPlace, stillPayable } from "@/lib/payments";
 import { formatUsd } from "@/lib/money";
 import { run, nowIso } from "@/lib/db";
 import { logEvent } from "@/lib/events";
@@ -22,15 +22,20 @@ import {
   sendFreeTimes,
   expireLapsedHold,
   BookingError,
+  RefundChanged,
 } from "@/lib/bookings";
-import { getLook, hasPurchased } from "@/lib/queries";
+import { artistShown, getLook, hasPurchased } from "@/lib/queries";
+import { canSeeLookPage } from "@/lib/face-gate";
 import { snapshotLook } from "@/lib/snapshots";
+import { isTestCardNumber, readTestCard } from "@/lib/artist-card";
+import { learnerTestCard, saveLearnerTestCard } from "@/lib/learner-cards";
 
 export async function buyLook(lookId: string, formData: FormData) {
   const user = await requireUser(["learner"], `/looks/${lookId}`);
   const look = await getLook(lookId);
-  // Not on sale while its artist is hidden (bookings.hideArtist).
-  const hidden = !!look && !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND hidden_at IS NOT NULL", look.expert_id);
+  // Not on sale while its artist is hidden (bookings.hideArtist), or until their tax information is in (the user,
+  // 2026-12-15: "tutorials stop selling").
+  const hidden = !!look && !await artistShown(look.expert_id);
   if (!look || look.status !== "published" || hidden) redirect("/matches");
   // A look taught only live has no tutorial to buy: its page offers the session instead.
   if (!look.sell_tutorial || !look.video_file) redirect(`/looks/${lookId}`);
@@ -57,6 +62,10 @@ export async function buyLook(lookId: string, formData: FormData) {
     await run("UPDATE payments SET snapshot_id = ? WHERE id = ? AND status = 'pending'", snapshotId, open.id);
     redirect(`/checkout/${open.id}`);
   }
+  // Any other checkout still open for it (at an older price) is closed first, Stripe's form with it: only one can be
+  // paid, so nobody pays twice and has it given back (the user, 2026-12-19, #4: "they shouldnt be able to buy in the
+  // first place").
+  await closeCheckouts("user_id = ? AND kind = 'video' AND ref_id = ?", user.id, look.id);
   const payment = await createPayment({
     userId: user.id,
     expertId: look.expert_id,
@@ -87,6 +96,8 @@ export async function bookSlot(lookId: string, _prev: BookState, formData: FormD
   const zoneError = zoneChanged(formData, user);
   if (zoneError) return { error: zoneError };
   if (expertId === user.id) return { error: "That’s you! Live sessions are booked with other artists." };
+  // Photo-first, as the booking page itself (the user, 2026-12-13, "Option 1"; lib/face-gate.ts).
+  if (!(await canSeeLookPage(user, { id: lookId, expert_id: expertId }))) return { error: "Add your face photo first. Then you can book a session." };
   if (!user.email_verified_at) return { error: `Confirm your email first: follow the link we sent to ${user.email}.` };
   const startsAt = String(formData.get("startsAt") ?? "");
   if (!startsAt) return { error: "Choose a time first." };
@@ -95,7 +106,7 @@ export async function bookSlot(lookId: string, _prev: BookState, formData: FormD
   const owes = await learnerOwes(user.id);
   if (owes > 0) return { error: `First pay the ${formatUsd(owes)} you owe after a bank dispute, on your Payments page.` };
   // The cancellation rules, with this booking's own amounts, agreed before booking: kept with the time and wording's date.
-  if (formData.get("cancelPolicy") !== "on") return { error: "Tick the box to agree to the cancellation rules." };
+  if (formData.get("cancelPolicy") !== "on") return { error: "Tick the box to agree to the cancellation and rescheduling policy." };
   let result;
   try {
     result = await createBooking({
@@ -126,36 +137,68 @@ export async function payWhatYouOwe() {
   redirect(p ? `/checkout/${p.id}` : "/payments");
 }
 
-export type CheckoutState = { error?: string } | undefined;
+/** `field`: where a test card mistake is (a card field, or the saved card chosen), marked in the form and focused. */
+export type CheckoutState = { error?: string; field?: "card" | "exp" | "cvc" | "use" } | undefined;
 
 /** Built-in test checkout. Mirrors Stripe's test cards so the flow can be tried without real money. */
 export async function payWithTestCard(paymentId: string, _prev: CheckoutState, formData: FormData): Promise<CheckoutState> {
   const user = await requireUser();
   const p = await getPayment(paymentId);
   if (!p || p.user_id !== user.id || p.provider !== "test") return { error: "This checkout isn’t available." };
-  if (needsTaxPlace(p)) return { error: "Tell us where you live first, for sales tax." };
+  if (needsTaxPlace(p)) return { error: "Add your billing address first, for sales tax." };
   if (p.status !== "pending") {
     return {
-      error: p.status === "paid" ? "You’ve already paid for this." : p.status === "authorized" ? "You’ve already sent this request." : "This checkout has expired. Please start again.",
+      error: p.status === "paid" ? "You’ve already paid for this." : p.status === "authorized" ? "You’ve already sent this request." : "This checkout has expired, so nothing was charged. Start again.",
     };
+  }
+  // Not by someone who can't buy or book now, whatever checkout they opened before, nor for what someone owed that has
+  // changed since (payments.stillPayable; logic audit 2026-12-18, #11, #19).
+  const block = p.kind === "settle" ? null : await buyerBlock(user.id);
+  if (block) return { error: block === "owes" ? "Pay what you owe Blurbule first: it’s on your Payments page." : (await suspendedNote(user.id)) ?? "You can’t buy or book for now." };
+  if (p.kind !== "live" && !await stillPayable(p)) {
+    return { error: p.kind === "settle" ? "What you owe has changed since this checkout began. Start again to pay what you owe now." : "You already have this tutorial." };
   }
   if (p.kind === "live") {
     // Its PAYMENT_HOLD_MINUTES are up: the time is let go now, and can't be paid for (2026-12-15).
     const lapsed = await expireLapsedHold(p.ref_id);
     const b = await one<{ status: string }>("SELECT status FROM bookings WHERE id = ?", p.ref_id);
-    if (lapsed || b?.status !== "pending_payment") return { error: "This time slot is no longer reserved for you. Please choose a time again." };
+    if (lapsed || b?.status !== "pending_payment") return { error: "This time is no longer reserved for you, so nothing was charged. Choose a time again." };
   }
 
-  const card = String(formData.get("card") ?? "").replace(/\s/g, "");
-  if (card === "4000000000000002") {
-    await failPayment(p.id);
-    return { error: "Your card was declined (test card for a decline). Start again to try another card." };
+  // A card they saved (lib/learner-cards.ts), or a new one: saved once the payment has gone through, if they ticked the
+  // box. Stripe's test numbers behave as Stripe's do: 4000 0000 0000 0002 is declined, and 4000 0000 0000 0341 saves
+  // but is declined when charged.
+  const declined = "Your card was declined (test card for a decline). Start again to try another card.";
+  const learnerSide = p.kind === "video" || p.kind === "live";
+  const use = String(formData.get("use") ?? "new");
+  let keep: { number: string; exp: string; cvc: string } | null = null;
+  if (use !== "new") {
+    const saved = learnerSide ? await learnerTestCard(user.id, use) : null;
+    if (!saved) return { error: "That card isn’t saved on your account any more. Choose another card.", field: "use" };
+    if (saved.expired) return { error: "That card has expired. Choose another card, or use a new one.", field: "use" };
+    if (saved.last4 === "0341") {
+      await failPayment(p.id);
+      return { error: declined };
+    }
+  } else {
+    const input = { number: String(formData.get("card") ?? ""), exp: String(formData.get("exp") ?? "12 / 34"), cvc: String(formData.get("cvc") ?? "123") };
+    const card = input.number.replace(/[\s-]/g, "");
+    if (card === "4000000000000002" || card === "4000000000000341") {
+      await failPayment(p.id);
+      return { error: declined };
+    }
+    if (!isTestCardNumber(card)) return { error: "In test mode, use card 4242 4242 4242 4242 with any future date and any CVC.", field: "card" };
+    const read = readTestCard(input);
+    if ("error" in read) return { error: read.error, field: read.field === "number" ? "card" : read.field };
+    if (learnerSide && formData.get("save") === "yes") keep = input;
   }
-  if (card !== "4242424242424242") {
-    return { error: "In test mode, use card 4242 4242 4242 4242 with any future date and any CVC." };
-  }
+  // Only once it went through, as Stripe saves it.
+  const keepCard = async () => {
+    if (keep) await saveLearnerTestCard(user.id, keep).catch((err) => console.error(`[learner cards] Saving learner ${user.id}'s test card failed.`, err));
+  };
   if (p.kind === "video") {
     await fulfillPayment(p.id, `test_${Date.now()}`);
+    await keepCard();
     redirect(`/looks/${p.ref_id}?purchased=1`);
   }
   if (p.kind === "settle") {
@@ -164,7 +207,8 @@ export async function payWithTestCard(paymentId: string, _prev: CheckoutState, f
   }
   // A live session: the amount is held on the card until the artist confirms (payments.authorizePayment).
   const held = await authorizePayment(p.id, `test_${Date.now()}`);
-  if (held === "late") return { error: "This time slot is no longer reserved for you, so nothing was reserved on your card. Please choose a time again." };
+  if (held === "late") return { error: "This time is no longer reserved for you, so nothing was reserved on your card. Choose a time again." };
+  await keepCard();
   redirect(`/sessions/${p.ref_id}?requested=1`);
 }
 
@@ -185,7 +229,8 @@ export async function rescheduleSlot(bookingId: string, _prev: BookState, formDa
   redirect(`/sessions/${bookingId}?moved=1`);
 }
 
-export type CancelState = { error?: string; done?: string } | undefined;
+/** `consequence` and `expected`: a learner's refund that changed before they pressed Cancel, to show and ask again. */
+export type CancelState = { error?: string; done?: string; consequence?: string; expected?: number } | undefined;
 
 /** The artist can't make it: the learner is asked for the times they're free over the next 14 days. */
 export async function askToMoveSession(bookingId: string, _prev: CancelState): Promise<CancelState> {
@@ -200,15 +245,24 @@ export async function askToMoveSession(bookingId: string, _prev: CancelState): P
 }
 
 /**
- * `intent`: what the page offered, "withdraw" a request or "cancel" a booked session: a withdraw from a page shown before
- * the artist confirmed is refused, never turned into a paid cancellation (bookings.cancelBooking).
+ * `intent`: what the page offered, "withdraw" a request or cancel a booked session ("cancel-early" more than 24 hours
+ * before, "cancel-late" within them): a withdraw from a page shown before the artist confirmed is refused, never turned
+ * into a paid cancellation, and so is a cancel whose rules changed before it was pressed (bookings.cancelBooking). The
+ * form's `expected`: the refund the learner was shown; a different one now is shown to them, and nothing is cancelled.
  */
-export async function cancelSession(bookingId: string, intent: string, _prev: CancelState): Promise<CancelState> {
+export async function cancelSession(bookingId: string, intent: string, _prev: CancelState, form?: FormData): Promise<CancelState> {
   const user = await requireUser();
+  const shown = form?.get("expected");
+  const expected = typeof shown === "string" && /^\d+$/.test(shown) ? Number(shown) : undefined;
   let result;
   try {
-    result = await cancelBooking(bookingId, user.id, intent === "withdraw" ? "withdraw" : "cancel");
+    result = await cancelBooking(
+      bookingId, user.id, intent === "withdraw" ? "withdraw" : "cancel",
+      intent === "cancel-early" ? "early" : intent === "cancel-late" ? "late" : undefined,
+      expected,
+    );
   } catch (err) {
+    if (err instanceof RefundChanged) return { error: err.message, consequence: err.preview.message, expected: err.preview.refundCents ?? 0 };
     if (err instanceof BookingError) return { error: err.message };
     throw err;
   }
@@ -216,8 +270,8 @@ export async function cancelSession(bookingId: string, intent: string, _prev: Ca
 }
 
 /**
- * The learner can't make a session that starts within 24 hours (the user, 2026-12-13): it's too late to cancel, so the
- * artist records it for them, and there's no refund.
+ * The learner can't make a session that starts within 24 hours and has it recorded instead of cancelling (the user,
+ * 2026-12-13, 2026-12-16 and 2026-12-19): the artist records it for them, and there's no refund.
  */
 export async function cantMakeItAction(bookingId: string, _prev: CancelState): Promise<CancelState> {
   const user = await requireUser(["learner"], `/sessions/${bookingId}`);

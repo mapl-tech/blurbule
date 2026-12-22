@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { REPORT_HOURS } from "@/lib/booking-rules";
-import { canCheck, isRecordedSession, learnerCheck } from "@/lib/learner-checks";
+import { canCheck, isRecordedSession, learnerCheck, paidLookKind } from "@/lib/learner-checks";
 import { formatDay } from "@/lib/learner-payments";
 import type { Payment } from "@/lib/payments";
 import { canReport, reportDeadline, reportFor, reportStage } from "@/lib/problem-reports";
@@ -37,6 +37,8 @@ export async function LearnerCheckSection({
   const kind = payment.kind === "video" ? "video" : "live";
   // A session the learner wasn't at, recorded for them (the user, 2026-12-13): they check the recording.
   const recorded = await isRecordedSession(payment);
+  // The checklist names what the look covers, as it was bought or booked (lib/learner-checks.ts).
+  const lookKind = await paidLookKind(payment);
   const report = await reportFor(payment.id);
   const reportable = await canReport(payment, userId);
   const until = await reportDeadline(payment);
@@ -67,7 +69,7 @@ export async function LearnerCheckSection({
       <p id="check-next" className="mt-3">
         {
           {
-            looking: "Our team is looking into it, usually within 2 working days. The artist isn’t paid for it until we have.",
+            looking: "Our team is looking into it, as soon as we can. The artist isn’t paid for it until we have.",
             fixing: "Our team has asked the artist to fix it. We’ll check their fix and let you know.",
             checking: "The artist has sent a fix, and our team is checking it.",
             decided: report.outcome === "refunded" ? "It’s settled: you were refunded." : "It’s settled. Our team has written to you about it.",
@@ -80,15 +82,14 @@ export async function LearnerCheckSection({
   const sent = check && !report && (
     <>
       <p id="check-result" className="mt-3 text-ink-2">You sent its checklist on {formatDay(check.created_at, timezone)}: it had everything. Thank you.</p>
-      {reportable && until && (
-        <details className="mt-5">
-          <summary className="cursor-pointer font-semibold text-ink">Something wrong since?</summary>
-          <p className="mt-3 mb-5 text-ink-2">
-            Tell us by {formatWhen(until, timezone)}, and the artist isn’t paid for it until our team has looked into it.
-          </p>
-          <ProblemReportForm paymentId={payment.id} kind={kind} />
-        </details>
-      )}
+      {/* Sending it was their say on it (the user, 2026-12-17): no problem report after, so anything else is a message. */}
+      <p className="mt-3 text-small text-ink-2">
+        Anything else?{" "}
+        <Link href={`/contact?topic=payment&from=/payments/${payment.id}`} className="link font-semibold">
+          Contact us
+        </Link>
+        .
+      </p>
     </>
   );
 
@@ -129,10 +130,10 @@ export async function LearnerCheckSection({
               <Countdown until={until!} label="Time left to tick the checklist" className="mt-4" />
               {/* What happens to a problem: beside the list on a laptop, before it on a phone. */}
               <p className="mt-4 max-w-[30rem] text-small text-ink-2 lg:mt-6">
-                If something’s missing, our team looks into it, usually within 2 working days, and writes to you with what we’ve decided.
+                If something’s missing, our team looks into it as soon as we can, and writes to you with what we’ve decided.
               </p>
             </div>
-            <LearnerCheckForm paymentId={payment.id} kind={kind} recorded={recorded} />
+            <LearnerCheckForm paymentId={payment.id} kind={kind} recorded={recorded} lookKind={lookKind} />
           </div>
         </section>
       );
@@ -154,7 +155,7 @@ export async function LearnerCheckSection({
             {kind === "video" ? "Once you’ve watched it, tick" : recorded ? "You weren’t there, so the session was recorded for you. Once you’ve watched it, tick" : "Tick"} each one that’s true, by{" "}
             {formatWhen(until, timezone)}. If something isn’t, tell us what: the artist isn’t paid for it until our team has looked into it.
           </p>
-          <LearnerCheckForm paymentId={payment.id} kind={kind} recorded={recorded} />
+          <LearnerCheckForm paymentId={payment.id} kind={kind} recorded={recorded} lookKind={lookKind} />
         </>
       ) : reportable && until ? (
         // A session the learner didn't join, by our records: no checklist, but they can tell us what happened.

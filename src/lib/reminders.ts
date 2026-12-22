@@ -25,6 +25,10 @@ export type ReminderKind =
   | "payout_details"
   /** An artist's saved card running out (lib/payment-issues.ts). */
   | "card"
+  /** An artist in Canada not registered for GST/HST whose sales pass the C$30,000 small-supplier limit (lib/payment-issues.ts). */
+  | "gst_limit"
+  /** An artist's look spots renewing in 3 days, or hidden looks to pay for before they're deleted (lib/look-spots.ts). */
+  | "look_spots"
   /** Something waiting on our team: a decision, a fix to check, a bank's deadline (lib/team-reminders.ts). */
   | "team";
 
@@ -59,6 +63,8 @@ const TEAM_WORDS: Record<string, string> = {
   "dispute-rule": "Rule a bank dispute",
   payout: "A payout keeps failing",
   refund: "A refund hasn’t gone through",
+  "refund-failed": "A refund failed after Stripe took it",
+  "refund-outside": "A refund was made outside the site",
   content: "A report about a tutorial or an artist",
 };
 
@@ -79,6 +85,8 @@ export function reminderWords(kind: string, step: string) {
     learner_debt: "What they owe Blurbule",
     payout_details: "Payout account or tax information",
     card: "Card running out",
+    gst_limit: "GST/HST registration",
+    look_spots: "Look spots renewing",
   };
   const which =
     step === "last"

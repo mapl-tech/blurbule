@@ -1,6 +1,6 @@
 "use server";
 
-import { refresh } from "next/cache";
+import { refresh } from "@/lib/refresh";
 import { requireUser } from "@/lib/auth";
 import { siteOrigin } from "@/lib/site";
 import { run } from "@/lib/db";
@@ -33,7 +33,7 @@ function closedReason(p: Payment | null) {
 export async function openCardCheckout(paymentId: string): Promise<Answer<{ clientSecret?: string }>> {
   const p = await ownPayment(paymentId);
   if (!p || !await stillPayable(p)) return { error: closedReason(p) };
-  if (needsTaxPlace(p)) return { error: "Tell us where you live first, for sales tax." };
+  if (needsTaxPlace(p)) return { error: "Add your billing address first, for sales tax." };
   try {
     const clientSecret = await stripeClientSecret(p.id, await siteOrigin());
     return clientSecret ? { clientSecret } : { error: "Card payments aren’t available right now. Try again in a few minutes." };
@@ -65,7 +65,7 @@ export async function setTaxPlace(paymentId: string, _prev: TaxPlaceState, formD
   const p = await ownPayment(paymentId);
   if (!p || p.kind === "settle" || p.status !== "pending") return { error: closedReason(p) };
   const country = String(formData.get("country") ?? "").trim().toUpperCase();
-  if (!isLivingCountry(country)) return { fieldErrors: { country: "Choose the country you live in." } };
+  if (!isLivingCountry(country)) return { fieldErrors: { country: "Choose your billing country." } };
   let province: string | null = null;
   let postalCode: string | null = null;
   if (country === "CA") {

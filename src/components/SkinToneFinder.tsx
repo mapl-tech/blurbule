@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useTransition } from "react";
-import Image from "next/image";
+import Image, { getImageProps } from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { depthName, shadesName, shadesQuery, skinHex } from "@/lib/face";
@@ -12,7 +12,7 @@ import { prepareImage } from "@/components/PhotoSlot";
 import { PhotoSource } from "@/components/PhotoSource";
 import { ShadePicker } from "@/components/SkinTonePicker";
 import { noFaceNote, SkinSpotPhoto, SPOT_NOTE_TONE, spotNote, wholeFaceNote, type Spot, type SpotNote } from "@/components/SkinSpotPhoto";
-import { CheckCircle } from "@/components/icons";
+import { CheckCircle, Lock } from "@/components/icons";
 
 /**
  * Who is looking, for saving: someone signed out, someone whose profile can take the shades, or someone signed in who
@@ -23,12 +23,33 @@ export type FinderAccount = "guest" | "profile" | "learner-setup" | "artist-setu
 /** How to take a photo the finder reads well, under the camera's picture. */
 const CAMERA_TIP = "Face a window and look straight at the camera, with your face inside the outline.";
 
+/** The faces under the shades are 80px wide; fetched ahead at this size, they're the files the page then shows. */
+const FACE_SIZES = "80px";
+
+/**
+ * Every shade's face, fetched once the page has settled, so a face is there the moment its shade is chosen instead of
+ * loading in after it (the user, 2026-12-21: "when choosing my shade the selection glitches"). Ten small pictures.
+ */
+function warmShadeFaces() {
+  for (const face of Object.values(TONE_FACES)) {
+    if (!face) continue;
+    const { props } = getImageProps({ src: face, alt: "", fill: true, sizes: FACE_SIZES });
+    const img = new window.Image();
+    img.sizes = props.sizes ?? FACE_SIZES;
+    if (props.srcSet) img.srcset = props.srcSet;
+    img.src = props.src;
+  }
+}
+
 /**
  * Add a photo, get placed on one shade, or two side by side. The photo is read on this device (re-encoded locally,
  * never uploaded): the whole face first, then any spot the person taps, drags the ring to, or moves it to with the arrow
- * keys. Each shade chosen shows on a face beside the list, to compare with. The shades live in the address bar, so shades
- * in a shared link arrive already set and the way on to matching carries them; once confirmed, they can be saved to the
- * person's profile, so next time there's nothing to find.
+ * keys. Each shade chosen shows on a face, to compare with. The shades live in the address bar, so shades in a shared
+ * link arrive already set and the way on to matching carries them; once confirmed, they can be saved to the person's
+ * profile, so next time there's nothing to find.
+ *
+ * One calm card (the user, 2026-12-20: "Make this page award winning and not distracting"): the photo on one side and
+ * the shades on the other, the same height, with what was found and the way to keep it under the shades.
  */
 export function SkinToneFinder({
   shades: shownShades,
@@ -60,6 +81,15 @@ export function SkinToneFinder({
 
   // The photo's object URL goes when it's replaced, removed, or the page is left.
   useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
+
+  useEffect(() => {
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(warmShadeFaces, { timeout: 2500 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const id = window.setTimeout(warmShadeFaces, 800);
+    return () => window.clearTimeout(id);
+  }, []);
 
   function show(list: number[]) {
     startTransition(() => router.replace(`/skin-tone?${shadesQuery(list)}`, { scroll: false }));
@@ -141,91 +171,116 @@ export function SkinToneFinder({
   const facePhoto = !!reader?.face.ok;
 
   return (
-    <div className="mt-10 grid gap-12 md:mt-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,25rem)] lg:gap-14">
-      <div
-        id="shade-photo"
-        className="min-w-0 scroll-mt-24"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          onFile(e.dataTransfer.files?.[0]);
-        }}
-      >
-        {url ? (
-          <div className="flex flex-col items-center rounded-[16px] bg-blush-100 p-3 sm:p-4">
-            <SkinSpotPhoto
-              url={url}
-              alt="Your photo"
-              photo={reader}
-              spot={spot}
-              onSpot={readSpot}
-              imgClassName="max-h-[min(70vh,560px)]"
-            />
-            <div className="mt-4 flex flex-wrap justify-center gap-2">
-              {reader?.face.ok && !usingFace && (
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => readWholeFace(reader)}>
-                  Read my whole face
-                </button>
-              )}
-              <PhotoSource
-                onFile={onFile}
-                title="Take your photo"
-                tip={CAMERA_TIP}
-                guide
-                take="Take a new photo"
-                upload="Upload a new one"
-                primary="none"
-                inline
+    <div className="sf mt-10 md:mt-12">
+      <div className="sf-panes">
+        <div
+          id="shade-photo"
+          className="sf-photo scroll-mt-24"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            onFile(e.dataTransfer.files?.[0]);
+          }}
+        >
+          {url ? (
+            <div className="sf-photo-read">
+              <SkinSpotPhoto
+                url={url}
+                alt="Your photo"
+                photo={reader}
+                spot={spot}
+                onSpot={readSpot}
+                imgClassName="sf-photo-img max-h-[min(62vh,520px)] min-[1200px]:max-h-[min(58vh,460px)]"
               />
-              <button type="button" className="btn btn-ghost btn-sm" onClick={removePhoto}>
-                Remove photo
-              </button>
+              <div className="sf-tools">
+                {reader?.face.ok && !usingFace && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => readWholeFace(reader)}>
+                    Read my whole face
+                  </button>
+                )}
+                <PhotoSource
+                  onFile={onFile}
+                  title="Take your photo"
+                  tip={CAMERA_TIP}
+                  guide
+                  take="Take a new photo"
+                  upload="Upload a new one"
+                  primary="none"
+                  inline
+                />
+                <button type="button" className="btn btn-ghost btn-sm" onClick={removePhoto}>
+                  Remove photo
+                </button>
+              </div>
             </div>
-          </div>
-        ) : (
-          // Getting ready to read a face as soon as someone heads for a photo, so the reading feels immediate.
-          <div
-            onPointerEnter={preloadFaceReader}
-            onFocus={preloadFaceReader}
-            className="relative flex min-h-[280px] w-full flex-col items-center justify-center gap-3 rounded-[16px] bg-blush-100 px-6 py-10 text-center sm:min-h-[340px] sm:py-12"
-          >
-            <span aria-hidden className="absolute inset-0 rounded-[16px] border border-line-strong/40" />
-            <svg width="44" height="44" viewBox="0 0 24 24" fill="none" aria-hidden className="relative text-rose-700">
-              <path d="M4 8h3l2-2h6l2 2h3v11H4z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-              <circle cx="12" cy="13" r="3.5" stroke="currentColor" strokeWidth="1.5" />
-            </svg>
-            <p className="relative text-title font-semibold text-ink">Add a photo of your face</p>
-            <p className="relative max-w-[26rem] text-small text-ink-2">
-              Bare skin in daylight reads truest. Your photo never leaves this device.
-            </p>
-            {/* Main action until shades are chosen, and always for someone signed out: they sign up only with a photo. */}
-            <div className="relative mt-3">
-              <PhotoSource onFile={onFile} title="Take your photo" tip={CAMERA_TIP} guide primary={shades.length && account !== "guest" ? "none" : "take"} stack />
+          ) : (
+            // Getting ready to read a face as soon as someone heads for a photo, so the reading feels immediate.
+            <div onPointerEnter={preloadFaceReader} onFocus={preloadFaceReader} className="sf-drop">
+              <FaceGuide />
+              <h2 className="sf-drop-title">Add a photo of your face</h2>
+              <p className="sf-drop-text">Bare skin in daylight reads truest.</p>
+              {/* Main action until shades are chosen, and always for someone signed out: they sign up only with a photo. */}
+              <div className="sf-drop-actions">
+                <PhotoSource
+                  onFile={onFile}
+                  title="Take your photo"
+                  tip={CAMERA_TIP}
+                  guide
+                  primary={shades.length && account !== "guest" ? "none" : "take"}
+                  stack
+                />
+              </div>
+              <p className="sf-private">
+                <Lock className="size-4" />
+                Your photo never leaves this device.
+              </p>
             </div>
-          </div>
-        )}
-        <p className={`mt-4 min-h-[1.5em] text-center text-small text-pretty ${note ? SPOT_NOTE_TONE[note.tone] : ""}`} role="status">
-          {note?.text}
-        </p>
-      </div>
+          )}
+          <p className={`sf-note ${note ? SPOT_NOTE_TONE[note.tone] : ""}`} role="status">
+            {note?.text}
+          </p>
+        </div>
 
-      <div className="flex min-w-0 flex-col gap-8">
-        <ShadePicker
-          value={shades}
-          onChange={choose}
-          suggested={reading?.shades ?? null}
-          name="finder-depth"
-          legend="Your shade"
-          hint={
-            !reading && saved && saved.join() === shades.join()
-              ? "These are the shades saved to your profile. Add a photo or choose again to change them."
-              : "Or pick the shade closest to your jawline in daylight. Between two? Choose both."
-          }
-        />
-        {shades.length > 0 && <ShadeFaces shades={shades} />}
-        {shades.length > 0 && <SaveShades shades={shades} saved={saved} account={account} photo={url ? (facePhoto ? "face" : "no-face") : null} />}
+        <div className="sf-shades">
+          <ShadePicker
+            value={shades}
+            onChange={choose}
+            suggested={reading?.shades ?? null}
+            name="finder-depth"
+            legend="Your shade"
+            legendClassName="sf-legend"
+            hint={
+              !reading && saved && saved.join() === shades.join()
+                ? "These are the shades saved to your profile. Add a photo or choose again to change them."
+                : "Or pick the shade closest to your jawline in daylight. Between two? Choose both."
+            }
+          />
+          {shades.length > 0 && (
+            <div className="sf-result">
+              <ShadeFaces shades={shades} />
+              <SaveShades shades={shades} saved={saved} account={account} photo={url ? (facePhoto ? "face" : "no-face") : null} />
+            </div>
+          )}
+        </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Where a face goes: a dashed outline of a head and shoulders inside a camera's corners, drawn quietly so the buttons
+ * under it stay the thing to press.
+ */
+function FaceGuide() {
+  return (
+    <svg viewBox="0 0 160 176" aria-hidden className="sf-guide">
+      <path
+        className="sf-guide-corners"
+        d="M16 40V24a8 8 0 0 1 8-8h16M120 16h16a8 8 0 0 1 8 8v16M144 136v16a8 8 0 0 1-8 8h-16M40 160H24a8 8 0 0 1-8-8v-16"
+      />
+      <ellipse className="sf-guide-face" cx="80" cy="74" rx="34" ry="44" />
+      <path className="sf-guide-line" d="M38 160c3-21 20-33 42-33s39 12 42 33" />
+    </svg>
   );
 }
 
@@ -241,14 +296,16 @@ function ShadeFaces({ shades }: { shades: number[] }) {
   if (faces.length === 0) return null;
   const two = faces.length === 2;
   return (
-    <div className="@container border-t border-line pt-6">
+    <div className="sf-faces @container">
       {/* Side by side once there's room for the words beside them: more room with two faces. */}
-      <div className={`flex flex-col gap-4 ${two ? "@md:flex-row @md:items-start" : "@sm:flex-row @sm:items-start"}`}>
+      <div className={`flex flex-col gap-4 ${two ? "@md:flex-row @md:items-center" : "@sm:flex-row @sm:items-center"}`}>
         <div className="flex shrink-0 gap-2">
           {faces.map(({ depth, face }) => (
-            <div key={depth} className="w-24">
-              <span className="relative block aspect-[4/5] overflow-hidden rounded-[12px]" style={{ background: skinHex(depth) }}>
-                <Image src={face} alt="" fill placeholder="blur" sizes="96px" className="object-cover" />
+            <div key={depth} className="w-20">
+              {/* No blurred stand-in: it showed for a moment on every change. Until a face is drawn (they're fetched
+                  ahead, so it's a moment at most) the frame shows its shade's colour. */}
+              <span className="relative block aspect-[4/5] overflow-hidden rounded-[14px]" style={{ background: skinHex(depth) }}>
+                <Image src={face} alt="" fill sizes={FACE_SIZES} className="object-cover" />
               </span>
               <span
                 aria-hidden
@@ -258,8 +315,8 @@ function ShadeFaces({ shades }: { shades: number[] }) {
             </div>
           ))}
         </div>
-        <div className="min-w-0 text-small text-pretty">
-          <p className="font-semibold text-ink">
+        <div className="min-w-0 sf-copy text-pretty">
+          <p className="sf-faces-name">
             {/* Shade names break at spaces only, never at their dash. */}
             {faces.map(({ depth }, i) => (
               <span key={depth}>
@@ -304,9 +361,9 @@ function SaveShades({
 
   if (account === "profile") {
     return (
-      <div className="flex flex-col items-start gap-3 border-t border-line pt-6">
+      <div className="sf-save">
         {/* One live region for both states, so saving is announced. */}
-        <p role="status" className={`flex items-start gap-2 text-small ${isSaved ? "text-sage" : "text-ink-2"}`}>
+        <p role="status" className={`flex items-start gap-2 sf-copy ${isSaved ? "text-sage" : "text-ink-2"}`}>
           {isSaved && <CheckCircle className="mt-0.5 size-[18px]" />}
           {isSaved ? `${name} ${shades.length === 2 ? "are" : "is"} saved to your profile.` : pending ? "Saving…" : `Happy with ${name}?`}
         </p>
@@ -327,7 +384,7 @@ function SaveShades({
           </button>
         )}
         {error && (
-          <p role="alert" className="text-small text-danger">
+          <p role="alert" className="sf-copy text-danger">
             {error}
           </p>
         )}
@@ -338,8 +395,8 @@ function SaveShades({
   if (account !== "guest") {
     const setup = account === "artist-setup" ? "/studio/onboarding" : "/start";
     return (
-      <div className="flex flex-col items-start gap-3 border-t border-line pt-6">
-        <p className="text-small text-ink-2">To save {name}, finish your profile. Your shades will be filled in for you.</p>
+      <div className="sf-save">
+        <p className="sf-copy text-ink-2">To save {name}, finish your profile. Your shades will be filled in for you.</p>
         <Link href={`${setup}?${q}`} className="btn btn-primary">
           Finish my profile
         </Link>
@@ -356,15 +413,16 @@ function SaveShades({
   // No photo of their face yet: that comes first.
   if (photo !== "face") {
     return (
-      <div className="flex flex-col items-start gap-3 border-t border-line pt-6">
-        <p className="text-small text-ink-2">
+      <div className="sf-save">
+        <p className="sf-copy text-ink-2">
           {photo === "no-face"
             ? `To save ${name} to a profile, add a photo where we can see your face.`
             : `To save ${name} to a profile, add a photo of your face first.`}{" "}
           Only your shades are saved, never your photo.
         </p>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-          <a href="#shade-photo" className="btn btn-secondary">
+          {/* Hidden beside the photo pane (globals.css, shade page), whose own buttons are right there. */}
+          <a href="#shade-photo" className="btn btn-secondary sf-to-photo">
             {photo === "no-face" ? "Try another photo" : "Add a photo"}
           </a>
           {login}
@@ -374,10 +432,8 @@ function SaveShades({
   }
 
   return (
-    <div className="flex flex-col items-start gap-3 border-t border-line pt-6">
-      <p className="text-small text-ink-2">
-        Save {name} to a profile. Only your shades are saved, never your photo.
-      </p>
+    <div className="sf-save">
+      <p className="sf-copy text-ink-2">Save {name} to a profile. Only your shades are saved, never your photo.</p>
       <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
         <Link href={`/signup?${q}`} className="btn btn-primary">
           Sign up to save

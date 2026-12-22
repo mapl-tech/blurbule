@@ -1,9 +1,10 @@
 // Countries and US states for an artist's payout address. No imports, so pages, actions and the payments code can all
 // share it.
 //
-// Artists are paid by Wise in US dollars, to US account details: a US bank account, or the USD details of a Wise
-// account, which anyone can open in most countries (the user, 2026-12-12). So they can live anywhere; Wise asks for the
-// account holder's own address.
+// Artists are paid by Wise: in US dollars to a US bank account or the USD details of a Wise account, which anyone can
+// open in most countries (the user, 2026-12-12), or in their own currency to a bank account at home (2026-12-15,
+// lib/payout-routes.ts). So they can live anywhere; Wise asks for the account holder's own address. US_STATES is also
+// the tax form's list; the payout form uses Wise's own (payout-routes PAYOUT_US_STATES).
 
 /** Every country an artist can give as their address, by its two-letter code. */
 const COUNTRIES: Record<string, string> = {

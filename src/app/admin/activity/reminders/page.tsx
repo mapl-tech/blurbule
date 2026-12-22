@@ -44,6 +44,7 @@ const KINDS = {
   money: { label: "Money owed", sql: "r.kind IN ('artist_debt','learner_debt')" },
   payout_details: { label: "Payout details", sql: "r.kind = 'payout_details'" },
   card: { label: "Cards running out", sql: "r.kind = 'card'" },
+  look_spots: { label: "Look spots", sql: "r.kind = 'look_spots'" },
   team: { label: "For our team", sql: "r.kind = 'team'" },
 } as const;
 type Kind = keyof typeof KINDS;
@@ -270,7 +271,7 @@ async function AdminReminders({ searchParams }: { searchParams: PageProps<"/admi
                         <time dateTime={r.created_at} className="tabular-nums">
                           {formatInZone(r.created_at, tz, { hour: "numeric", minute: "2-digit" })}
                         </time>
-                        <span className={`rounded-full px-2.5 py-0.5 font-semibold ${r.kind === "team" ? "bg-cocoa text-white" : "bg-blush-100 text-rose-800"}`}>
+                        <span className={`rounded-full px-2.5 py-0.5 font-semibold ${r.kind === "team" ? "bg-cocoa text-white" : "bg-blush-200 text-rose-800"}`}>
                           To {r.kind === "team" ? "our team" : (r.name ?? "a deleted account")}
                           {who ? `, ${who}` : ""}
                         </span>

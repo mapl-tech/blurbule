@@ -1,7 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { refresh } from "next/cache";
+import { refresh } from "@/lib/refresh";
 import { profileSide, requireUser } from "@/lib/auth";
 import { run, nowIso } from "@/lib/db";
 import { getFaceProfile } from "@/lib/queries";

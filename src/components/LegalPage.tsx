@@ -76,7 +76,8 @@ function CardList({ items, path, className = "" }: { items: string[]; path: stri
   return (
     // Its padding follows the card's own width rather than the window's.
     <div className={`@container ${className}`}>
-      <ul className="flex flex-col gap-3 rounded-[20px] bg-paper-2 p-6 text-body leading-[1.7] text-ink @xl:px-8">
+      {/* role="list": without bullets Safari stops reading it out as a list (the Sentinel review, 2026-12-20). */}
+      <ul role="list" className="flex flex-col gap-3 rounded-[20px] bg-paper-2 p-6 text-body leading-[1.7] text-ink @xl:px-8">
         {items.map((item, j) => (
           <li key={j} className="flex gap-3 text-pretty">
             {/* Level with the first line where the font sets its own bullet (•), a little above the middle of the
@@ -160,7 +161,7 @@ export function LegalPage({ doc, path }: { doc: LegalDoc; path: string }) {
             </p>
             {doc.hasPlaceholders && (
               <p className="notice notice-warn mt-6">
-                This is a draft. Details still to be filled in are marked <Placeholder>[LIKE THIS]</Placeholder>.
+                This is a draft. <Placeholder>[LIKE THIS]</Placeholder> marks the details still to be filled in.
               </p>
             )}
           </header>
@@ -181,7 +182,7 @@ export function LegalPage({ doc, path }: { doc: LegalDoc; path: string }) {
           ))}
 
           <p className="mt-14 border-t border-line pt-6 text-body">
-            <a href="#main" className="link">
+            <a href="#main" className="link inline-flex min-h-11 items-center">
               Back to the top
             </a>
           </p>

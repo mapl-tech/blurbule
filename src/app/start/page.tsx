@@ -51,8 +51,12 @@ async function StartFlow({ searchParams }: { searchParams: PageProps<"/start">["
 
 export default function StartPage(props: PageProps<"/start">) {
   return (
-    <Suspense fallback={<PageSkeleton />}>
-      <StartFlow searchParams={props.searchParams} />
-    </Suspense>
+    <>
+      {/* The header's "Find my matches" leads here, so it steps aside on this page (.header-cta in globals.css). */}
+      <span hidden data-hide-header-cta />
+      <Suspense fallback={<PageSkeleton />}>
+        <StartFlow searchParams={props.searchParams} />
+      </Suspense>
+    </>
   );
 }

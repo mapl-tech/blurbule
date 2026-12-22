@@ -6,21 +6,24 @@ import { all, nowIso, parseJson } from "@/lib/db";
 import { bookingLabel, canJoin, settleBookings, type Booking } from "@/lib/bookings";
 import { getFaceProfile, pickedArtists, toMatchProfile } from "@/lib/queries";
 import { knownUndertone, lidPhrase, shadesName, toShades, type PartialFeatureSet } from "@/lib/face";
-import { formatDay, learnerPayments, paymentState, paymentWhat } from "@/lib/learner-payments";
+import { formatDay, learnerPayments, paymentDay, paymentLink, paymentState, paymentWhat } from "@/lib/learner-payments";
 import { bookingNoticeText, type BookingNotice } from "@/lib/notifications";
 import { mediaUrl, photoSrcSet } from "@/lib/media";
 import { formatUsd } from "@/lib/money";
 import { LEARNER_PORTAL, noticeSideSql } from "@/lib/portal";
+import { TAX_GIVEN } from "@/lib/card-sql";
 import { PageSkeleton, formatWhen } from "@/components/ui";
 import { ArrowRight } from "@/components/icons";
 
 export const metadata = { title: LEARNER_PORTAL };
 
-type Upcoming = Booking & { name: string };
+type Upcoming = Booking & { name: string; look_title: string | null };
 type Watching = { id: string; title: string; name: string; after: string | null };
 type News = {
   id: string;
-  kind: "new_match" | BookingNotice;
+  kind: "new_match" | "payout" | "moderation" | BookingNotice;
+  /** When it was sent: a reminder says "today" or "tomorrow" as it did then. */
+  created_at: string;
   read_at: string | null;
   expert_id: string | null;
   booking_id: string | null;
@@ -28,7 +31,10 @@ type News = {
   starts_at: string | null;
   minutes: number | null;
   status: string | null;
-  name: string;
+  /** The artist's name (a new match, a session); none for a notice with its own words, like a refund. */
+  name: string | null;
+  title: string | null;
+  path: string | null;
 };
 
 /**
@@ -56,7 +62,9 @@ async function Overview() {
     : null;
 
   const upcoming = await all<Upcoming>(
-    `SELECT b.*, u.display_name AS name FROM bookings b JOIN users u ON u.id = b.expert_id
+    `SELECT b.*, u.display_name AS name,
+            COALESCE((SELECT s.title FROM look_snapshots s WHERE s.id = b.snapshot_id), (SELECT l.title FROM looks l WHERE l.id = b.look_id)) AS look_title
+       FROM bookings b JOIN users u ON u.id = b.expert_id
       WHERE b.user_id = ? AND b.status IN ('confirmed','requested') AND b.ends_at > ? ORDER BY b.starts_at LIMIT 3`,
     user.id,
     now,
@@ -71,13 +79,15 @@ async function Overview() {
   const payments = await learnerPayments(user.id, 3);
   const news = await all<News>(
     // The learner side's notices only (someone who also teaches has theirs in the studio), and no new match with an
-    // artist who's hidden since (bookings.hideArtist).
-    `SELECT n.id, n.kind, n.read_at, n.expert_id, n.booking_id, n.score, b.starts_at, b.minutes, b.status, u.display_name AS name
+    // artist learners can't find now: hidden since (bookings.hideArtist), or whose tax information isn't in, as on the
+    // Notifications page (logic audit 2026-12-18). Those with their own words (a refund, a report, our team acting on
+    // the account) have no artist or session to name: they say what they are.
+    `SELECT n.id, n.kind, n.created_at, n.read_at, n.expert_id, n.booking_id, n.score, n.title, n.path, b.starts_at, b.minutes, b.status, u.display_name AS name
        FROM notifications n
        LEFT JOIN bookings b ON b.id = n.booking_id
-       JOIN users u ON u.id = CASE WHEN n.kind = 'new_match' THEN n.expert_id ELSE b.expert_id END
+       LEFT JOIN users u ON u.id = CASE WHEN n.kind = 'new_match' THEN n.expert_id ELSE b.expert_id END
       WHERE n.user_id = ? AND ${noticeSideSql("learner")}
-        AND NOT (n.kind = 'new_match' AND EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = n.expert_id AND he.hidden_at IS NOT NULL))
+        AND NOT (n.kind = 'new_match' AND NOT EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = n.expert_id AND he.hidden_at IS NULL AND ${TAX_GIVEN("he")}))
       ORDER BY n.created_at DESC LIMIT 3`,
     user.id,
   );
@@ -88,7 +98,7 @@ async function Overview() {
         <p className="s-label s-label-peach lg:hidden">{LEARNER_PORTAL}</p>
         <h1 className="display display-2 mt-4 text-ink [overflow-wrap:anywhere] lg:mt-0">Hey, {user.display_name}</h1>
         <p className="mt-3 max-w-[36rem] text-body text-ink-2 md:text-[18px]">
-          {profile ? "Your matches, lessons, sessions and payments, all in one place." : "Let’s find your makeup crush."}
+          {profile ? "Your matches, tutorials, live sessions and payments, all in one place." : "Let’s find your makeup crush."}
         </p>
       </header>
 
@@ -107,6 +117,8 @@ async function Overview() {
         </section>
       )}
 
+      {/* Cards in a row as tall as each other, as they were (the user, 2026-12-19: "reverting this to the previous style,
+          boxes same height"). */}
       <div className="grid gap-5 xl:grid-cols-2">
         <Card id="next" title="Up next" more={{ href: "/sessions", label: "All sessions" }}>
           {upcoming.length ? (
@@ -114,7 +126,9 @@ async function Overview() {
               {upcoming.map((b) => (
                 <li key={b.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3 first:pt-0">
                   <Link href={`/sessions/${b.id}`} className="min-w-0 flex-1 hover:text-rose-700">
-                    <span className="block font-semibold text-ink">Live with {b.name}</span>
+                    {/* The look's title first, as booked (the user, 2026-12-18: "put the title here too"), as on Live sessions; two lines at most, ending in "…". */}
+                    <span title={b.look_title ?? undefined} className="line-clamp-2 font-semibold text-ink [overflow-wrap:anywhere]">{b.look_title ?? "Live session"}</span>
+                    <span className="block text-small text-ink-2">Live with {b.name}</span>
                     <span className="block text-small text-ink-2">{formatWhen(b.starts_at, user.timezone)}</span>
                     {/* A request, a new time or a move still waiting for someone's answer. */}
                     {(b.status === "requested" || b.proposed_at || b.move_asked_at) && (
@@ -131,7 +145,7 @@ async function Overview() {
             </ul>
           ) : (
             <Empty
-              text="No live sessions booked. Book one from an artist’s page and watch the whole look done on their own face while you ask anything."
+              text="No live sessions booked. Book one from an artist’s page: just you and them on a video call, watching the whole look done on their face while you ask anything."
               href="/matches"
               label="Browse my matches"
             />
@@ -146,7 +160,7 @@ async function Overview() {
                   <Link href={`/looks/${l.id}`} className="group flex items-center gap-4">
                     <Thumb id={l.after} />
                     <span className="min-w-0">
-                      <span className="block font-semibold text-ink group-hover:text-rose-700">{l.title}</span>
+                      <span title={l.title} className="line-clamp-2 font-semibold text-ink [overflow-wrap:anywhere] group-hover:text-rose-700">{l.title}</span>
                       <span className="block text-small text-ink-2">with {l.name}</span>
                     </span>
                   </Link>
@@ -187,11 +201,11 @@ async function Overview() {
                 const state = paymentState(p);
                 return (
                   <li key={p.id} className="py-3 first:pt-0">
-                    <Link href={`/payments/${p.id}`} className="group flex items-start justify-between gap-4">
+                    <Link href={paymentLink(p)} className="group flex items-start justify-between gap-4">
                       <span className="min-w-0">
-                        <span className="block font-semibold text-ink group-hover:text-rose-700">{paymentWhat(p)}</span>
+                        <span className="block font-semibold text-ink [overflow-wrap:anywhere] group-hover:text-rose-700">{paymentWhat(p)}</span>
                         <span className="block text-small text-ink-2">
-                          with {p.artist}, {formatDay(p.paid_at ?? p.created_at, user.timezone)}
+                          {p.kind === "settle" ? "to Blurbule" : `with ${p.artist}`}, {formatDay(paymentDay(p), user.timezone)}
                         </span>
                       </span>
                       <span className="shrink-0 text-right">
@@ -214,8 +228,8 @@ async function Overview() {
               {news.map((n) => (
                 <li key={n.id} className="py-3 first:pt-0">
                   <Link
-                    href={n.kind === "new_match" ? `/experts/${n.expert_id}` : `/sessions/${n.booking_id}`}
-                    className="group flex items-start gap-3"
+                    href={n.kind === "new_match" ? `/experts/${n.expert_id}` : n.booking_id ? `/sessions/${n.booking_id}` : (n.path ?? "/notifications")}
+                    className="group flex min-h-11 items-start gap-3 py-1"
                   >
                     {!n.read_at && (
                       <span className="mt-2 size-2 shrink-0 rounded-full bg-rose-700" aria-hidden />
@@ -225,8 +239,8 @@ async function Overview() {
                       {n.kind === "new_match"
                         ? `${n.name} is a new Blurbule match${n.score ? `, ${n.score}%` : ""}`
                         : n.starts_at && n.minutes
-                          ? bookingNoticeText(n.kind, { starts_at: n.starts_at, minutes: n.minutes, status: n.status ?? undefined }, n.name, false, user.timezone).title
-                          : n.name}
+                          ? bookingNoticeText(n.kind as BookingNotice, { starts_at: n.starts_at, minutes: n.minutes, status: n.status ?? undefined }, n.name ?? "", false, user.timezone, n.created_at).title
+                          : (n.title ?? n.name ?? "A notification")}
                     </span>
                   </Link>
                 </li>
@@ -261,8 +275,8 @@ async function Overview() {
               Good with a brush?
             </h2>
             <p className="mt-1.5 max-w-[34rem] text-small text-ink-2">
-              Teach on Blurbule with the account you have. Your looks reach learners who share your features, and
-              you’re paid for every tutorial they unlock and every live session.
+              Use the account you have, no studio needed. Teach learners who share your features, and you’re paid
+              for every tutorial they unlock and every live session.
             </p>
           </div>
           <Link href="/teach" className="btn btn-secondary shrink-0">
@@ -308,7 +322,7 @@ function Empty({ text, href, label }: { text: string; href?: string; label?: str
 /** A small photo: a look's finished face, or an artist's own (round). */
 function Thumb({ id, round = false }: { id: string | null; round?: boolean }) {
   const url = mediaUrl(id);
-  const shape = round ? "size-12 rounded-full" : "h-16 w-[52px] rounded-[12px]";
+  const shape = round ? "size-12 rounded-full" : "h-16 w-12 rounded-[12px]";
   return url ? (
     // eslint-disable-next-line @next/next/no-img-element
     <img src={url} srcSet={photoSrcSet(url)} sizes="64px" alt="" className={`${shape} shrink-0 bg-blush-100 object-cover object-[50%_35%]`} />

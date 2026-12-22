@@ -34,11 +34,26 @@ const nextConfig: NextConfig = {
     "next-server": SERVER_NEVER_READS,
   },
   async redirects() {
-    // The Looks tab became Reports (the user, 2026-12-13): old links and bookmarks land there.
-    return [{ source: "/admin/looks", destination: "/admin/reports", permanent: false }];
+    return [
+      // The Looks tab became Reports (the user, 2026-12-13): old links and bookmarks land there.
+      { source: "/admin/looks", destination: "/admin/reports", permanent: false },
+      // The Payouts page's Payout history tab folded into the Earnings page's History table (the user, 2026-12-15).
+      { source: "/studio/payouts", has: [{ type: "query", key: "tab", value: "history" }], destination: "/studio/earnings#history", permanent: false },
+    ];
   },
   async headers() {
     return [
+      {
+        // Standard protections on every response: browsers don't guess a file's type, other sites can't show these pages
+        // in a frame (so they can't be dressed up to trick someone into a click), and links to other sites pass on only
+        // the domain, never the page.
+        source: "/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        ],
+      },
       {
         // The speech-to-text files an artist's device fetches once to draft a transcript (about 95 MB). Sent as they
         // are rather than compressed on the fly, so each keeps its length: the download progress is measured with it.

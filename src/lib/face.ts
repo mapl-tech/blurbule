@@ -8,26 +8,35 @@ import type { SkinType } from "./skin-types";
  * How light or deep skin is: six named shades, Fair, Light, Medium, Tan, Deep and Very deep, with an in-between step
  * after each of the first four, so a person between two can say so (anyone between Tan–deep and Deep, or Deep and Very
  * deep, picks both). Every step has a swatch per undertone, mixed like a foundation range; `neutral` stands in when the
- * undertone isn't known. Very deep continues Deep's steps in CIELAB: about 8 L* darker, a little less chroma.
+ * undertone isn't known.
+ *
+ * The ten steps are the Monk Skin Tone Scale (Dr. Ellis Monk, with Google): the user chose it on 2026-12-18 ("using
+ * monks 10 shade scale, create the 10 shades with people"). The neutral swatches are its ten colours, unchanged. Warm,
+ * cool and olive turn its hue and change its richness by as much as they did on the earlier scale, so each still reads
+ * as skin (a fixed shift turned the palest olive green). Each step's face is in lib/tone-faces.ts; Very deep's is the
+ * guide's Espresso (the user, the same day: "redo the strip with espresso as very deep"), whose skin reads within
+ * 1.5 L* of Monk 10, as Tan's, Bronze's and Walnut's do of Monk 7 to 9.
  */
 export const SKIN_DEPTHS = [
-  { depth: 1, name: "Fair", named: true, hex: { warm: "#faddc5", neutral: "#fbdccb", cool: "#fddbd0", olive: "#f1e0cc" } },
-  { depth: 2, name: "Fair–light", named: false, hex: { warm: "#eecbad", neutral: "#f0cab3", cool: "#f1c9ba", olive: "#e3ceb6" } },
-  { depth: 3, name: "Light", named: true, hex: { warm: "#deb792", neutral: "#e0b69a", cool: "#e3b4a2", olive: "#d2bb9d" } },
-  { depth: 4, name: "Light–medium", named: false, hex: { warm: "#cda37a", neutral: "#d0a283", cool: "#d3a08c", olive: "#c1a787" } },
-  { depth: 5, name: "Medium", named: true, hex: { warm: "#ba8d61", neutral: "#bd8b6b", cool: "#c08975", olive: "#ad916e" } },
-  { depth: 6, name: "Medium–tan", named: false, hex: { warm: "#a6784c", neutral: "#a97657", cool: "#ac7461", olive: "#997c59" } },
-  { depth: 7, name: "Tan", named: true, hex: { warm: "#8d613b", neutral: "#8f6045", cool: "#915e4f", olive: "#816647" } },
-  { depth: 8, name: "Tan–deep", named: false, hex: { warm: "#754f31", neutral: "#764d39", cool: "#784c42", olive: "#6b533a" } },
-  { depth: 9, name: "Deep", named: true, hex: { warm: "#593b28", neutral: "#5a3b2e", cool: "#5a3a34", olive: "#523e2e" } },
-  { depth: 10, name: "Very deep", named: true, hex: { warm: "#422a1d", neutral: "#432b22", cool: "#432a26", olive: "#3d2d22" } },
+  { depth: 1, name: "Fair", named: true, hex: { warm: "#f5ede3", neutral: "#f6ede4", cool: "#f7ede5", olive: "#f3eee5" } },
+  { depth: 2, name: "Fair–light", named: false, hex: { warm: "#f2e7d9", neutral: "#f3e7db", cool: "#f4e7dd", olive: "#eee8dd" } },
+  { depth: 3, name: "Light", named: true, hex: { warm: "#f4ebcd", neutral: "#f7ead0", cool: "#fae9d2", olive: "#f0ecd4" } },
+  { depth: 4, name: "Light–medium", named: false, hex: { warm: "#e5dab7", neutral: "#eadaba", cool: "#eed8bc", olive: "#e2dbbf" } },
+  { depth: 5, name: "Medium", named: true, hex: { warm: "#d3bf92", neutral: "#d7bd96", cool: "#dbbb9a", olive: "#cdc09c" } },
+  { depth: 6, name: "Medium–tan", named: false, hex: { warm: "#9c804f", neutral: "#a07e56", cool: "#a57c5c", olive: "#94815b" } },
+  { depth: 7, name: "Tan", named: true, hex: { warm: "#805d3c", neutral: "#825c43", cool: "#835b49", olive: "#795f45" } },
+  { depth: 8, name: "Tan–deep", named: false, hex: { warm: "#604230", neutral: "#604134", cool: "#614139", olive: "#5b4434" } },
+  { depth: 9, name: "Deep", named: true, hex: { warm: "#393128", neutral: "#3a312a", cool: "#3a302b", olive: "#37322b" } },
+  { depth: 10, name: "Very deep", named: true, hex: { warm: "#28231e", neutral: "#292420", cool: "#292321", olive: "#272420" } },
 ] as const;
 
 export const UNDERTONES = [
-  { value: "warm", label: "Warm", hint: "Veins look greenish; gold jewellery flatters you; you tan easily." },
-  { value: "cool", label: "Cool", hint: "Veins look blue or purple; silver flatters you; pink or red flushes." },
-  { value: "neutral", label: "Neutral", hint: "A mix of both; gold and silver both work." },
-  { value: "olive", label: "Olive", hint: "A green-grey cast; many foundations look too pink or too orange on you." },
+  // The clues the undertones blog post backs (white paper in daylight, how sun treats you, olive misses), not the vein
+  // and jewellery tests it calls unreliable (text audit 2026-12-18, P36).
+  { value: "warm", label: "Warm", hint: "Golden or yellow next to white paper in daylight; sun turns you golden, not rosy." },
+  { value: "cool", label: "Cool", hint: "Pinker next to white paper in daylight; you burn and stay rosy." },
+  { value: "neutral", label: "Neutral", hint: "A mix of both: neither pink nor golden wins." },
+  { value: "olive", label: "Olive", hint: "A greenish cast; many foundations look too yellow, too orange or ashy on you." },
 ] as const;
 
 export type Undertone = (typeof UNDERTONES)[number]["value"];
@@ -95,13 +104,24 @@ const toneWords = (shades: number[], undertone?: string | null) =>
   knownUndertone(undertone) ? `${shadesName(shades)}, ${undertone}` : shadesName(shades);
 
 /**
- * Where a photo's skin sits on the scale, from its CIELAB lightness. A photo reads lighter than the skin's own swatch
- * (it is exposed for the face, and light on the cheeks lifts the average), so this follows how faces measure in evenly
- * lit photos rather than the swatches: Light at L* 71 and about 4.25 L* a step. Within a quarter step of a shade it
+ * How each step's own face on the site (lib/tone-faces.ts) reads, as the skin tone finder reads a photo: the CIELAB L*
+ * of the middle half of the face's skin by lightness (lib/faceScan.ts). Measured on the headshots the user picked on
+ * 2026-12-18. From Medium to Deep the faces were set to even steps (about 8.6 apart), so no two neighbours look alike. A
+ * photo that reads lighter than Fair's face is Fair, and one that reads deeper than Very deep's face is Very deep.
+ */
+const FACE_L = [79.4, 77.3, 72.7, 70.5, 65.8, 57.2, 48.7, 40.1, 31.5, 23.9] as const;
+
+/**
+ * Where a photo's skin sits on the scale, from its CIELAB lightness. A photo reads differently from a flat swatch (it is
+ * exposed for the face, and light on the cheeks lifts the average), so each step is placed where its own face reads
+ * (FACE_L), and a photo between two faces sits between their steps in proportion. Within a quarter step of a shade it
  * gives that shade; between two, it gives both. A first guess, for the person to confirm or change.
  */
 export function shadesFromPhotoLightness(L: number): number[] {
-  const x = Math.min(SKIN_DEPTHS.length, Math.max(1, 3 + (71 - L) / 4.25));
+  const last = FACE_L.length - 1;
+  // The first face that reads deeper than the photo: the photo sits between its step and the one before.
+  const deeper = FACE_L.findIndex((f) => f < L);
+  const x = deeper === 0 ? 1 : deeper < 0 ? last + 1 : deeper + (FACE_L[deeper - 1] - L) / (FACE_L[deeper - 1] - FACE_L[deeper]);
   const below = Math.floor(x);
   const past = x - below;
   return past > 0.25 && past < 0.75 && below < SKIN_DEPTHS.length ? [below, below + 1] : [Math.round(x)];

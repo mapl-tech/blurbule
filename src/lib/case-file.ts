@@ -1,8 +1,11 @@
 import "server-only";
 import { all, one, parseJson } from "./db";
 import { formatUsd } from "./money";
+import { provincialLabel, taxLabel } from "./sales-tax";
+import { formatMoney, rateWords } from "./payout-routes";
 import { getPayment, artistDebt, type Payment } from "./payments";
-import { getBooking, bookingLabel, type Booking } from "./bookings";
+import { getBooking, bookingLabel, pastGrace, sessionEnd, type Booking } from "./bookings";
+import { attendanceOf, fromStartWords, lockedOutWords, meantToHappen, minutesFromStart, type LockedOutWhy, type SideAttendance } from "./room-attendance";
 import { problemReasonLabel } from "./problem-reasons";
 import { formatInZone, zoneLabel } from "./zones";
 import { boughtVideo, saleTutorialTick, type BoughtVideo } from "./admin-checklists";
@@ -11,6 +14,7 @@ import { LIVE_BOOKED_STATUSES, LIVE_HELD_STATUSES } from "./admin-people";
 import { LIVE_LOOK } from "./queries";
 import { lengthWords } from "./booking-rules";
 import { bankReasonWords } from "./disputes";
+import { orderNumber } from "./order-number";
 
 /** A payment's status, as the rest of the admin pages say it. */
 const PAYMENT_WORDS: Record<string, string> = {
@@ -57,6 +61,13 @@ export type CaseFile = {
   learner: Party;
   artist: Party;
   money: [string, string][];
+  /**
+   * For a live session: when it was meant to start and end, and when each of them came into the room, came back and
+   * was last in it, and any time one tried to come in once it was closed to them (the user, 2026-12-19: "the admin
+   * dashboard should collect info on what time learner and artist join the live session and when the session was
+   * meant to start"). Empty for a tutorial.
+   */
+  joining: [string, string][];
   agreement: [string, string][];
   evidence: { title: string; body: string; at?: string }[];
   /**
@@ -99,7 +110,7 @@ export async function party(id: string, side: "learner" | "artist", exceptPaymen
               (SELECT COUNT(*) FROM problem_reports WHERE user_id = ?1 AND payment_id IS NOT ?2) AS reports,
               (SELECT COUNT(*) FROM disputes d JOIN payments p ON p.id = d.payment_id WHERE p.user_id = ?1 AND p.id IS NOT ?2) AS disputes,
               (SELECT COUNT(*) FROM bookings WHERE user_id = ?1 AND status = 'no_show_user') AS noshow,
-              (SELECT COUNT(*) FROM bookings WHERE user_id = ?1 AND status = 'cancelled_by_user') AS cancels`,
+              (SELECT COUNT(*) FROM bookings WHERE user_id = ?1 AND status IN ('cancelled_by_user','cancelled_by_user_late')) AS cancels`,
       id, exceptPayment,
     ))!;
     history.push(
@@ -167,11 +178,19 @@ function eventWords(kind: string, d: Record<string, unknown>, t: (iso: string) =
       return { title: "Didn’t answer within 24 hours: declined automatically", tone: "bad" };
     case "cancelled":
       return {
-        title: `Cancelled (by the ${d.by ?? "?"})`,
+        title: `Cancelled${d.late ? " within 24 hours" : ""} (by the ${d.by ?? "?"})`,
         detail: [
           d.starts_at ? `It was booked for ${at("starts_at")}.` : "",
           typeof d.refund_cents === "number" ? `${formatUsd(d.refund_cents)} back to the learner.` : "",
-          typeof d.fee_cents === "number" ? `Cancellation fee ${formatUsd(d.fee_cents)}.` : "",
+          // An artist cancelling more than 24 hours ahead owes what refunding the learner cost (the card payment's cost);
+          // within 24 hours, the late fee (the owner, 2026-12-16). Events from before then have no "late".
+          typeof d.fee_cents === "number"
+            ? d.by === "artist" && d.late === false
+              ? `Charged to the artist: ${formatUsd(d.fee_cents)}, the card processing fee (before any GST/HST, and the cost of charging their card).`
+              : d.by === "artist" && d.late
+                ? `Late cancellation fee ${formatUsd(d.fee_cents)}.`
+                : `Cancellation fee ${formatUsd(d.fee_cents)}.`
+            : "",
         ]
           .filter(Boolean)
           .join(" "),
@@ -188,18 +207,31 @@ function eventWords(kind: string, d: Record<string, unknown>, t: (iso: string) =
     case "learner_not_free":
       return { title: "Said they aren’t free at another time: it stays as booked" };
     case "free_times_deadline_passed":
-      return { title: "No free times sent within 24 hours: it stays as booked" };
+      return { title: "No free times sent in time: it stays as booked" };
     case "moved_by_artist":
       return { title: "Picked one of the learner’s times", detail: `From ${at("from")} to ${at("to")}.` };
     case "pick_deadline_passed":
-      return { title: "Didn’t pick one of the learner’s times within 24 hours: counts as the artist cancelling", tone: "bad" };
+      return { title: "Didn’t pick one of the learner’s times in time: counts as the artist cancelling", tone: "bad" };
     case "learner_cant_make_it":
-      return { title: "The learner said they can’t make it: it goes ahead as a recording for them" };
+      return { title: "The learner can’t make it and asked for a recording instead" };
     case "trouble_joining":
       return { title: `Told our team they had trouble joining (${d.role === "artist" ? "the artist" : "the learner"})`, detail: "See Messages for what they wrote." };
     case "learner_joined":
-    case "artist_joined":
-      return { title: "Joined the room" };
+    case "artist_joined": {
+      // Stamped by the site for someone already in the room when it started (notePresence): they joined then.
+      if (d.in_room_at_start) return { title: "In the room at the start, so counted as joined then" };
+      const from = typeof d.minutes === "number" ? fromStartWords(d.minutes) : undefined;
+      return { title: d.again ? "Came back to the room" : "Joined the room", detail: from ? `${from[0].toUpperCase()}${from.slice(1)}.` : undefined };
+    }
+    case "learner_join_refused":
+    case "artist_join_refused": {
+      const why = (typeof d.why === "string" && Object.hasOwn(lockedOutWords, d.why) ? d.why : "grace") as LockedOutWhy;
+      return {
+        title: `Tried to join${typeof d.minutes === "number" ? ` ${fromStartWords(d.minutes)}` : ""}, but the room was closed to them`,
+        detail: lockedOutWords[why],
+        tone: "bad",
+      };
+    }
     case "completed":
       return { title: "Session over: both joined", tone: "good" };
     case "artist_no_show":
@@ -209,13 +241,28 @@ function eventWords(kind: string, d: Record<string, unknown>, t: (iso: string) =
     case "recorded_for_learner":
       return { title: "Session over: the learner wasn’t there, so the artist recorded it for them" };
     case "neither_joined":
-      return { title: "Neither joined within 15 minutes: the learner refunded, less the card and service fees", tone: "bad" };
+      return { title: "Neither joined within 15 minutes: the learner refunded, less the card and platform fees", tone: "bad" };
+    case "not_recorded":
+      return { title: "Session over: the learner wasn’t there and nothing was recorded, so it counts as neither joining: the learner refunded, less the card and platform fees", tone: "bad" };
     case "timezone_confirmed":
       return { title: `Confirmed their time zone: ${typeof d.timezone === "string" ? zoneLabel(d.timezone) : "?"}`, detail: typeof d.before === "string" && d.before !== d.timezone ? `It was ${zoneLabel(d.before)}.` : undefined };
     case "tutorial_watched":
       return { title: d.percent === 0 ? "Started watching the tutorial" : d.percent === 100 ? "Watched the tutorial to the end" : `Watched ${d.percent}% of the tutorial` };
     case "admin_note":
       return { title: "Note from our team", detail: String(d.note ?? "") };
+    // Cloudflare records the call when the artist's room asks (lib/call-recordings.ts), and the site copies it into our
+    // storage once it's saved.
+    case "recording_started":
+      return { title: "Recording started" };
+    case "recording_saved": {
+      const s = typeof d.seconds === "number" ? d.seconds : 0;
+      return { title: "Recording saved", detail: s ? `${s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`} long.` : undefined, tone: "good" };
+    }
+    case "recording_lost":
+      return { title: "A recording couldn’t be saved", detail: typeof d.why === "string" ? d.why : undefined, tone: "bad" };
+    // Kept for the receipt and any credit note (lib/tax.ts keepArtistTaxNumber).
+    case "artist_tax_number":
+      return { title: `The artist’s GST/HST number at the sale: ${typeof d.number === "string" ? d.number : "?"}` };
     default:
       return { title: kind.replaceAll("_", " ") };
   }
@@ -258,13 +305,20 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
   // --- Money ---
   const money: [string, string][] = [];
   if (payment) {
-    const card = payment.total_cents - payment.user_fee_cents - payment.expert_fee_cents - payment.expert_net_cents;
+    // What Stripe's fee is paid from: all the learner paid, less the fees, the GST/HST and the artist's share.
+    const card = payment.total_cents - payment.tax_cents - payment.tax_artist_cents - payment.user_fee_cents - payment.expert_fee_cents - payment.expert_net_cents;
     const kept = (await one<{ c: number | null }>("SELECT SUM(amount_cents) AS c FROM ledger WHERE payment_id = ? AND type IN ('earning','reversal')", payment.id))?.c;
     money.push(
+      ["Order number", `${orderNumber(payment.id)} (payment ${payment.id})`],
       ["Artist’s price", formatUsd(payment.price_cents)],
       ["Learner paid", formatUsd(payment.total_cents)],
       ["Card processing (Stripe)", formatUsd(Math.max(0, card))],
+      ...(payment.tax_cents - payment.ptax_cents > 0 ? [[`GST/HST for Blurbule${payment.tax_province ? `, ${taxLabel(payment.tax_province)}` : ""}`, formatUsd(payment.tax_cents - payment.ptax_cents)] as [string, string]] : []),
+      // The province's own: QST, PST or RST (sales-tax.PROVINCIAL_TAX).
+      ...(payment.ptax_cents > 0 && payment.tax_province ? [[`${provincialLabel(payment.tax_province, payment.ptax_name)} for the province`, formatUsd(payment.ptax_cents)] as [string, string]] : []),
       ["Artist’s share", formatUsd(payment.expert_net_cents)],
+      // A registered artist's own, added on top of their price and passed to them (option B).
+      ...(payment.tax_artist_cents > 0 ? [["Artist’s own GST/HST, passed to them", formatUsd(payment.tax_artist_cents)] as [string, string]] : []),
       ["Artist keeps now", kept === null || kept === undefined ? "Nothing yet" : formatUsd(kept)],
       ["Refunded", payment.refunded_cents ? formatUsd(payment.refunded_cents) : "Nothing"],
       ["Payment status", `${PAYMENT_WORDS[payment.status] ?? payment.status}${payment.provider === "test" ? " (test mode)" : ""}`],
@@ -273,11 +327,42 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
     const charges = await all<{ amount_cents: number; memo: string }>("SELECT amount_cents, memo FROM ledger WHERE payment_id = ? AND type = 'charge'", payment.id);
     for (const c of charges) money.push(["Artist charged", `${formatUsd(-c.amount_cents)}: ${c.memo}`]);
     if (payment.payout_id) {
-      const po = await one<{ amount_cents: number; fee_cents: number | null; status: string; sent_at: string | null }>(
-        "SELECT amount_cents, fee_cents, status, sent_at FROM payouts WHERE id = ?",
+      const po = await one<{ amount_cents: number; fee_cents: number | null; status: string; sent_at: string | null; currency: string; received_amount: number | null; rate: number | null }>(
+        "SELECT amount_cents, fee_cents, status, sent_at, currency, received_amount, rate FROM payouts WHERE id = ?",
         payment.payout_id,
       );
-      if (po) money.push(["Paid out to the artist", `${formatUsd(po.amount_cents)} by Wise, ${PAYOUT_WORDS[po.status] ?? po.status}${po.sent_at ? `, ${t(po.sent_at)}` : ""}`]);
+      // Changed into the account's own currency (2026-12-15): what arrived, at Wise's rate.
+      const local = po && po.currency !== "USD" && po.received_amount !== null
+        ? ` (${formatMoney(po.currency, po.received_amount)} after Wise’s fee${po.rate ? `, at ${rateWords(po.currency, po.rate)}` : ""})`
+        : "";
+      if (po) money.push(["Paid out to the artist", `${formatUsd(po.amount_cents)} by Wise${local}, ${PAYOUT_WORDS[po.status] ?? po.status}${po.sent_at ? `, ${t(po.sent_at)}` : ""}`]);
+    }
+  }
+
+  // --- Joining the room: when it was meant to start, and when each of them came in (lib/room-attendance.ts) ---
+  const joining: [string, string][] = [];
+  if (booking) {
+    const clock = (iso: string) => formatInZone(iso, tz, { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+    const end = sessionEnd(booking);
+    joining.push(
+      ["Meant to start", t(booking.starts_at)],
+      ["Meant to end", `${clock(booking.ends_at)}${Date.parse(end) > Date.parse(booking.ends_at) + 60_000 ? `, ran over to ${clock(end)}` : ""}`],
+    );
+    if (meantToHappen(booking)) {
+      const a = (await attendanceOf([booking])).get(booking.id)!;
+      const rows = (who: string, s: SideAttendance) => {
+        joining.push([
+          `${who} joined`,
+          s.first ? `${clock(s.first)}, ${fromStartWords(minutesFromStart(booking!, s.first))}` : pastGrace(booking!) ? "Didn’t join" : "Not yet",
+        ]);
+        if (s.again.length) joining.push([`${who} came back`, s.again.map((at) => `${clock(at)} (${fromStartWords(minutesFromStart(booking!, at))})`).join(", ")]);
+        if (s.first && s.last) joining.push([`${who} last in the room`, clock(s.last)]);
+        if (s.refused.length) {
+          joining.push([`${who} tried to join after it closed to them`, s.refused.map((r) => `${clock(r.at)} (${fromStartWords(minutesFromStart(booking!, r.at))})`).join(", ")]);
+        }
+      };
+      rows("Artist", a.artist);
+      rows("Learner", a.learner);
     }
   }
 
@@ -295,8 +380,6 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
       ["Artist’s time zone", booking.artist_timezone ? zoneLabel(booking.artist_timezone) : "Not recorded"],
       ["Booked from", booked?.ip ? `${booked.ip}${booked.user_agent ? `, ${booked.user_agent}` : ""}` : "Not recorded"],
       ["Length", lengthWords(booking.minutes)],
-      ["Learner joined", booking.user_joined_at ? t(booking.user_joined_at) : "No"],
-      ["Artist joined", booking.expert_joined_at ? t(booking.expert_joined_at) : "No"],
     );
   } else if (payment) {
     agreement.push(
@@ -393,12 +476,26 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
   const subjects: [string, string][] = [];
   if (booking) subjects.push(["booking", booking.id]);
   if (payment) subjects.push(["payment", payment.id]);
+  // Recordings the events already say were saved, with how long they are: not listed again from the recordings.
+  const savedFiles = new Set<string>();
+  // Who has come into the room so far, as the events go by: a later entry is a rejoin.
+  const cameIn = new Set<string>();
   for (const [s, sid] of subjects) {
     for (const e of await all<{ kind: string; actor_id: string | null; detail: string | null; ip: string | null; created_at: string }>(
       "SELECT kind, actor_id, detail, ip, created_at FROM events WHERE subject = ? AND subject_id = ? ORDER BY created_at",
       s, sid,
     )) {
-      const w = eventWords(e.kind, parseJson<Record<string, unknown>>(e.detail, {}), t);
+      const d = parseJson<Record<string, unknown>>(e.detail, {});
+      if (e.kind === "recording_saved" && typeof d.file_id === "string") savedFiles.add(d.file_id);
+      // Coming into the room, or trying to: how far from the start, and whether they'd been in before (a rejoin).
+      if (booking && s === "booking" && /^(artist|learner)_join(ed|_refused)$/.test(e.kind)) {
+        if (typeof d.minutes !== "number") d.minutes = minutesFromStart(booking, e.created_at);
+        if (e.actor_id && e.kind.endsWith("_joined")) {
+          d.again = cameIn.has(e.kind);
+          cameIn.add(e.kind);
+        }
+      }
+      const w = eventWords(e.kind, d, t);
       tl.push({ at: e.created_at, who: whoOf(e.actor_id), ...w, detail: [w.detail, e.ip && e.ip !== "local" ? `From ${e.ip}.` : ""].filter(Boolean).join(" ") || undefined });
     }
   }
@@ -409,7 +506,7 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
     const logged = reminders.some((r) => r.what.startsWith("Session"));
     if (booking.reminded_3d_at && !logged) tl.push({ at: booking.reminded_3d_at, who: "site", title: "Reminder sent to both (3 days before)" });
     if (booking.reminded_1d_at && !logged) tl.push({ at: booking.reminded_1d_at, who: "site", title: "Reminder sent to both (1 day before)" });
-    for (const r of recordings) tl.push({ at: r.created_at, who: "site", title: "Recording saved" });
+    for (const r of recordings) if (!savedFiles.has(r.file_id)) tl.push({ at: r.created_at, who: "site", title: "Recording saved" });
   } else if (payment) {
     tl.push({ at: payment.created_at, who: "learner", title: "Opened checkout" });
   }
@@ -417,11 +514,13 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
   if (payment?.released_at) tl.push({ at: payment.released_at, who: "site", title: "Card reservation released, nothing charged" });
   for (const e of evidence) if (e.at) tl.push({ at: e.at, who: e.title.startsWith("Learner") || e.title.startsWith("Problem") ? "learner" : e.title.startsWith("Fix") ? "team" : "artist", title: e.title });
   if (payment) {
-    for (const r of await all<{ amount_cents: number; reason: string; admin_id: string | null; created_at: string }>(
-      "SELECT amount_cents, reason, admin_id, created_at FROM refunds WHERE payment_id = ? ORDER BY created_at",
+    for (const r of await all<{ amount_cents: number; reason: string; admin_id: string | null; created_at: string; provider_ref: string | null }>(
+      "SELECT amount_cents, reason, admin_id, created_at, provider_ref FROM refunds WHERE payment_id = ? ORDER BY created_at",
       payment.id,
     )) {
-      tl.push({ at: r.created_at, who: r.admin_id ? "team" : "site", title: `Refunded ${formatUsd(r.amount_cents)}`, detail: r.reason, tone: "bad" });
+      // Stripe's own reference for it, from 2026-12-15 (payments.refundAtStripe), to find it on Stripe's dashboard.
+      const detail = r.provider_ref ? `${r.reason}. Stripe refund ${r.provider_ref}` : r.reason;
+      tl.push({ at: r.created_at, who: r.admin_id ? "team" : "site", title: `Refunded ${formatUsd(r.amount_cents)}`, detail, tone: "bad" });
     }
     for (const c of await all<{ amount_cents: number; memo: string; created_at: string }>("SELECT amount_cents, memo, created_at FROM ledger WHERE payment_id = ? AND type = 'charge'", payment.id)) {
       tl.push({ at: c.created_at, who: "site", title: `Artist charged ${formatUsd(-c.amount_cents)}`, detail: c.memo });
@@ -479,5 +578,5 @@ export async function caseFile(id: string, tz: string): Promise<CaseFile | null>
     reports: payment ? Number(!!await one("SELECT 1 FROM problem_reports WHERE payment_id = ? AND status = 'open'", payment.id)) : 0,
     disputes: payment ? Number((await one<{ n: number }>("SELECT COUNT(*) AS n FROM disputes WHERE payment_id = ? AND outcome IS NULL", payment.id))?.n ?? 0) : 0,
   };
-  return { booking, payment, kind, title, status, learner, artist, money, agreement, evidence, reminders, recordings, video, timeline: tl, open };
+  return { booking, payment, kind, title, status, learner, artist, money, joining, agreement, evidence, reminders, recordings, video, timeline: tl, open };
 }

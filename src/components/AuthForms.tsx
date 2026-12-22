@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionForm } from "./useActionForm";
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { sitePathOrNull } from "@/lib/paths";
@@ -225,7 +225,7 @@ export function NameFields({ role, errors, first, last }: { role: string; errors
         defaultValue={last}
         error={errors.lastName}
         maxLength={NAME_MAX}
-        hint="Private: only you and our team see it."
+        hint="Private. Only you and our team see it."
       />
     </div>
   );
@@ -281,12 +281,11 @@ function SideChoice({ sides, onToggle, error }: { sides: Side[]; onToggle: (side
 }
 
 /**
- * Finishing signing up with Google (/signup/google): what they're here to do and their names, as Google gave them. The
- * email address is Google's, so it's shown, not asked, and there's no password to choose.
+ * Finishing signing up with Google (/signup/google), for someone Google didn't give a full name (lib/google.ts): their
+ * name, and the newsletter box. Like every account made with Google, it starts as a learner; teaching is added from the
+ * portal. The email address is Google's, so it's shown, not asked, and there's no password to choose.
  */
-export function GoogleSignupForm({ email, first, last, side }: { email: string; first: string; last: string; side: Side | null }) {
-  const [sides, setSides] = useState<Side[]>([side ?? "learner"]);
-  const toggle = (s: Side) => setSides((now) => (now.includes(s) ? now.filter((x) => x !== s) : [...now, s]));
+export function GoogleSignupForm({ email, first, last }: { email: string; first: string; last: string }) {
   const [state, action, pending] = useActionForm<AuthState, FormData>(finishGoogleSignup, undefined);
   const tz = useBrowserTimezone();
   const fe = state?.fieldErrors ?? {};
@@ -308,8 +307,7 @@ export function GoogleSignupForm({ email, first, last, side }: { email: string; 
           {state.error}
         </p>
       )}
-      <SideChoice sides={sides} onToggle={toggle} error={fe.side} />
-      <NameFields role={sides.length === 2 ? "both" : sides[0] === "artist" ? "expert" : "learner"} errors={fe} first={first} last={last} />
+      <NameFields role="learner" errors={fe} first={first} last={last} />
       <div>
         <label htmlFor={emailId} className="field-label">
           Email
@@ -320,10 +318,10 @@ export function GoogleSignupForm({ email, first, last, side }: { email: string; 
         </p>
       </div>
       <input type="hidden" name="timezone" value={tz} />
-      <NewsletterTick />
+      <NewsletterTick boxed />
       <AgreementNote />
       <button className="btn btn-primary w-full" disabled={pending}>
-        {pending ? "Creating your account…" : sides.length === 1 && sides[0] === "artist" ? "Create my artist account" : "Create my account"}
+        {pending ? "Creating your account…" : "Create my account"}
       </button>
     </form>
   );
@@ -334,7 +332,21 @@ export function GoogleSignupForm({ email, first, last, side }: { email: string; 
  * Someone on both takes one face photo, used for both profiles (the user, 2026-12-14: "only one picture will be taken
  * whether they have 1 or 2 profiles").
  */
-export function SignupForm() {
+export function SignupForm({
+  intro,
+  artistIntro,
+  before,
+  artistBefore,
+}: {
+  /** The heading and line for anyone signing up. */
+  intro: ReactNode;
+  /** For someone who came to teach (?role=expert): shown instead while "Teach makeup" is ticked. */
+  artistIntro?: ReactNode;
+  /** Between the heading and the form: a problem with Google, and the Google button. */
+  before?: ReactNode;
+  /** The Google button that adds teaching once the account exists, shown instead while "Teach makeup" is ticked. */
+  artistBefore?: ReactNode;
+}) {
   const params = useSearchParams();
   const [sides, setSides] = useState<Side[]>([params.get("role") === "expert" ? "artist" : "learner"]);
   const toggle = (side: Side) => setSides((now) => (now.includes(side) ? now.filter((s) => s !== side) : [...now, side]));
@@ -342,31 +354,45 @@ export function SignupForm() {
   const tz = useBrowserTimezone();
   const fe = state?.fieldErrors ?? {};
   const both = sides.length === 2;
+  // "Teach makeup" ticked: the Google button that adds teaching, on either sign-up page; and for someone who came to
+  // teach, still choosing to, the artist heading.
+  const teaching = sides.includes("artist");
+  const asArtist = !!artistIntro && teaching;
 
   return (
-    <form onSubmit={action} className="flex flex-col gap-5" noValidate>
-      <SideChoice sides={sides} onToggle={toggle} error={fe.side} />
-      <NameFields role={both ? "both" : sides[0] === "artist" ? "expert" : "learner"} errors={fe} />
-      <Field label="Email" name="email" type="email" autoComplete="email" inputMode="email" error={fe.email} />
-      <NewPasswordField error={fe.password} />
-      <input type="hidden" name="timezone" value={tz} />
-      <input type="hidden" name="next" value={params.get("next") ?? ""} />
-      {/* Shades confirmed on the skin tone finder, carried into setting up the profile. */}
-      {params.getAll("depth").map((d) => (
-        <input key={d} type="hidden" name="depth" value={d} />
-      ))}
-      <NewsletterTick />
-      <AgreementNote />
-      <button className="btn btn-primary w-full" disabled={pending}>
-        {pending ? "Creating your account…" : sides.length === 1 && sides[0] === "artist" ? "Create my artist account" : "Create my account"}
-      </button>
-      <p className="text-center text-small text-ink-2">
-        Already have an account?{" "}
-        <Link href={withNext("/login", params.get("next"))} className="font-semibold text-berry underline underline-offset-4">
-          Log in
-        </Link>
-      </p>
-    </form>
+    <>
+      {/* The heading and the Google button follow the choice under "I want to": someone who came to teach and then
+          chose only to learn doesn't read "Create your artist account" over a "Create my account" button, or have
+          Google add teaching anyway; and someone who ticks "Teach makeup" on the plain page doesn't lose it by
+          continuing with Google (2026-12-21). */}
+      {asArtist ? artistIntro : intro}
+      {teaching && artistBefore !== undefined ? artistBefore : before}
+      <form onSubmit={action} className="flex flex-col gap-5" noValidate>
+        <SideChoice sides={sides} onToggle={toggle} error={fe.side} />
+        <NameFields role={both ? "both" : sides[0] === "artist" ? "expert" : "learner"} errors={fe} />
+        <Field label="Email" name="email" type="email" autoComplete="email" inputMode="email" error={fe.email} />
+        <NewPasswordField error={fe.password} />
+        <input type="hidden" name="timezone" value={tz} />
+        <input type="hidden" name="next" value={params.get("next") ?? ""} />
+        {/* Shades confirmed on the skin tone finder, carried into setting up the profile. */}
+        {params.getAll("depth").map((d) => (
+          <input key={d} type="hidden" name="depth" value={d} />
+        ))}
+        <NewsletterTick boxed />
+        <AgreementNote />
+        <button className="btn btn-primary w-full" disabled={pending}>
+          {pending ? "Creating your account…" : sides.length === 1 && sides[0] === "artist" ? "Create my artist account" : "Create my account"}
+        </button>
+        <p className="text-center text-small text-ink-2">
+          Already have an account?{" "}
+          {/* A whole 44 by 44 to tap, like "Forgot your password?" ("Log in" alone is a hair under 44px wide) (sign-up
+              redesign, 2026-12-20). */}
+          <Link href={withNext("/login", params.get("next"))} className="inline-flex min-h-11 min-w-11 items-center justify-center font-semibold text-berry underline underline-offset-4">
+            Log in
+          </Link>
+        </p>
+      </form>
+    </>
   );
 }
 
@@ -395,7 +421,7 @@ export function LoginForm() {
           they're brought back to it once their account exists. */}
       <p className="text-center text-small text-ink-2">
         New here?{" "}
-        <Link href={withNext("/signup", params.get("next"))} className="font-semibold text-berry underline underline-offset-4">
+        <Link href={withNext("/signup", params.get("next"))} className="inline-flex min-h-11 items-center font-semibold text-berry underline underline-offset-4">
           Create an account
         </Link>
       </p>
@@ -403,12 +429,42 @@ export function LoginForm() {
   );
 }
 
+/** What the newsletter box promises: nothing about how often or what's in it (the user, 2026-12-17). */
+const NEWSLETTER_NOTE = "Unsubscribe in one click, anytime.";
+
 /**
  * The newsletter, asked for with a box that starts unticked (the user, 2026-12-15: CASL counts only a clear yes). On the
  * sign-up forms it goes with the form (name "newsletter"); at checkout it's saved as it's ticked (CheckoutNewsletter).
+ * `boxed`, on the forms that create an account: a panel of its own, set apart from the fields above and the terms below
+ * (the user, 2026-12-17: it looked crowded), the whole panel a tap target, tinted once ticked like the learn/teach choice.
+ * Checkout draws its own panel round it.
  */
-export function NewsletterTick({ checked, onChange }: { checked?: boolean; onChange?: (on: boolean) => void }) {
+export function NewsletterTick({ checked, onChange, boxed = false }: { checked?: boolean; onChange?: (on: boolean) => void; boxed?: boolean }) {
   const id = useId();
+  const control = onChange ? { checked: !!checked, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.checked) } : {};
+  if (boxed) {
+    return (
+      <label className="mt-1 flex cursor-pointer items-start gap-3 rounded-[18px] border border-line bg-paper-2 px-4 py-3.5 transition-colors has-[:checked]:border-berry has-[:checked]:bg-berry-soft has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-berry">
+        <input
+          type="checkbox"
+          name="newsletter"
+          value="yes"
+          {...control}
+          aria-labelledby={`${id}-title`}
+          aria-describedby={`${id}-note`}
+          className="mt-0.5 size-5 shrink-0 cursor-pointer accent-[var(--berry)]"
+        />
+        <span className="min-w-0">
+          <span id={`${id}-title`} className="block text-small font-semibold text-ink">
+            Send me Blurbule’s newsletter
+          </span>
+          <span id={`${id}-note`} className="mt-0.5 block text-label text-ink-2">
+            {NEWSLETTER_NOTE}
+          </span>
+        </span>
+      </label>
+    );
+  }
   return (
     <div className="flex items-start gap-3">
       <input
@@ -416,7 +472,7 @@ export function NewsletterTick({ checked, onChange }: { checked?: boolean; onCha
         type="checkbox"
         name="newsletter"
         value="yes"
-        {...(onChange ? { checked: !!checked, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.checked) } : {})}
+        {...control}
         aria-describedby={`${id}-note`}
         className="mt-0.5 size-5 shrink-0 cursor-pointer accent-[var(--berry)]"
       />
@@ -425,7 +481,7 @@ export function NewsletterTick({ checked, onChange }: { checked?: boolean; onCha
           Send me Blurbule’s newsletter
         </label>
         <p id={`${id}-note`} className="text-label text-ink-2">
-          Once a month, with what’s new. Unsubscribe in one click, any time.
+          {NEWSLETTER_NOTE}
         </p>
       </div>
     </div>
@@ -436,10 +492,30 @@ export function NewsletterTick({ checked, onChange }: { checked?: boolean; onCha
  * What creating an account agrees to, right above the button that does it. The links open in a new tab, so what's
  * been typed into the form stays put.
  */
+/**
+ * Under Continue with Google, where pressing it can make an account (lib/google.ts): what that agrees to, as
+ * AgreementNote says under the sign-up form. `lead`: a sentence before it.
+ */
+export function GoogleAgreementNote({ lead }: { lead?: string }) {
+  return (
+    <p className="mt-3 text-label text-ink-2">
+      {lead ? `${lead} ` : ""}By continuing, you confirm you’re {MIN_AGE} or older and agree to our{" "}
+      <Link href="/terms" target="_blank" className="font-semibold text-berry underline underline-offset-4">
+        Terms of Service<span className="sr-only"> (opens in a new tab)</span>
+      </Link>
+      . Our{" "}
+      <Link href="/privacy" target="_blank" className="font-semibold text-berry underline underline-offset-4">
+        Privacy Policy<span className="sr-only"> (opens in a new tab)</span>
+      </Link>{" "}
+      explains how we use your information.
+    </p>
+  );
+}
+
 export function AgreementNote() {
   return (
     <p className="text-label text-ink-2">
-      By creating an account, you confirm you&apos;re {MIN_AGE} or older and agree to our{" "}
+      By creating an account, you confirm you’re {MIN_AGE} or older and agree to our{" "}
       <Link href="/terms" target="_blank" className="font-semibold text-berry underline underline-offset-4">
         Terms of Service<span className="sr-only"> (opens in a new tab)</span>
       </Link>

@@ -4,7 +4,7 @@ import { all, one, run, tx, newId, nowIso, parseJson } from "./db";
 import {
   SESSION_HOLD,
   capturePayment,
-  chargeArtist,
+  chargeArtistFee,
   createPayment,
   getPayment,
   refundPayment,
@@ -17,9 +17,10 @@ import { logEvent } from "./events";
 import { claimReminder, forgetUnsent } from "./reminders";
 import { timeUp } from "./job-runs";
 import { CARD_WORKS, TAX_GIVEN } from "./card-sql";
-import { artistLeftSale, declineUnbookable } from "./off-sale";
+import { artistLeftSale, confirmingStale, declineUnbookable, NOT_CONFIRMING } from "./off-sale";
 import { formatInZone } from "./zones";
 import { snapshotLook } from "./snapshots";
+import { formatUsd } from "./money";
 
 // Live session rules (decided by the business):
 // - Each expert offers one session length at one flat price.
@@ -28,28 +29,34 @@ import { snapshotLook } from "./snapshots";
 //   let go and the learner chooses another time). First come, first served: a time waiting for an answer is closed to
 //   everyone else.
 // - Once charged, the money stays with Blurbule until the session, and the artist is told about the booking.
-// - Either side can cancel only more than CUTOFF_HOURS before the session (the user, 2026-12-12: "less than 24h
-//   cancelation is not an option"), and pays a cancellation fee (cancelFee): CANCEL_PERCENT of the listed price plus what
-//   the card payment cost; never the service fee. A learner who cancels gets the rest back and the artist isn't paid (the
-//   artist is told, but never what the learner got back). An artist who cancels owes the fee, charged to their card,
-//   and the learner gets everything back. Within CUTOFF_HOURS nobody can cancel or move it.
-// - A learner who can't make it within CUTOFF_HOURS (the user, 2026-12-13): the session goes ahead as a recording for them
-//   (cantMakeIt tells the artist). No refund and no fee; the artist records it and is paid in full, as for any session.
+// - Cancelling a confirmed session (lib/booking-rules.ts; the user, 2026-12-16: "allow learners and artists to cancel
+//   within 24h"). A learner more than CUTOFF_HOURS before pays the cancellation fee (learnerCancelFee: their own platform
+//   fee and what the card payment cost, with the taxes on them; the user, 2026-12-19) and gets the rest back; the artist isn't
+//   paid (they're told, but never what the learner got back). A learner within CUTOFF_HOURS chooses (the user,
+//   2026-12-19): cancel for the late cancellation fee (learnerLateCancelFee: CANCEL_PERCENT of the price and what the
+//   card payment cost, with the taxes on them, not the platform fee), which Blurbule keeps, the artist not paid; or
+//   have it recorded (cantMakeIt): no refund, and the artist records it and is paid in full, as for any session. An
+//   artist who cancels: the learner gets everything back, and the artist pays, on their card, what that cost Blurbule
+//   more than CUTOFF_HOURS before (artistCancelFee: the card payment's cost), or the late cancellation fee within it
+//   (artistLateCancelFee: CANCEL_PERCENT of the price and the card payment's cost), with applicable taxes. Nobody can move
+//   it within CUTOFF_HOURS.
 // - Moving (the user, 2026-12-12): whoever can't make it picks the new time from the other's free times over the next
 //   BOOKING_WINDOW_DAYS, and it moves at once; both are told, and it can't move again. Every step ends CUTOFF_HOURS
 //   before the session. The learner can't make it: they pick one of the artist's open times (rescheduleBooking). The
 //   artist can't make it (askToMove): the learner has MOVE_ANSWER_HOURS to send the times they're free (sendFreeTimes),
 //   then the artist has MOVE_ANSWER_HOURS to pick one (pickFreeTime). No times from the learner: the session stays as
 //   booked, and the artist can keep it or cancel for the fee (lapseMove). Times sent but none picked in time: it counts
-//   as the artist cancelling (endMovedSession). The artist can cancel for the fee instead, within the cancel rules. The
+//   as the artist cancelling more than CUTOFF_HOURS before (endMovedSession). The artist can cancel instead. The
 //   learner can't cancel while the move is under way: they send their times or keep the booked time, and it's up to the
 //   artist to cancel if they can't make it (the user, 2026-12-13).
-// - Both have JOIN_GRACE_MINUTES after the start to join. An artist who doesn't join owes the no-show fee (noShowFee),
-//   the learner gets everything back, and the artist is hidden from learners until our team shows them again
+// - Both have JOIN_GRACE_MINUTES after the start to join. An artist who doesn't join owes the no-show fee, the same as
+//   cancelling within CUTOFF_HOURS (noShowFee; the user, 2026-12-18: "artist no show is treated like they canceled within
+//   24h"), the learner gets everything back, and the artist is hidden from learners until our team shows them again
 //   (hideArtist); their other booked sessions go ahead, and buyers keep their tutorials. A learner who doesn't join
 //   (the user, 2026-12-13): the artist carries on and records the session for them, and is paid in full; no refund.
-//   Neither joins: the learner gets back what they paid less the card fee and their service fee (missedByBothRefund),
-//   and nothing happens to the artist.
+//   Neither joins: the learner gets back what they paid less the card fee and their platform fee (missedByBothRefund),
+//   and nothing happens to the artist. The same when the learner didn't join and no recording was saved at all (the
+//   user, late 2026-12-15): the artist isn't paid and owes nothing (missedByBoth "not_recorded", notRecorded).
 // - Reminders go to both 3 and 1 days before (REMINDER_DAYS; the 3-day one only when it was booked before then).
 // - The learner has REPORT_HOURS after the session to report a problem (lib/problem-reports.ts). Then the artist's share
 //   is sent by Wise (lib/payouts.ts).
@@ -63,10 +70,13 @@ import {
   CONFIRM_HOURS,
   CUTOFF_HOURS,
   CANCEL_PERCENT,
-  NO_SHOW_FEE_PERCENT,
-  cancelFee,
+  LEARNER_SERVICE_PERCENT,
+  ARTIST_SERVICE_PERCENT,
+  artistCancelFee,
+  artistLateCancelFee,
   noShowFee,
   learnerCancelRefund,
+  learnerLateCancelRefund,
   MAX_RESCHEDULES,
   MAX_ARTIST_MOVES,
   MOVE_ANSWER_HOURS,
@@ -84,7 +94,7 @@ import {
   freeTimesDeadline,
   pickDeadline,
 } from "./booking-rules";
-export { CONFIRM_HOURS, CUTOFF_HOURS, CANCEL_PERCENT, NO_SHOW_FEE_PERCENT, MAX_RESCHEDULES, MAX_ARTIST_MOVES, MOVE_ANSWER_HOURS, MIN_NOTICE_HOURS, BOOKING_WINDOW_DAYS, PAYMENT_HOLD_MINUTES, JOIN_EARLY_MINUTES, JOIN_GRACE_MINUTES, REJOIN_MINUTES, GAP_MINUTES };
+export { CONFIRM_HOURS, CUTOFF_HOURS, CANCEL_PERCENT, LEARNER_SERVICE_PERCENT, ARTIST_SERVICE_PERCENT, MAX_RESCHEDULES, MAX_ARTIST_MOVES, MOVE_ANSWER_HOURS, MIN_NOTICE_HOURS, BOOKING_WINDOW_DAYS, PAYMENT_HOLD_MINUTES, JOIN_EARLY_MINUTES, JOIN_GRACE_MINUTES, REJOIN_MINUTES, GAP_MINUTES };
 export { moveCutoff, freeTimesDeadline, pickDeadline };
 
 export type Booking = {
@@ -133,6 +143,12 @@ export type Booking = {
   /** The last time the artist's and the learner's browsers checked in from the room (notePresence). */
   expert_seen_at: string | null;
   user_seen_at: string | null;
+  /**
+   * Someone pressed Leave and ended it for both (endByLeaving; the user, 2026-12-19: "the call is open when one person
+   * joins and ends when either deliberately leaves"): when, and who ('artist' or 'learner').
+   */
+  ended_at: string | null;
+  ended_by: string | null;
   learner_timezone: string | null;
   artist_timezone: string | null;
   /** The cancellation rules the learner agreed to when booking (lib/booking-rules.ts), and when. */
@@ -176,7 +192,24 @@ export function statusLabel(status: Booking["status"], viewer: "learner" | "arti
 }
 
 /** statusLabel, or while a move is under way (the artist can't make it), who's waiting for whom. */
-export function bookingLabel(b: Pick<Booking, "status" | "move_asked_at" | "free_times_at">, viewer: "learner" | "artist" | "other" = "other") {
+export function bookingLabel(
+  b: Pick<Booking, "status" | "move_asked_at" | "free_times_at"> & { expert_joined_at?: string | null; learner_away_at?: string | null },
+  viewer: "learner" | "artist" | "other" = "other",
+) {
+  // The learner can't make it and asked for a recording within CUTOFF_HOURS, instead of cancelling (cantMakeIt; the
+  // owner, 2026-12-16 and 2026-12-19): it goes ahead as a recording for them.
+  if (b.status === "confirmed" && b.learner_away_at && !b.move_asked_at) {
+    return viewer === "learner" ? "To be recorded for you" : viewer === "artist" ? "Learner can’t make it: record it for them" : "Learner can’t make it (to be recorded for them)";
+  }
+  // The learner wasn't there (the artist was), or had asked for a recording within CUTOFF_HOURS, and nothing was
+  // recorded for them: it counts as neither joining (notRecorded).
+  if (b.status === "no_show_both" && (b.expert_joined_at || b.learner_away_at)) {
+    return viewer === "learner"
+      ? "Not recorded (part refunded)"
+      : viewer === "artist"
+        ? "Nothing recorded for the learner"
+        : `Learner ${b.learner_away_at ? "couldn’t make it" : "didn’t join"}, nothing recorded (learner part refunded)`;
+  }
   // The artist couldn't make it and didn't pick one of the learner's times: it counts as the artist cancelling.
   if (b.status === "cancelled_by_expert" && b.move_asked_at) {
     return viewer === "learner" ? "Off: no new time picked (refunded)" : viewer === "artist" ? "Off: no new time picked" : "Artist couldn’t make it, no new time picked (learner refunded)";
@@ -293,6 +326,18 @@ export async function openSlots(expertId: string, minutes: number, forUserId?: s
 
 export class BookingError extends Error {}
 
+/**
+ * A learner's cancel whose refund changed after the page showed it (our team refunded some of it meanwhile, say): nothing
+ * is cancelled, and the page shows the new amount and asks again (the user, 2026-12-19, #13).
+ */
+export class RefundChanged extends BookingError {
+  constructor(readonly preview: CancelPreview) {
+    super(
+      `What you’d get back has changed since this page opened: ${(preview.refundCents ?? 0) > 0 ? `it’s now ${formatUsd(preview.refundCents ?? 0)}` : "there’s nothing more to refund now"}. Nothing was cancelled. If you still want to cancel, press Yes, cancel again.`,
+    );
+  }
+}
+
 /** A learner choosing a time when they have another session (blockingBookings). */
 const YOU_ARE_BUSY = `You have another session then, or within ${GAP_MINUTES} minutes of it. Pick another time.`;
 
@@ -303,11 +348,13 @@ const YOU_ARE_BUSY = `You have another session then, or within ${GAP_MINUTES} mi
  * Undefined otherwise.
  */
 export async function liveLook(lookId: string) {
-  return await one<{ id: string; expert_id: string; title: string; live_minutes: number; live_price_cents: number }>(
-    `SELECT l.id, l.expert_id, l.title, l.live_minutes, l.live_price_cents
+  return await one<{
+    id: string; expert_id: string; title: string; kind: string | null; live_minutes: number; live_price_cents: number; photo_before: string | null; photo_front: string | null;
+  }>(
+    `SELECT l.id, l.expert_id, l.title, l.kind, l.live_minutes, l.live_price_cents, l.photo_before, l.photo_front
        FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id
       WHERE l.id = ? AND l.status = 'published' AND l.sell_live = 1 AND l.live_minutes > 0 AND l.live_price_cents > 0
-        AND l.removed_at IS NULL AND l.held_at IS NULL AND l.hidden_at IS NULL AND l.left_at IS NULL
+        AND l.removed_at IS NULL AND l.held_at IS NULL AND l.hidden_at IS NULL AND l.left_at IS NULL AND l.deleted_at IS NULL
         AND e.live_enabled = 1 AND e.hidden_at IS NULL AND ${CARD_WORKS("e")} AND ${TAX_GIVEN("e")}
         AND NOT EXISTS (SELECT 1 FROM users su WHERE su.id = l.expert_id AND su.suspended_at IS NOT NULL)`,
     lookId,
@@ -369,7 +416,7 @@ export function hoursUntil(iso: string) {
   return (Date.parse(iso) - Date.now()) / 3_600_000;
 }
 
-/** Whether a learner can still cancel or move a booking: only while it's more than CUTOFF_HOURS away. */
+/** Whether a booking can still be moved, or cancelled by the early rules (lib/booking-rules.ts): more than CUTOFF_HOURS away. */
 export const beforeCutoff = (b: Pick<Booking, "starts_at">) => hoursUntil(b.starts_at) > CUTOFF_HOURS;
 const plusHours = (iso: string | null, hours: number) => (iso ? new Date(Date.parse(iso) + hours * 3_600_000).toISOString() : null);
 // Moving a session (the user, 2026-12-12): whoever can't make it picks the new time from the other's free times over the
@@ -442,11 +489,12 @@ export async function pickChoices(b: Booking) {
  * What cancelling would mean, for whoever is cancelling. `refundCents`: what goes back to the learner. `feeCents`: the
  * cancellation fee (what a learner doesn't get back, or what an artist owes).
  */
-export type CancelPreview = { allowed: boolean; refundCents?: number; feeCents?: number; message: string; recordInstead?: boolean };
+export type CancelPreview = { allowed: boolean; refundCents?: number; feeCents?: number; message: string; late?: boolean };
 
 /**
- * The learner can tell the artist they can't make it (the user, 2026-12-13): within CUTOFF_HOURS, when it's too late to
- * cancel or move, until JOIN_GRACE_MINUTES after the start, and only before they've joined. It goes ahead as a recording.
+ * The learner can't make it within CUTOFF_HOURS and has it recorded instead of cancelling (the user, 2026-12-13,
+ * 2026-12-16 and 2026-12-19): until JOIN_GRACE_MINUTES after the start, and only before they've joined. No refund: it
+ * goes ahead as a recording for them (cantMakeIt).
  */
 export const canSayCantMakeIt = (b: Booking) =>
   b.status === "confirmed" &&
@@ -457,53 +505,89 @@ export const canSayCantMakeIt = (b: Booking) =>
   Date.now() < Date.parse(b.starts_at) + JOIN_GRACE_MINUTES * 60_000;
 
 /**
- * What cancelling would mean, in words for whoever is cancelling (the user, 2026-12-12): only more than CUTOFF_HOURS
- * before the session. `payment`: the session's, for its price and what the learner paid.
+ * The learner cancels within CUTOFF_HOURS, for the late cancellation fee (the user, 2026-12-19): until the start, and
+ * only before they've joined or had it recorded instead (canSayCantMakeIt).
  */
-export function cancelPreview(b: Booking, by: "user" | "expert", payment: { price_cents: number; total_cents: number; tax_cents?: number } | null | undefined): CancelPreview {
+export const canCancelLate = (b: Booking) =>
+  b.status === "confirmed" && !b.move_asked_at && !b.learner_away_at && !b.user_joined_at && !beforeCutoff(b) && !hasStarted(b);
+
+/** What having it recorded instead of cancelling means (cantMakeIt), in the learner's confirmation. */
+export const recordInsteadMessage = (artist: string) =>
+  `There’s no refund. ${artist} is told, and records the look for you at the booked time: the recording stays in your library to watch any time. Made it after all? You can still join.`;
+
+/**
+ * What cancelling would mean, in words for whoever is cancelling (lib/booking-rules.ts). Fees by percentage, never in
+ * dollars (the user, 2026-12-15): what's really charged shows under What you owe on the Payouts page once it is. A
+ * learner's own refund is the exception: the exact dollars they get back (the user, 2026-12-19, #13), less what our team
+ * has refunded them already (#3), so a goodwill refund isn't given twice. `payment`: the session's, for its price, what
+ * the learner paid and what's been refunded. `late`: within CUTOFF_HOURS.
+ */
+export function cancelPreview(
+  b: Booking,
+  by: "user" | "expert",
+  payment: { price_cents: number; total_cents: number; tax_cents?: number; tax_artist_cents?: number; user_fee_cents: number; expert_fee_cents: number; refunded_cents?: number } | null | undefined,
+): CancelPreview {
   if (hasStarted(b)) return { allowed: false, message: "This session has already started, so it can’t be cancelled." };
-  if (!beforeCutoff(b)) {
-    return by === "expert"
-      ? {
-          allowed: false,
-          message: `It starts in less than ${CUTOFF_HOURS} hours, so it can’t be cancelled now. If the learner joins and you don’t, they get everything back and you owe the no-show fee.`,
-        }
-      : {
-          // Too late to cancel (the user, 2026-12-13): the artist records the session for the learner instead.
-          allowed: false,
-          recordInstead: true,
-          message: `It starts in less than ${CUTOFF_HOURS} hours, so it’s too late to cancel. If you can’t make it, the session goes ahead as a recording you can watch any time, and there’s no refund.`,
-        };
+  const p = payment ?? { price_cents: 0, total_cents: 0, user_fee_cents: 0, expert_fee_cents: 0 };
+  const where = "It’s charged to your card on file, or comes off your next payouts if the card can’t be charged.";
+  const late = !beforeCutoff(b);
+  if (late && by === "expert") {
+    // Allowed, but discouraged (the user, 2026-12-16).
+    return {
+      allowed: true,
+      late: true,
+      refundCents: p.total_cents,
+      feeCents: artistLateCancelFee(p).total,
+      message: `It starts in less than ${CUTOFF_HOURS} hours, and the learner has planned around it, so please only cancel if you really must. They get everything back, and you pay a late cancellation fee: ${CANCEL_PERCENT}% of the price you set for the session, plus the card processing fee, any applicable taxes and the cost of charging your card. ${where}`,
+    };
   }
-  const p = payment ?? { price_cents: 0, total_cents: 0 };
-  const fee = cancelFee(p);
   if (by === "expert") {
     return {
       allowed: true,
       refundCents: p.total_cents,
-      feeCents: fee.total,
-      // A percentage, as everywhere else the fee is explained (the user, 2026-12-15: no dollar amount at the Cancel step
-      // either). What's really charged shows under What you owe on the Payouts page once it is.
-      message: `The learner gets everything back, and you pay a cancellation fee of ${CANCEL_PERCENT}% of the session price, plus processing fees. It’s charged to your saved card, or comes off your next payouts if the card can’t be charged.`,
+      feeCents: artistCancelFee(p).total,
+      message: `The learner gets everything back, and you pay what refunding them costs us: the card processing fee, plus any applicable taxes and the cost of charging your card. ${where}`,
     };
   }
-  const refundCents = learnerCancelRefund(p);
+  // Within CUTOFF_HOURS (the user, 2026-12-19): for the late cancellation fee, unless they've joined or had it recorded
+  // instead (canCancelLate), which then stands.
+  if (late && !canCancelLate(b)) {
+    return {
+      allowed: false,
+      late: true,
+      message: b.learner_away_at
+        ? "You’ve asked for it to be recorded for you, so it can’t be cancelled now."
+        : b.user_joined_at
+          ? "You’ve joined this session, so it can’t be cancelled now."
+          : "This session can’t be cancelled now.",
+    };
+  }
+  // What a cancel gives back in all, less what our team has refunded already: the learner ends up with the same either way.
+  const full = late ? learnerLateCancelRefund(p) : learnerCancelRefund(p);
+  const earlier = Math.max(0, p.refunded_cents ?? 0);
+  const refundCents = Math.max(0, full - earlier);
+  // The fee in words (the user, 2026-12-12: processing fees can change); what comes back in dollars (#13). Within
+  // CUTOFF_HOURS, CANCEL_PERCENT of the price instead of the platform fee (the user, 2026-12-19: "they lose 20% of the
+  // session price, card processing fee and taxes, they are not charged the platform fee").
+  const fee = `${late ? `${CANCEL_PERCENT}% of the session price` : `the ${LEARNER_SERVICE_PERCENT}% platform fee`}, the card processing fee and any applicable taxes on them`;
+  const name = late ? "late cancellation fee" : "cancellation fee";
+  const why = late ? `It starts in less than ${CUTOFF_HOURS} hours, so there’s a late cancellation fee. ` : "";
   return {
     allowed: true,
+    late,
     refundCents,
-    feeCents: p.total_cents - refundCents,
-    // The fee as a percentage, not dollars (the user, 2026-12-12: processing fees can change); the receipt shows the refund.
-    message: `You’ll get back what you paid, less the cancellation fee: ${CANCEL_PERCENT}% of the session price, plus processing fees and any applicable taxes.`,
+    feeCents: p.total_cents - full,
+    message:
+      p.total_cents <= 0
+        ? "Nothing was paid for this session, so there’s nothing to refund."
+        : refundCents <= 0
+          ? `${why}Our team has already refunded you ${formatUsd(earlier)}, so there’s nothing more to get back: cancelling gives back what you paid, less the ${name} (${fee}).`
+          : `${why}You’ll get back ${formatUsd(refundCents)}: what you paid, less the ${name} (${fee})${earlier > 0 ? ` and the ${formatUsd(earlier)} our team already refunded you` : ""}.`,
   };
 }
 
-/**
- * SQL, true for a booking (unaliased) no artist is confirming this minute (answerRequest): a claim older than
- * CONFIRMING_MINUTES has stopped half way. Its parameter: confirmingStale().
- */
-const NOT_CONFIRMING = "(confirming_at IS NULL OR confirming_at < ?)";
-const CONFIRMING_MINUTES = 2;
-const confirmingStale = () => new Date(Date.now() - CONFIRMING_MINUTES * 60_000).toISOString();
+// NOT_CONFIRMING (SQL, true for a booking no artist is confirming this minute) and its parameter confirmingStale() are in
+// lib/off-sale.ts, so a request leaving sale respects the same lock (logic audit 2026-12-18, #12).
 
 /**
  * One step of settling a booking that's already decided (a refund, a fee, hiding the artist, a notice): it goes ahead if
@@ -519,9 +603,16 @@ async function step(what: string, bookingId: string, work: () => Promise<unknown
 
 /**
  * `intent`: what the page the person pressed it on offered (CancelSessionForm). A withdraw from a page shown before the
- * artist confirmed isn't turned into a paid cancellation: it's refused, saying so.
+ * artist confirmed isn't turned into a paid cancellation: it's refused, saying so. `expectedRefundCents`: the refund the
+ * learner's page showed them (cancelPreview); a different one now is refused (RefundChanged), never made unseen.
  */
-export async function cancelBooking(bookingId: string, actorId: string, intent: "withdraw" | "cancel" = "cancel") {
+export async function cancelBooking(
+  bookingId: string,
+  actorId: string,
+  intent: "withdraw" | "cancel" = "cancel",
+  offered?: "early" | "late",
+  expectedRefundCents?: number,
+) {
   const b = await getBooking(bookingId);
   if (intent === "withdraw" && b?.status === "confirmed" && actorId === b.user_id) {
     throw new BookingError("Your artist has just confirmed this session, so it’s booked and your card has been charged. Refresh the page to see your options.");
@@ -567,21 +658,39 @@ export async function cancelBooking(bookingId: string, actorId: string, intent: 
   }
   const payment = b.payment_id ? await getPayment(b.payment_id) : undefined;
   const preview = cancelPreview(b, by, payment);
+  // What the page offered (`offered`: more or less than CUTOFF_HOURS before) still has to hold when it's pressed: a cancel
+  // shown earlier and pressed after the mark is refused, never done on rules its person wasn't shown (cancel-policy
+  // audit, 2026-12-18): it would now cost the late cancellation fee, for a learner as for an artist.
+  if (offered === "early" && preview.late) {
+    throw new BookingError(
+      by === "user"
+        ? `It now starts in less than ${CUTOFF_HOURS} hours, so the rules have changed: cancelling now costs a late cancellation fee. Nothing was cancelled. Refresh the page to see your options.`
+        : `It now starts in less than ${CUTOFF_HOURS} hours, so cancelling costs a late cancellation fee. Nothing was cancelled. Refresh the page to see it.`,
+    );
+  }
+  if (offered === "late" && !preview.late) throw new BookingError("This session has just changed. Nothing was cancelled. Refresh the page to see it.");
   if (!preview.allowed) throw new BookingError(preview.message);
-  const status = by === "user" ? "cancelled_by_user" : "cancelled_by_expert";
+  if (by === "user" && expectedRefundCents !== undefined && preview.refundCents !== expectedRefundCents) throw new RefundChanged(preview);
+  const status = by === "user" ? (preview.late ? "cancelled_by_user_late" : "cancelled_by_user") : preview.late ? "cancelled_by_expert_late" : "cancelled_by_expert";
   // A new time still waiting for the artist goes with it, and so does an artist's ask to move it.
   const done =
     Number(
       (await run(
         `UPDATE bookings SET status = ?, cancelled_at = ?, proposed_starts_at = NULL, proposed_ends_at = NULL, proposed_at = NULL, move_asked_at = NULL
-          WHERE id = ? AND status = 'confirmed'`,
+          WHERE id = ? AND status = 'confirmed'${by === "user" ? " AND learner_away_at IS NULL AND user_joined_at IS NULL" : ""}`,
         status,
         nowIso(),
         b.id,
       )).changes,
     ) > 0;
   if (!done) throw new BookingError("Only confirmed upcoming sessions can be cancelled.");
-  await logEvent("booking", b.id, "cancelled", actorId, { by: by === "user" ? "learner" : "artist", starts_at: b.starts_at, refund_cents: preview.refundCents ?? null, fee_cents: preview.feeCents ?? null });
+  await logEvent("booking", b.id, "cancelled", actorId, {
+    by: by === "user" ? "learner" : "artist",
+    starts_at: b.starts_at,
+    late: !!preview.late,
+    refund_cents: preview.refundCents ?? null,
+    fee_cents: preview.feeCents ?? null,
+  });
   const learner = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.user_id))?.name ?? "a learner";
   // The cancellation stands: each step after it goes ahead if one before it fails (a refund Stripe doesn't take is
   // tried again by itself: payments.refundPayment).
@@ -591,9 +700,9 @@ export async function cancelBooking(bookingId: string, actorId: string, intent: 
     if (b.payment_id) {
       const paymentId = b.payment_id;
       await step("refund", b.id, () =>
-        refundPayment(paymentId, `Learner cancelled more than ${CUTOFF_HOURS}h ahead`, {
+        refundPayment(paymentId, preview.late ? `Learner cancelled within ${CUTOFF_HOURS}h` : `Learner cancelled more than ${CUTOFF_HOURS}h ahead`, {
           amountCents: preview.refundCents,
-          memo: `${learner} cancelled more than ${CUTOFF_HOURS} hours before`,
+          memo: preview.late ? `${learner} cancelled within ${CUTOFF_HOURS} hours of the start` : `${learner} cancelled more than ${CUTOFF_HOURS} hours before`,
           fault: "learner",
           mail: "learner_cancelled",
         }),
@@ -602,21 +711,25 @@ export async function cancelBooking(bookingId: string, actorId: string, intent: 
     await step("telling the artist", b.id, () => notifyBooking("booking_cancelled", b.id, b.expert_id));
     return status;
   }
-  // The artist cancelled: the learner gets everything back, and the artist owes the cancellation fee.
+  // The artist cancelled: the learner gets everything back, and the artist owes what that cost, or the late fee.
   if (b.payment_id && payment) {
     const paymentId = b.payment_id;
     await step("refund", b.id, () =>
-      refundPayment(paymentId, `Artist cancelled more than ${CUTOFF_HOURS}h ahead`, {
+      refundPayment(paymentId, preview.late ? `Artist cancelled within ${CUTOFF_HOURS}h` : `Artist cancelled more than ${CUTOFF_HOURS}h ahead`, {
         memo: `You cancelled your session with ${learner}`,
         fault: "artist",
       }),
     );
     await step("cancellation fee", b.id, () =>
-      chargeArtist(b.expert_id, {
+      chargeArtistFee(b.expert_id, {
         key: `cancel:${b.id}`,
         cents: preview.feeCents ?? 0,
-        memo: `Cancellation fee: you cancelled your session with ${learner} (${CANCEL_PERCENT}% of the price, and the card payment’s cost)`,
+        memo: preview.late
+          ? `Late cancellation fee: you cancelled your session with ${learner} within ${CUTOFF_HOURS} hours of it (${CANCEL_PERCENT}% of the price and the card processing fee)`
+          : `Cancellation: you cancelled your session with ${learner}, who was refunded in full (the card processing fee)`,
         paymentId,
+        // Its GST/HST line names what it is: the late fee, or (more than CUTOFF_HOURS ahead) the card payment's cost.
+        fee: preview.late ? "cancellation" : "card",
       }),
     );
   }
@@ -625,16 +738,17 @@ export async function cancelBooking(bookingId: string, actorId: string, intent: 
 }
 
 /**
- * The learner can't make a session that starts within CUTOFF_HOURS (the user, 2026-12-13): it's too late to cancel, so
- * it goes ahead as a recording for them. The artist is told to record it at the booked time. No refund and no fee, and
- * the artist is paid in full, as for any session. The learner can still join if they make it after all. Once.
+ * The learner can't make a session that starts within CUTOFF_HOURS and has it recorded instead of cancelling (the user,
+ * 2026-12-13, 2026-12-16 and 2026-12-19): it goes ahead as a recording for them. The artist is told to record it at the booked time. No refund and no fee, and the artist is paid
+ * in full, as for any session; if nothing is recorded, it's as if neither joined (missedByBoth "not_recorded"; the user,
+ * 2026-12-16). The learner can still join if they make it after all. Once.
  */
 export async function cantMakeIt(bookingId: string, userId: string) {
   const b = await getBooking(bookingId);
   if (!b || b.user_id !== userId) throw new BookingError("Not your session.");
   if (b.learner_away_at) return;
   if (b.status === "confirmed" && !b.move_asked_at && beforeCutoff(b)) {
-    throw new BookingError(`It’s more than ${CUTOFF_HOURS} hours away, so you can still move or cancel it. Refresh the page to see how.`);
+    throw new BookingError(`It’s more than ${CUTOFF_HOURS} hours away, so you can still move it, or cancel it and get part of your payment back. Refresh the page to see how.`);
   }
   if (!canSayCantMakeIt(b)) throw new BookingError("This session has just changed. Refresh the page to see it.");
   const marked = Number(
@@ -665,6 +779,21 @@ export async function answerRequest(bookingId: string, artistId: string) {
   if (await one("SELECT 1 FROM users WHERE id = ? AND suspended_at IS NOT NULL", artistId)) {
     throw new BookingError("Your account is suspended, so you can’t confirm sessions for now. Reply to our email if you’d like to tell us your side.");
   }
+  // Confirming books it, so it needs what booking a new session does (liveLook; the user, 2026-12-15): a card that works
+  // and their tax information. Until both are in, it waits, and if its time to confirm runs out it's declined for them,
+  // the amount reserved on the learner's card released, as for any request (refuseRequest; logic audit 2026-12-18).
+  const ready = await one<{ card_ok: number; saved: number; tax_ok: number }>(
+    `SELECT ${CARD_WORKS("e")} AS card_ok, e.card_pm_id IS NOT NULL AS saved, ${TAX_GIVEN("e")} AS tax_ok FROM expert_profiles e WHERE e.user_id = ?`,
+    artistId,
+  );
+  if (!ready?.card_ok) {
+    throw new BookingError(
+      ready?.saved
+        ? "Your card on file has expired. Save a new one on the Payouts page, then confirm this session."
+        : "Save a card on the Payouts page, then confirm this session.",
+    );
+  }
+  if (!ready.tax_ok) throw new BookingError("Fill in your tax information on your Payouts page, then confirm this session.");
   // Never two sessions at once (2026-12-15), for either of them.
   const clash = await confirmedClash(b);
   if (clash === "artist") {
@@ -683,6 +812,9 @@ export async function answerRequest(bookingId: string, artistId: string) {
     throw new BookingError(now.status === "requested" ? "It’s being confirmed already. Refresh the page in a minute to see it." : answeredAlready(now));
   }
   const charged = b.payment_id ? await capturePayment(b.payment_id) : "failed";
+  // Ended meanwhile (declined or withdrawn after the claim had lapsed): its charge went back, the learner was told, and
+  // nothing is booked (logic audit 2026-12-18, #12).
+  if (charged === "gone") throw new BookingError(answeredAlready(await getBooking(b.id) ?? b));
   if (charged === "unknown") {
     // Stripe's answer was lost and it can't say what happened: nothing changes here, and it can be tried again.
     await run("UPDATE bookings SET confirming_at = NULL WHERE id = ? AND status = 'requested'", b.id);
@@ -889,8 +1021,9 @@ export async function pickFreeTime(bookingId: string, artistId: string, startsAt
 
 /**
  * The learner sent their free times and the artist didn't pick one in MOVE_ANSWER_HOURS (the user, 2026-12-12): it counts
- * as the artist cancelling. The learner gets everything back, the artist isn't paid, and owes the cancellation fee. Once:
- * false when it had already ended or changed.
+ * as the artist cancelling, and as it ends by CUTOFF_HOURS before the session, by the early rules (the user, 2026-12-16):
+ * the learner gets everything back, the artist isn't paid, and owes what that cost (artistCancelFee). Once: false when it
+ * had already ended or changed.
  */
 async function endMovedSession(b: Booking) {
   const ended = Number(
@@ -908,16 +1041,17 @@ async function endMovedSession(b: Booking) {
     const paymentId = b.payment_id;
     await step("refund", b.id, () =>
       refundPayment(paymentId, "No new time chosen after the artist asked to move", {
-        memo: "No new time was chosen after you moved it, so the learner was refunded",
+        memo: "No new time was chosen after you asked to move it, so the learner was refunded",
         fault: "artist",
       }),
     );
     await step("cancellation fee", b.id, () =>
-      chargeArtist(b.expert_id, {
+      chargeArtistFee(b.expert_id, {
         key: `not-rebooked:${b.id}`,
-        cents: cancelFee(p).total,
-        memo: `Cancellation fee: no new time was chosen for the session you moved with ${learner} (${CANCEL_PERCENT}% of the price, and the card payment’s cost)`,
+        cents: artistCancelFee(p).total,
+        memo: `Cancellation: no new time was chosen after you asked to move your session with ${learner}, who was refunded in full (the card processing fee)`,
         paymentId,
+        fee: "card",
       }),
     );
   }
@@ -932,7 +1066,17 @@ async function endMovedSession(b: Booking) {
  */
 export async function hideArtist(expertId: string, bookingId: string) {
   const hid = Number((await run("UPDATE expert_profiles SET hidden_at = ?, hidden_booking_id = ? WHERE user_id = ? AND hidden_at IS NULL", nowIso(), bookingId, expertId)).changes);
-  if (hid) await artistLeftSale(expertId, { tellArtist: true });
+  if (hid) {
+    await artistLeftSale(expertId, { tellArtist: true });
+    return;
+  }
+  // Already hidden by a suspension (sessions booked before it still go ahead): the missed session becomes the reason, so
+  // lifting the suspension leaves them hidden until our team shows them again, as after any missed session. The mirror of
+  // showArtistAgain (logic audit, 2026-12-18).
+  await tx(async () => {
+    const wasSuspension = Number((await run("UPDATE users SET suspend_hid = 0 WHERE id = ? AND suspend_hid = 1", expertId)).changes);
+    if (wasSuspension) await run("UPDATE expert_profiles SET hidden_booking_id = ?, hidden_note = NULL WHERE user_id = ? AND hidden_at IS NOT NULL", bookingId, expertId);
+  });
 }
 
 /**
@@ -999,22 +1143,42 @@ export async function settleBookings() {
     await step("a session the artist didn't join", b.id, () => markNoShow(b));
   }
   // Sessions now over: both were there (completed), or the artist recorded it for a learner who wasn't ('no_show_user').
-  // One running over is over once the artist has left the room (inOvertime; the user, 2026-12-15).
-  for (const b of await all<Booking>("SELECT * FROM bookings WHERE status='confirmed' AND move_asked_at IS NULL AND ends_at <= ?", now)) {
+  // One running over is over once the artist has left the room (inOvertime; the user, 2026-12-15), and any is over at
+  // once when someone pressed Leave and ended it (endByLeaving; the user, 2026-12-19), before its booked end too.
+  for (const b of await all<Booking>("SELECT * FROM bookings WHERE status='confirmed' AND move_asked_at IS NULL AND (ends_at <= ? OR ended_at IS NOT NULL)", now)) {
     if (timeUp()) break;
     if (!b.expert_joined_at) {
       await step("a session the artist didn't join", b.id, () => markNoShow(b));
       continue;
     }
     if (inOvertime(b)) continue;
+    // A learner who wasn't there gets it as a recording; with none saved at all, it's as if neither joined (the user,
+    // late 2026-12-15: "if Learner doesn't join within 15 minutes and artist doesnt record the look, treat it as
+    // neither joins").
+    if (!b.user_joined_at) {
+      const recording = await recordingState(b);
+      // Cloudflare is still saving it: settled at a later run, once it has.
+      if (recording === "saving") continue;
+      if (recording === "none") {
+        await step("a session nothing was recorded of", b.id, () => missedByBoth(b, "not_recorded"));
+        continue;
+      }
+    }
     const recorded = !b.user_joined_at;
-    const done = Number((await run("UPDATE bookings SET status = ? WHERE id = ? AND status = 'confirmed'", recorded ? "no_show_user" : "completed", b.id)).changes) > 0;
+    // Only if the artist still hasn't been back in the room for REJOIN_MINUTES (inOvertime, on what's there now): one
+    // who came back while this run was getting to it carries on (logic audit 2026-12-18). Ended by leaving: over at once.
+    const done = Number((await run(
+      "UPDATE bookings SET status = ? WHERE id = ? AND status = 'confirmed' AND (ended_at IS NOT NULL OR expert_seen_at IS NULL OR expert_seen_at < ?)",
+      recorded ? "no_show_user" : "completed", b.id, new Date(Date.now() - REJOIN_MINUTES * 60_000).toISOString(),
+    )).changes) > 0;
     if (!done) continue;
+    await step("closing the call", b.id, () => closeCall(b.id));
     const ranOver = Math.round((Date.parse(sessionEnd(b)) - Date.parse(b.ends_at)) / 60_000);
     await logEvent("booking", b.id, recorded ? "recorded_for_learner" : "completed", null, {
       learner_joined: b.user_joined_at,
       artist_joined: b.expert_joined_at,
       ...(ranOver > 0 ? { ended_at: sessionEnd(b), ran_over_minutes: ranOver } : {}),
+      ...(b.ended_at ? { ended_by_leaving: b.ended_by, ended_at: b.ended_at } : {}),
       // The last time each was in the room: for a report that the session was cut short.
       artist_last_seen: b.expert_seen_at,
       learner_last_seen: b.user_seen_at,
@@ -1026,8 +1190,8 @@ export async function settleBookings() {
     await notifyPayout(b.expert_id, {
       title: recorded ? `${learner} didn’t join, so it was recorded for them` : "How did your session go?",
       body: recorded
-        ? `Thanks for carrying on. Tick what you did in the session, and send it. You’re paid in full once it’s in, and ${learner}’s ${REPORT_HOURS} hours to report a problem are up.`
-        : `Tick what you did in your session with ${learner}, and send it. You’re paid for the session once it’s in, and the learner’s ${REPORT_HOURS} hours to report a problem are up.`,
+        ? `Thanks for carrying on. Tick what you did in the session, and send it. You’re paid in full once it’s in and ${learner} has sent their checklist, or ${REPORT_HOURS} hours after the session if they don’t.`
+        : `Tick what you did in your session with ${learner}, and send it. You’re paid for the session once it’s in and ${learner} has sent their checklist, or ${REPORT_HOURS} hours after the session if they don’t.`,
       path: `/sessions/${b.id}#after-h`,
     }).catch((err) => console.error("[bookings] Couldn't ask for the after-session checklist.", err));
     // The learner's checklist (lib/learner-checks.ts; the user, 2026-12-12): REPORT_HOURS to tell us what was missing. A
@@ -1038,7 +1202,7 @@ export async function settleBookings() {
       const artist = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id))?.name ?? "the artist";
       await notifyPayout(b.user_id, {
         title: `How was your session with ${artist}?`,
-        body: `Tick its checklist within ${REPORT_HOURS} hours, so we know it had everything. If something was missing, tell us there, and ${artist} isn’t paid for the session until our team has looked into it.`,
+        body: `Tick its checklist within ${REPORT_HOURS} hours, so we know it had everything. If something was missing, tell us there, and ${artist} isn’t paid for the session until our team has looked into it. Once it’s sent, you can’t report a problem with it later.`,
         path: `/payments/${b.payment_id}#check`,
       }).catch((err) => console.error("[bookings] Couldn't send the learner's checklist.", err));
     }
@@ -1061,8 +1225,10 @@ export async function settleBookings() {
  */
 async function startReportWindow(b: Booking) {
   if (!b.payment_id) return;
-  // From when it really ended: later than booked when the look took longer (sessionEnd).
-  const ended = sessionEnd(b);
+  // From when it really ended: later than booked when the look took longer (sessionEnd). Read again now that it's closed
+  // (notePresence stops then), so the pay waits exactly as long as the learner's time to report a problem
+  // (problem-reports.reportDeadline), a last check-in from the room as it closed included (logic audit 2026-12-18).
+  const ended = sessionEnd((await one<Pick<Booking, "ends_at" | "expert_seen_at" | "ended_at">>("SELECT ends_at, expert_seen_at, ended_at FROM bookings WHERE id = ?", b.id)) ?? b);
   const at = reportWindowEnd(ended < nowIso() ? ended : nowIso());
   await run("UPDATE ledger SET available_at = ? WHERE payment_id = ? AND available_at = ?", at, b.payment_id, SESSION_HOLD);
 }
@@ -1081,6 +1247,7 @@ async function markNoShow(b: Booking) {
     Number((await run("UPDATE bookings SET status='no_show_expert' WHERE id=? AND status='confirmed' AND expert_joined_at IS NULL", b.id)).changes) > 0;
   if (!marked) return;
   await step("noting it", b.id, () => logEvent("booking", b.id, "artist_no_show", null, { learner_joined: b.user_joined_at, learner_said_away: b.learner_away_at }));
+  await step("closing the call", b.id, () => closeCall(b.id));
   const p = b.payment_id ? await getPayment(b.payment_id) : undefined;
   if (b.payment_id && p) {
     const paymentId = b.payment_id;
@@ -1090,11 +1257,12 @@ async function markNoShow(b: Booking) {
     );
     const learner = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.user_id))?.name ?? "a learner";
     await step("no-show fee", b.id, () =>
-      chargeArtist(b.expert_id, {
+      chargeArtistFee(b.expert_id, {
         key: `no-show:${b.id}`,
         cents: noShowFee(p).total,
-        memo: `No-show fee: you didn’t join your session with ${learner} (${NO_SHOW_FEE_PERCENT}% of the price, and the card payment’s cost)`,
+        memo: `No-show fee: you didn’t join your session with ${learner} (${CANCEL_PERCENT}% of the price and the card processing fee, as for a late cancellation)`,
         paymentId,
+        fee: "no-show",
       }),
     );
   }
@@ -1105,26 +1273,67 @@ async function markNoShow(b: Booking) {
 }
 
 /**
+ * Whether anything of a session that's over was recorded: "saved", "none", or "saving" while Cloudflare, which records it
+ * in its cloud (lib/call-recordings.ts), is still saving it. A recording kept in our storage counts too (the artist's
+ * browser recorded sessions before 2026-12-18). Cloudflare not answering counts as still saving, for a while.
+ */
+async function recordingState(b: Booking): Promise<"saved" | "none" | "saving"> {
+  const { sessionRecordingState } = await import("./call-recordings");
+  const cloud = await sessionRecordingState(b.id, sessionEnd(b)).catch((err) => {
+    console.error(`[bookings] Couldn't ask Cloudflare about session ${b.id}'s recording.`, err);
+    return "saving" as const;
+  });
+  if (cloud === "saved") return "saved";
+  if (await one("SELECT 1 FROM recordings r JOIN files f ON f.id = r.file_id WHERE r.booking_id = ? AND f.size > 0", b.id)) return "saved";
+  return cloud;
+}
+
+/** The session is settled: its recording stops and its meeting on Cloudflare closes (lib/call-recordings.ts). */
+async function closeCall(bookingId: string) {
+  await (await import("./call-recordings")).closeSessionCall(bookingId);
+}
+
+/** A session that ended as if neither joined, though the artist was there: the learner wasn't, and nothing was recorded. */
+export const notRecorded = (b: Pick<Booking, "status" | "expert_joined_at"> & { learner_away_at?: string | null }) =>
+  b.status === "no_show_both" && (!!b.expert_joined_at || !!b.learner_away_at);
+
+/**
  * Neither of them joined, or the artist didn't and the learner had said they couldn't make it (the user, 2026-12-13 and
- * 2026-12-15): the learner gets back what they paid less the card payment's cost and their service fee
+ * 2026-12-15): the learner gets back what they paid less the card payment's cost and their platform fee
  * (missedByBothRefund), the artist isn't paid, and nothing else happens to the artist: no fee, and they stay visible.
- * Both are told; only the learner hears about the refund. Marked once, and only while neither has joined. Each step
+ * The same when the artist came but the learner didn't, and nothing was recorded for them (`why` "not_recorded"; the
+ * user, late 2026-12-15): it's marked the same way, and says so (notRecorded). Both are told; only the learner hears
+ * about the refund. Marked once, and only while the learner hasn't joined (nor the artist, when neither did). Each step
  * after that goes ahead if one before it fails.
  */
-async function missedByBoth(b: Booking) {
+async function missedByBoth(b: Booking, why: "neither" | "not_recorded" = "neither") {
   const marked =
     Number(
-      (await run("UPDATE bookings SET status='no_show_both' WHERE id=? AND status='confirmed' AND expert_joined_at IS NULL AND user_joined_at IS NULL", b.id)).changes,
+      (await run(
+        `UPDATE bookings SET status='no_show_both' WHERE id=? AND status='confirmed' AND user_joined_at IS NULL AND expert_joined_at IS ${why === "neither" ? "NULL" : "NOT NULL"}`,
+        b.id,
+      )).changes,
     ) > 0;
   if (!marked) return;
-  await step("noting it", b.id, () => logEvent("booking", b.id, "neither_joined", null, { starts_at: b.starts_at, learner_said_away: b.learner_away_at }));
+  await step("noting it", b.id, () =>
+    logEvent("booking", b.id, why === "neither" ? "neither_joined" : "not_recorded", null, {
+      starts_at: b.starts_at,
+      learner_said_away: b.learner_away_at,
+      ...(why === "not_recorded" ? { artist_joined: b.expert_joined_at, artist_last_seen: b.expert_seen_at } : {}),
+    }),
+  );
+  await step("closing the call", b.id, () => closeCall(b.id));
   const p = b.payment_id ? await getPayment(b.payment_id) : undefined;
   if (b.payment_id && p) {
     const paymentId = b.payment_id;
     await step("refund", b.id, () =>
-      refundPayment(paymentId, "Neither the learner nor the artist joined", {
-        amountCents: missedByBothRefund(p),
-        memo: "Neither of you joined, so you weren’t paid for this session",
+      refundPayment(paymentId, why === "neither" ? "Neither the learner nor the artist joined" : "The learner didn’t join, and nothing was recorded for them", {
+        // Less what our team refunded before (the user, 2026-12-19, #3): it comes to the same in all.
+        amountCents: Math.max(0, missedByBothRefund(p) - p.refunded_cents),
+        memo:
+          why === "neither"
+            ? "Neither of you joined, so you weren’t paid for this session"
+            : "The learner didn’t join and nothing was recorded for them, so you weren’t paid for this session",
         fault: "learner",
         mail: "missed_both",
       }),
@@ -1162,7 +1371,8 @@ async function sendReminders() {
     if (b.which === "second") await run("UPDATE bookings SET reminded_3d_at = COALESCE(reminded_3d_at, ?) WHERE id = ?", nowIso(), b.id);
     // Kept as evidence (lib/reminders.ts), one for each of them, for this time: a session moved later is reminded again.
     const step = `${b.which === "first" ? `${first}d` : `${second}d`}:${b.starts_at}`;
-    for (const to of [b.user_id, b.expert_id]) {
+    // A learner who asked for a recording within the cutoff (learner_away_at) gets no reminder to join, only the artist's.
+    for (const to of b.learner_away_at ? [b.expert_id] : [b.user_id, b.expert_id]) {
       const reminder = await claimReminder({ kind: "session", refId: b.id, userId: to, step, deadline: b.starts_at });
       await notifyBooking("session_reminder", b.id, to, { reminder: reminder ?? undefined });
       await forgetUnsent(reminder);
@@ -1207,16 +1417,51 @@ const artistLastSeen = (b: Pick<Booking, "expert_seen_at">) => (b.expert_seen_at
  * Past its booked end, still going while the look is finished (the user, 2026-12-15, no limit): the artist came, and is
  * still in the room, or left less than REJOIN_MINUTES ago (a dropped call can come back).
  */
-export function inOvertime(b: Pick<Booking, "status" | "ends_at" | "expert_joined_at" | "expert_seen_at">, now = Date.now()) {
-  return b.status === "confirmed" && now > Date.parse(b.ends_at) && !!b.expert_joined_at && now - artistLastSeen(b) <= REJOIN_MINUTES * 60_000;
+export function inOvertime(
+  b: Pick<Booking, "status" | "ends_at" | "expert_joined_at" | "expert_seen_at"> & { ended_at?: string | null },
+  now = Date.now(),
+) {
+  return b.status === "confirmed" && !b.ended_at && now > Date.parse(b.ends_at) && !!b.expert_joined_at && now - artistLastSeen(b) <= REJOIN_MINUTES * 60_000;
 }
 
-/** When the session really ended: its booked end, or later if it ran over (the last time the artist was in the room). */
-export const sessionEnd = (b: Pick<Booking, "ends_at" | "expert_seen_at">) =>
-  new Date(Math.max(Date.parse(b.ends_at), artistLastSeen(b))).toISOString();
+/**
+ * When the session really ended: when someone pressed Leave and ended it (endByLeaving), earlier or later than booked;
+ * otherwise its booked end, or later if it ran over (the last time the artist was in the room).
+ */
+export const sessionEnd = (b: Pick<Booking, "ends_at" | "expert_seen_at"> & { ended_at?: string | null }) =>
+  b.ended_at ?? new Date(Math.max(Date.parse(b.ends_at), artistLastSeen(b))).toISOString();
 
-/** Whether it's under way or still to come: before its booked end, or running over (inOvertime). */
-export const stillOn = (b: Booking) => b.status === "confirmed" && (!hasEnded(b) || inOvertime(b));
+/** Whether it's under way or still to come: before its booked end, or running over (inOvertime), and nobody ended it. */
+export const stillOn = (b: Booking) => b.status === "confirmed" && !b.ended_at && (!hasEnded(b) || inOvertime(b));
+
+/** Whether the session is over for the room: someone ended it by leaving, or it's past its booked end and not running over. */
+export const isOver = (b: Booking) => !!b.ended_at || (hasEnded(b) && !inOvertime(b));
+
+/**
+ * Whether pressing Leave now ends the session for both of them (the user, 2026-12-19: "the call is open when one person
+ * joins and ends when either deliberately leaves"): once it has started, and the other person has been in the room too,
+ * or the minutes to join are over (a learner who isn't there by then can't come in: the artist records it for them).
+ * Before that, leaving is only stepping out, and they can come back in. A dropped connection is never leaving.
+ */
+export function leaveEnds(b: Booking, now = Date.now()) {
+  if (b.status !== "confirmed" || b.ended_at || b.move_asked_at || now < Date.parse(b.starts_at)) return false;
+  return (!!b.user_joined_at && !!b.expert_joined_at) || now > Date.parse(graceEnds(b));
+}
+
+/**
+ * Someone pressed Leave and chose to end the session (leaveEnds): it's over for both of them from now. The recording
+ * stops and the meeting closes on Cloudflare (closeCall), so the other person's room ends too, and the session is
+ * settled at the next run of the jobs (settleBookings), from this time. Returns whether it's ended.
+ */
+export async function endByLeaving(b: Booking, by: "artist" | "learner") {
+  if (!leaveEnds(b)) return false;
+  const at = nowIso();
+  const done = Number((await run("UPDATE bookings SET ended_at = ?, ended_by = ? WHERE id = ? AND status = 'confirmed' AND ended_at IS NULL", at, by, b.id)).changes) > 0;
+  if (!done) return !!(await getBooking(b.id))?.ended_at;
+  await logEvent("booking", b.id, "ended_by_leaving", by === "artist" ? b.expert_id : b.user_id, { by, booked_end: b.ends_at });
+  await step("closing the call", b.id, () => closeCall(b.id));
+  return true;
+}
 
 /**
  * Whether the room is open to `role` (both when left out): from JOIN_EARLY_MINUTES before the start until the look is
@@ -1228,7 +1473,7 @@ export const stillOn = (b: Booking) => b.status === "confirmed" && (!hasEnded(b)
 export function canJoin(b: Booking, role?: "learner" | "artist") {
   const now = Date.now();
   const start = Date.parse(b.starts_at);
-  if (b.status !== "confirmed" || b.move_asked_at) return false;
+  if (b.status !== "confirmed" || b.move_asked_at || b.ended_at) return false;
   if (now < start - JOIN_EARLY_MINUTES * 60_000) return false;
   if (now > Date.parse(b.ends_at) && !inOvertime(b, now)) return false;
   if (now <= start + JOIN_GRACE_MINUTES * 60_000) return true;
@@ -1236,20 +1481,41 @@ export function canJoin(b: Booking, role?: "learner" | "artist") {
   return !!b.user_joined_at && !!b.expert_joined_at;
 }
 
+/** How recently someone checked in from the room to count as being in it: the rooms check in every few seconds. */
+const IN_ROOM_MS = 45_000;
+
 /**
- * Notes that the artist or learner is in the room: each browser checks in every second while it's open (the signal
+ * Someone came into the session's room: the other person, if they aren't there, is told (the user, 2026-12-17: "When one
+ * is in the room, the other gets a 'Nia is in the room – join now' notice instead of a ringing call"). Once a session for
+ * each of them, on their Notifications page, by push and by email. Not a learner who said they can't make it: it's
+ * recorded for them anyway. `b` is the booking as it was before this person checked in.
+ */
+export async function noticeInRoom(b: Booking, joined: "expert" | "user") {
+  if (joined === "expert" && b.learner_away_at) return;
+  const to = joined === "expert" ? b.user_id : b.expert_id;
+  const seen = joined === "expert" ? b.user_seen_at : b.expert_seen_at;
+  if (seen && Date.now() - Date.parse(seen) < IN_ROOM_MS) return;
+  // Told already (rejoining after a dropped call, say): no need to check again under the lock (`once`, which is what
+  // keeps two quick joins from sending it twice).
+  if (await one("SELECT 1 FROM notifications WHERE user_id = ? AND booking_id = ? AND kind = 'in_room'", to, b.id)) return;
+  await notifyBooking("in_room", b.id, to, { once: true });
+}
+
+/**
+ * Notes that the artist or learner is in the room: each room checks in every few seconds while it's open (the signal
  * route), and it's written at most every 15 seconds. It's how the site knows a session running over is still going.
  */
 export async function notePresence(bookingId: string, role: "expert" | "user") {
   const col = role === "expert" ? "expert_seen_at" : "user_seen_at";
   const now = nowIso();
-  await run(`UPDATE bookings SET ${col} = ? WHERE id = ? AND (${col} IS NULL OR ${col} < ?)`, now, bookingId, new Date(Date.now() - 15_000).toISOString());
+  // Only while it's on: once it's closed (settleBookings), when it ended is fixed, and so is the learner's time to report.
+  await run(`UPDATE bookings SET ${col} = ? WHERE id = ? AND status = 'confirmed' AND ended_at IS NULL AND (${col} IS NULL OR ${col} < ?)`, now, bookingId, new Date(Date.now() - 15_000).toISOString());
   // Joining counts from the start (2026-12-15): the room opens JOIN_EARLY_MINUTES before, and someone who came early
   // and is still there at the start has joined then. Only within the minutes to join, as for the room itself (canJoin).
   const joined = role === "expert" ? "expert_joined_at" : "user_joined_at";
   const graceFrom = new Date(Date.now() - JOIN_GRACE_MINUTES * 60_000).toISOString();
   const stamped = Number(
-    (await run(`UPDATE bookings SET ${joined} = ? WHERE id = ? AND ${joined} IS NULL AND status = 'confirmed' AND starts_at <= ? AND starts_at >= ?`, now, bookingId, now, graceFrom)).changes,
+    (await run(`UPDATE bookings SET ${joined} = ? WHERE id = ? AND ${joined} IS NULL AND status = 'confirmed' AND ended_at IS NULL AND starts_at <= ? AND starts_at >= ?`, now, bookingId, now, graceFrom)).changes,
   );
   if (stamped) await logEvent("booking", bookingId, role === "expert" ? "artist_joined" : "learner_joined", null, { in_room_at_start: true });
 }

@@ -4,10 +4,12 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, type ReactNode } from "react";
 
 /**
- * The phone menu: a disclosure that closes on navigation, when one of its links is used, on Escape (focus returns to
- * the button) and on a tap outside.
+ * A phone menu in the header: a disclosure that closes on navigation, when one of its links is used, on Escape (focus
+ * returns to the button), on a tap outside and when keyboard focus moves out of it. The site's menu shows three lines and is named "Menu"; a member's portal
+ * menu shows `face` (PortalFace: the portal's letter in an iris) and is named `name`. One is open at a time. Its list is placed against the right
+ * end of the header's row (the element around the buttons is the positioned one), so it's never cut off at the left.
  */
-export function MobileMenu({ children }: { children: ReactNode }) {
+export function MobileMenu({ children, face, name }: { children: ReactNode; face?: ReactNode; name?: ReactNode }) {
   const ref = useRef<HTMLDetailsElement>(null);
   const pathname = usePathname();
 
@@ -32,25 +34,50 @@ export function MobileMenu({ children }: { children: ReactNode }) {
     const onLink = (e: MouseEvent) => {
       if ((e.target as Element).closest("a[href]")) d.open = false;
     };
+    // Tab past its last link (or Shift+Tab back past its button) closes it, so the control that gets focus is never hidden
+    // under the open list (WCAG 2.4.11). Focus moving to nowhere, as on a tap on the list's own blank space, leaves it open.
+    const onFocusOut = (e: FocusEvent) => {
+      const to = e.relatedTarget as Node | null;
+      if (d.open && to && !d.contains(to)) d.open = false;
+    };
+    // Opening one closes the other (a tap on its button already does, as a tap outside; this covers the keyboard).
+    const onToggle = () => {
+      if (!d.open) return;
+      for (const other of document.querySelectorAll<HTMLDetailsElement>("details[data-header-menu][open]")) {
+        if (other !== d) other.open = false;
+      }
+    };
     document.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", onPointer);
     d.addEventListener("click", onLink);
+    d.addEventListener("toggle", onToggle);
+    d.addEventListener("focusout", onFocusOut);
     return () => {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onPointer);
       d.removeEventListener("click", onLink);
+      d.removeEventListener("toggle", onToggle);
+      d.removeEventListener("focusout", onFocusOut);
     };
   }, []);
 
   return (
-    <details ref={ref} className="group relative">
+    <details ref={ref} data-header-menu className="group">
       <summary
-        className="flex size-11 cursor-pointer list-none items-center justify-center rounded-full border border-line-strong bg-card text-ink [&::-webkit-details-marker]:hidden"
-        aria-label="Menu"
+        // With a face (the portal's iris) the face is the whole button: the ring and the white disc are for the cross only.
+        className={`flex size-11 cursor-pointer list-none items-center justify-center rounded-full border text-ink [&::-webkit-details-marker]:hidden ${face ? "border-transparent group-open:border-line-strong group-open:bg-card" : "border-line-strong bg-card"}`}
+        aria-label={name ? undefined : "Menu"}
       >
-        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden className="group-open:hidden">
-          <path d="M3 6h14M3 10h14M3 14h9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-        </svg>
+        {name && <span className="sr-only">{name}</span>}
+        {face ? (
+          <span aria-hidden className="flex group-open:hidden">
+            {face}
+          </span>
+        ) : (
+          <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden className="group-open:hidden">
+            <path d="M3 6h14M3 10h14M3 14h9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
+        )}
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden className="hidden group-open:block">
           <path d="M5 5l10 10M15 5L5 15" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
         </svg>

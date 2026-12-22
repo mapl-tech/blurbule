@@ -2,14 +2,16 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { all, one, nowIso } from "@/lib/db";
 import { formatUsd } from "@/lib/money";
-import { artistCard, artistDebt, artistDebtItems, getPayment, shareLeft, unsentShares, type Payment } from "@/lib/payments";
-import { rulingCost, type Dispute } from "@/lib/disputes";
+import { ORDER_SEARCH_SQL } from "@/lib/order-number";
+import { artistCard, artistDebt, artistDebtItems, feeTax, getPayment, shareLeft, unsentShares, type Payment } from "@/lib/payments";
+import { artistGone, ownCharge, rulingCost, type Dispute } from "@/lib/disputes";
 import { fixForDispute, fixStage } from "@/lib/fixes";
-import { HELD_WORDS, ON_HOLD_SQL, STOPPED_WORDS, WISE_FEE_FLOOR_CENTS, type Payout } from "@/lib/payouts";
+import { HELD_WORDS, ON_HOLD_SQL, STOPPED_WORDS, tooSmallToSend, type Payout } from "@/lib/payouts";
+import { currencyName, formatMoney, rateWords, wiseFeeCents } from "@/lib/payout-routes";
 import { accountProblem, payoutAccount } from "@/lib/payout-account";
 import { isCurrentTaxForm, taxProfile } from "@/lib/tax";
 import { FIX_HOURS } from "@/lib/booking-rules";
-import { askDisputeFix, checkFix, refundByHand, ruleOnDispute } from "@/app/actions/admin";
+import { askDisputeFix, checkFix, refundByHand, ruleArtistInvolved, ruleOnDispute } from "@/app/actions/admin";
 import { chargeCardAgain, clearArtistDebt, remindArtistToPay, remindLearnerToPay, writeOffLearnerCharge } from "@/app/actions/admin-money";
 import { ActionForm } from "./MoneyForms";
 import { DateTile, Pills, TABLE_ROW, TableCard } from "./Dash";
@@ -181,9 +183,21 @@ export async function DisputeNextStep({ disputeId, timezone: tz, where = "d" }: 
   const evidence = open && !d.answered && d.provider === "stripe" && !timeUp && stage !== "fixing";
   const canFix = !!p && p.kind === "video" && !d.ruling && !fix && !closedInquiry && d.outcome !== "won";
   const toRule = !!d.outcome && !d.ruling;
-  const artistMayPay = d.outcome === "lost" && !!p && (p.kind !== "video" || fix?.outcome === "missed" || fix?.outcome === "not_fixed");
+  // A learner paying what they owed: theirs or ours, never an artist's, as there's no sale in it (disputes.ruleDispute).
+  const learnerDebt = !!p && p.kind === "settle" && p.settle_side === "learner";
+  const artistMayPay = !learnerDebt && d.outcome === "lost" && !!p && (p.kind !== "video" || fix?.outcome === "missed" || fix?.outcome === "not_fixed");
+  // The artist's own card payment (look spots, our check, what they owed): theirs or ours, never a learner's (disputes.ownChargeDisputed).
+  const own = !!p && ownCharge(p);
+  const ownFees = 1500 + (d.outcome === "lost" && d.answered ? 1500 : 0);
+  const ownCost = (d.outcome === "lost" ? d.amount_cents : 0) + ownFees + (own ? await feeTax(p!.expert_id, ownFees) : 0);
   const learnerCost = p ? rulingCost(d, p, "learner") : 0;
-  const artistCost = p ? rulingCost(d, p, "artist") + (sent ? share : 0) : 0;
+  // With GST/HST on the fees for an artist who lives in Canada (disputes.recoverHeld), never on their pay taken back.
+  const artistFees = p ? rulingCost(d, p, "artist") : 0;
+  const artistFeesGst = p ? await feeTax(p.expert_id, artistFees) : 0;
+  const artistCost = artistFees + artistFeesGst + (sent ? share : 0);
+  const withGst = artistFeesGst ? `, with ${formatUsd(artistFeesGst)} GST/HST on the fees as they live in Canada,` : "";
+  // They deleted their artist profile and there's no card to charge: Blurbule covers what they'd owe (lib/disputes.ts).
+  const gone = toRule && !!p && d.outcome === "lost" && (await artistGone(p.expert_id));
   const status = closedInquiry
     ? "Closed: the bank didn’t take it further, so nothing was lost."
     : open
@@ -261,7 +275,22 @@ export async function DisputeNextStep({ disputeId, timezone: tz, where = "d" }: 
           </ActionForm>
         </Step>
       )}
-      {toRule && (
+      {toRule && own && (
+        <Step title="Rule whose it was" urgent>
+          <ActionForm action={ruleOnDispute.bind(null, d.id, "artist")} submit={`The artist’s: they owe ${formatUsd(ownCost)}`}>
+            <p className="text-tag text-ink-2">
+              It was their own card payment, for {p!.kind === "spots" ? "look spots" : p!.kind === "check" ? "our check of a tutorial" : "what they owed"}.{" "}
+              {d.outcome === "lost"
+                ? `What their bank took back and the bank’s fees go back on what they owe, charged to their card or off their next payouts.${p!.kind === "spots" ? " Look spots for the month running are owed like a renewal their card didn’t pay: their newest looks above the free ones are hidden until it’s paid." : ""}`
+                : "The bank’s $15 fee goes on what they owe."}
+            </p>
+          </ActionForm>
+          <ActionForm action={ruleOnDispute.bind(null, d.id, "nobody")} submit="Our mistake: Blurbule pays" className="border-t border-line pt-4">
+            <p className="text-tag text-ink-2">Something we did wrong, such as charging them twice.</p>
+          </ActionForm>
+        </Step>
+      )}
+      {toRule && !own && (
         <Step title="Rule whose fault it was" urgent>
           {p && (
             <ActionForm action={ruleOnDispute.bind(null, d.id, "learner")} submit={`The learner’s: they owe ${formatUsd(learnerCost)}`}>
@@ -270,23 +299,33 @@ export async function DisputeNextStep({ disputeId, timezone: tz, where = "d" }: 
               </p>
             </ActionForm>
           )}
-          {p && d.outcome === "lost" && (
+          {p && d.outcome === "lost" && !learnerDebt && (
             artistMayPay ? (
               <ActionForm action={ruleOnDispute.bind(null, d.id, "artist")} submit={`The artist’s: they owe ${formatUsd(artistCost)}`} className="border-t border-line pt-4">
                 <p className="text-tag text-ink-2">
-                  {sent
-                    ? "Their pay for it had been sent: what they were sent, the card payment’s cost and the bank’s fees go on their card, or come off their next payouts if it’s declined."
-                    : `Their pay for it (${formatUsd(share)}) is stopped before it’s sent, and the card payment’s cost and the bank’s fees go on their card, or come off their next payouts if it’s declined.`}
+                  {gone
+                    ? `${sent ? "Their pay for it had been sent." : `Their pay for it (${formatUsd(share)}) is stopped before it’s sent.`} They’ve deleted their artist profile and there’s no card of theirs to charge, so Blurbule covers ${sent ? "what they owe" : "the card processing fee and the bank’s fees"}. It stays on their record and comes off their pay if they teach again.`
+                    : sent
+                    ? `Their pay for it had been sent: what they were sent, the card processing fee and the bank’s fees${withGst} go on their card, or come off their next payouts if it’s declined.`
+                    : `Their pay for it (${formatUsd(share)}) is stopped before it’s sent, and the card processing fee and the bank’s fees${withGst} go on their card, or come off their next payouts if it’s declined.`}
                 </p>
               </ActionForm>
             ) : (
-              <p className="border-t border-line pt-4 text-tag text-ink-2">
-                The artist can pay for this one only once they’ve had {FIX_HOURS} hours to fix the tutorial and didn’t, or the fix wasn’t right.
-              </p>
+              <div className="flex flex-col gap-3 border-t border-line pt-4">
+                <p className="text-tag text-ink-2">
+                  The artist pays for this one once they’ve had {FIX_HOURS} hours to fix the tutorial and didn’t, or the fix wasn’t right.
+                </p>
+                {/* Unless our team believes they took part in the payment (the user, 2026-12-19: "yes"). */}
+                <ActionForm action={ruleArtistInvolved.bind(null, d.id)} submit={`The artist took part: they owe ${formatUsd(artistCost)}`}>
+                  <p className="text-tag text-ink-2">
+                    Only when you believe the artist was in on it, such as someone they work with buying their tutorial with a stolen card. No fix first: it’s charged as their fault.
+                  </p>
+                </ActionForm>
+              </div>
             )
           )}
           <ActionForm action={ruleOnDispute.bind(null, d.id, "nobody")} submit="Our mistake: Blurbule pays" className="border-t border-line pt-4">
-            <p className="text-tag text-ink-2">Something we did wrong, such as charging them twice. The artist is paid as usual.</p>
+            <p className="text-tag text-ink-2">Something we did wrong, such as charging them twice.{learnerDebt ? "" : " The artist is paid as usual."}</p>
           </ActionForm>
         </Step>
       )}
@@ -380,6 +419,9 @@ export async function duePayouts(): Promise<DueRow[]> {
     const problem = account ? accountProblem(account) : null;
     const tax = await taxProfile(w.expert_id);
     const owes = await artistDebt(w.expert_id);
+    // Wise's fee for their account's currency decides what's too small to send on its own (lib/payouts.ts).
+    const currency = account?.currency ?? "USD";
+    const small = tooSmallToSend(currency, w.cents - owes);
     const [why, theirMove] = !account
       ? ["They haven’t saved their account details yet.", true]
       : problem === "returned"
@@ -388,10 +430,13 @@ export async function duePayouts(): Promise<DueRow[]> {
           ? ["Wise turned down their details: they need to save them again.", true]
           : !isCurrentTaxForm(tax)
             ? [tax ? "They signed the old W-9 or W-8BEN and haven’t filled in the new tax form yet." : "They haven’t given their tax information yet.", true]
-            : w.cents - owes <= WISE_FEE_FLOOR_CENTS
-                ? [`Not more than Wise’s ${formatUsd(WISE_FEE_FLOOR_CENTS)} fee after what they owe, so it waits for their next sale.`, false]
+            : small
+                ? [
+                    `Not more than Wise’s fee (${formatUsd(wiseFeeCents(currency, Math.max(0, w.cents - owes)))}${currency === "USD" ? "" : ` to a ${currencyName(currency)} account`}) after what they owe, so it waits for their next sale.`,
+                    false,
+                  ]
                 : ["Goes with the next payout run.", false];
-    const stage: DueStage = theirMove ? "them" : w.cents - owes <= WISE_FEE_FLOOR_CENTS ? "small" : "next";
+    const stage: DueStage = theirMove ? "them" : small ? "small" : "next";
     return { ...w, owes, why: why as string, theirMove: theirMove as boolean, stage };
   }));
 }
@@ -427,8 +472,8 @@ export function PayoutsView({ due, rows, show, href, tz }: { due: DueRow[]; rows
         Payouts to artists
       </h3>
       <p className="max-w-[48rem] text-small text-ink-2">
-        Wise sends each sale or session on its own, 72 hours after it (a session also waits for the artist’s after-session checklist), unless a problem or a
-        dispute is open on it. It goes to the account the artist saved,
+        Wise sends each sale or session on its own, once the learner sends its checklist with everything ticked, or 72 hours after it if they don’t (a session also waits for the artist’s after-session checklist), unless a problem or a
+        dispute is open on it. It goes to the account the artist saved, in US dollars or changed by Wise into their bank account’s currency,
         less anything they owe, and they pay Wise’s fee. One that fails on our side is tried again every hour; when Wise’s balance is short, top it up.
       </p>
 
@@ -494,7 +539,7 @@ export function PayoutsView({ due, rows, show, href, tz }: { due: DueRow[]; rows
         </div>
       )}
       {shown.length === 0 ? (
-        <p className="mt-3 border-y border-line py-5 text-small text-ink-2">{rows.length === 0 ? "No payouts yet. The first goes 72 hours after an artist’s first sale." : "None here."}</p>
+        <p className="mt-3 border-y border-line py-5 text-small text-ink-2">{rows.length === 0 ? "No payouts yet. The first goes when a learner sends the checklist for an artist’s first sale, or 72 hours after it." : "None here."}</p>
       ) : (
         <div className="mt-4">
           <TableCard
@@ -524,7 +569,13 @@ export function PayoutsView({ due, rows, show, href, tz }: { due: DueRow[]; rows
                     {p.status_note && <p className={flagged ? "font-semibold text-rose-700" : p.tone === "off" ? "text-ink-2" : "text-ink"}>{p.status_note}</p>}
                     {p.fee_cents !== null && (
                       <p className="text-ink-2">
-                        Wise’s fee {formatUsd(p.fee_cents)}, so {formatUsd(p.received_cents ?? p.amount_cents - p.fee_cents)} {p.status === "paid" ? "reached them" : "reaches them"}
+                        Wise’s fee {formatUsd(p.fee_cents)}, so{" "}
+                        {p.currency && p.currency !== "USD" && p.received_amount != null
+                          ? formatMoney(p.currency, p.received_amount)
+                          : formatUsd(p.received_cents ?? p.amount_cents - p.fee_cents)}{" "}
+                        {p.status === "paid" ? "reached them" : "reaches them"}
+                        {/* Changed into another currency: at Wise's rate (2026-12-15). */}
+                        {p.currency && p.currency !== "USD" && p.rate ? ` (${rateWords(p.currency, p.rate)})` : ""}
                       </p>
                     )}
                     {p.error && flagged && <p className="text-tag text-danger [overflow-wrap:anywhere]">{p.error}</p>}
@@ -612,7 +663,7 @@ export async function OwedView({ owed, tz }: { owed: Awaited<ReturnType<typeof o
         Money owed to Blurbule
       </h3>
       <p className="max-w-[48rem] text-small text-ink-2">
-        Artists’ saved cards are charged at once for what they owe, with the card fee added; when a card is declined, it comes off their next payouts.
+        Artists’ saved cards are charged at once for what they owe, with the card processing fee added; when a card is declined, it comes off their next payouts.
         Learners owe only when you rule a bank dispute was theirs, and can’t buy or book until they’ve paid it on their Payments page. The oldest first:
         remind them, record a payment they made another way, or write it off. Each step is logged.
       </p>
@@ -660,7 +711,7 @@ export async function OwedView({ owed, tz }: { owed: Awaited<ReturnType<typeof o
                 <div className="flex flex-col items-start gap-3 lg:border-l lg:border-line lg:pl-8">
                   {a.card && (
                     <ActionForm action={chargeCardAgain.bind(null, a.id)} submit={`Charge their card ${formatUsd(a.owed)}`} tone="primary">
-                      <p className="text-tag text-ink-2">Plus the card fee. They’re told either way.</p>
+                      <p className="text-tag text-ink-2">Plus the card processing fee. They’re told either way.</p>
                     </ActionForm>
                   )}
                   <ActionForm action={remindArtistToPay.bind(null, a.id)} submit="Email them a reminder">
@@ -748,7 +799,7 @@ export async function OwedView({ owed, tz }: { owed: Awaited<ReturnType<typeof o
                 </span>
                 <span className="text-ink-2">
                   {p.provider_ref?.startsWith("card-on-file") || p.provider_ref === "test-card" ? "Charged to their saved card" : "Paid by card"} on {day(p.paid_at, tz)},{" "}
-                  {formatUsd(p.total_cents)} with the card fee
+                  {formatUsd(p.total_cents)} with the card processing fee
                 </span>
               </li>
             ))}
@@ -763,8 +814,8 @@ export async function OwedView({ owed, tz }: { owed: Awaited<ReturnType<typeof o
 
 type PaymentRow = Payment & { learner: string; artist: string; title: string | null };
 
-const PAYMENT_SEARCH =
-  "(instr(lower(lu.name), lower(?1)) > 0 OR instr(lower(lu.email), lower(?1)) > 0 OR instr(lower(au.name), lower(?1)) > 0 OR instr(lower(au.email), lower(?1)) > 0 OR instr(lower(COALESCE(l.title, '')), lower(?1)) > 0 OR p.id = ?1)";
+const PAYMENT_SEARCH = `(instr(lower(lu.name), lower(?1)) > 0 OR instr(lower(lu.email), lower(?1)) > 0 OR instr(lower(au.name), lower(?1)) > 0
+    OR instr(lower(au.email), lower(?1)) > 0 OR instr(lower(COALESCE(l.title, '')), lower(?1)) > 0 OR ${ORDER_SEARCH_SQL("p")})`;
 const PAYMENT_FROM = `FROM payments p JOIN users lu ON lu.id = p.user_id JOIN users au ON au.id = p.expert_id
        LEFT JOIN looks l ON p.kind = 'video' AND l.id = p.ref_id
       WHERE p.kind IN ('video','live') AND p.paid_at IS NOT NULL`;
@@ -790,7 +841,7 @@ export async function PaymentsView({ query = "", tz }: { query?: string; tz: str
       </h3>
       <p className="max-w-[48rem] text-small text-ink-2">
         {q ? `Sales and sessions matching “${q}”, the latest first.` : "The latest 40 sales and sessions."} Refund one by hand and choose who pays: the artist
-        (out of their share, or charged to their card if they’ve been paid; a full refund costs them the card payment’s cost too) or Blurbule.
+        (out of their share, or charged to their card if they’ve been paid; a full refund costs them the card processing fee too) or Blurbule.
       </p>
       {payments.length === 0 ? (
         <p className="mt-6 border-y border-line py-5 text-small text-ink-2">{q ? `No payments match “${q}”.` : "No payments yet."}</p>
@@ -802,6 +853,8 @@ export async function PaymentsView({ query = "", tz }: { query?: string; tz: str
             const share =
               p.transfer_ref === "debt"
                 ? "The artist’s share went to what they owed"
+                : p.transfer_ref === "given-up"
+                  ? "The artist gave up their share when they left: less than Wise’s fee to send"
                 : p.transfer_ref === "none"
                   ? "The artist isn’t paid for it"
                   : p.transfer_ref

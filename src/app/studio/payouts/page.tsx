@@ -3,70 +3,47 @@ import { Suspense, type ReactNode } from "react";
 import { requireArtist } from "@/lib/artist-gate";
 import { all } from "@/lib/db";
 import { artistDebt, STRIPE_PUBLISHABLE_KEY } from "@/lib/payments";
-import { accountProblem, accountWords, inSentence, payoutAccount } from "@/lib/payout-account";
+import { accountProblem, accountWords, bankWords, payoutAccount } from "@/lib/payout-account";
 import { artistCard, cardWords } from "@/lib/artist-card";
 import { paymentIssues, type PaymentIssue } from "@/lib/payment-issues";
-import { HELD_WORDS, payoutsFor, STOPPED_WORDS, type Payout } from "@/lib/payouts";
 import { isCurrentTaxForm, taxProfile, taxReady, taxWords } from "@/lib/tax";
 import { countryName } from "@/lib/payout-countries";
 import { formatUsd } from "@/lib/money";
-import { CANCEL_PERCENT, NO_SHOW_FEE_PERCENT, REPORT_HOURS } from "@/lib/booking-rules";
-import { CARD_KEEP_DAYS } from "@/lib/profile-delete";
+import { REPORT_HOURS } from "@/lib/booking-rules";
 import { WISE_LIVE } from "@/lib/wise";
 import { CardForm, PayoutAccountForm, TaxForm, type AccountDefaults, type TaxDefaults } from "@/components/PayoutForms";
 import { HashTab } from "@/components/HashTab";
 import { TABLE_ROW, TableCard } from "@/components/admin/Dash";
 import { PageSkeleton, formatWhen } from "@/components/ui";
-import { Bank, CheckCircle, ChevronDown, Coins, Lock, PayCard, Receipt } from "@/components/icons";
+import { Bank, CheckCircle, ChevronDown, Lock, PayCard, Receipt } from "@/components/icons";
 
 export const metadata = { title: "Payouts" };
 
 /*
  * How an artist is paid, and how they pay what they owe (the user, 2026-12-12): the account Wise sends their earnings to
- * (a US bank account, or a Wise account for artists without one), their tax information (before their first payout and
- * before they offer live sessions: the Seller Tax Information form, 2026-12-15), the card on file for anything they owe (nothing is ever taken from the account they're paid into), what they owe, and
- * every payout. One tab each, each its own page (the user, 2026-12-15: "design the page better so clicking each tab
- * shows that thing per page instead of sliding down the page"), with the first thing still to do open by default.
+ * (a bank account in their own currency, or a Wise account; 2026-12-17), their tax information (the Seller Tax Information
+ * form, 2026-12-15: learners can't find their looks and nothing is paid out until it's in), and the card on file for their
+ * look spots and anything they owe (nothing is ever taken from the account they're paid into), with what they owe. One
+ * tab each, each its own page (the user, 2026-12-15: "design the page better so clicking each tab shows that thing per
+ * page instead of sliding down the page"), with the first thing still to do open by default. Their payouts are in the
+ * History table on the Earnings page (the user, 2026-12-15: "payout tab is redundant to the earnings page so remove?"),
+ * where /studio/payouts?tab=history now goes (next.config.ts), and #history with it.
  */
 
 const TABS = [
   { key: "account", label: "Payout account" },
   { key: "tax", label: "Tax information" },
   { key: "card", label: "Card on file" },
-  { key: "history", label: "Payout history" },
 ] as const;
 type Tab = (typeof TABS)[number]["key"];
 const isTab = (v: unknown): v is Tab => typeof v === "string" && TABS.some((t) => t.key === v);
-/** The page's sections before it had tabs, as links in emails people already have point to them (HashTab). */
-const OLD_ANCHORS: Record<string, Tab> = { account: "account", tax: "tax", card: "card", owed: "card", history: "history" };
+/**
+ * The page's sections before it had tabs, as links in emails people already have point to them (HashTab). Their payouts
+ * moved to the Earnings page's History table.
+ */
+const OLD_ANCHORS: Record<string, string> = { account: "account", tax: "tax", card: "card", owed: "card", history: "/studio/earnings#history" };
 
 type Charge = { id: string; amount_cents: number; memo: string; created_at: string };
-
-/** A chip's colours, as on the Earnings page. */
-const TONE = {
-  wait: "bg-amber-soft text-amber",
-  soon: "bg-blush-100 text-rose-800",
-  done: "bg-sage-soft text-sage",
-  off: "bg-paper-2 text-ink-2",
-  bad: "bg-danger-soft text-danger",
-} as const;
-
-/**
- * A payout's state: one that failed on our side is tried again (it hasn't been undone: no settled_at). One with a sale a
- * learner's bank disputed waits, and is stopped if the dispute was the artist's (payouts.stopPayoutFor).
- */
-function payoutChip(p: Payout): { text: string; sub?: string; tone: string } {
-  if (p.error === STOPPED_WORDS) return { text: "Stopped", sub: "A learner’s bank took the money back", tone: TONE.off };
-  if (p.error === HELD_WORDS && !p.settled_at) return { text: "On hold", sub: "A learner’s bank disputed a sale in it", tone: TONE.wait };
-  if (p.status === "failed" && !p.settled_at) return { text: "Trying again", sub: "It didn’t go through on our side", tone: TONE.wait };
-  if (p.status === "failed") return { text: "Didn’t go through", tone: TONE.bad };
-  if (p.status === "returned") return { text: "Sent back by your bank", tone: TONE.bad };
-  if (p.status === "paid") return { text: "Paid out", tone: TONE.done };
-  return { text: "On its way", tone: TONE.soon };
-}
-
-/** The payout history's columns once the card is wide enough; on a phone each row stacks, what arrived on its first line. */
-const PAYOUT_GRID = "@3xl:grid @3xl:grid-cols-[7.5rem_minmax(0,1.3fr)_minmax(0,1fr)_5.5rem_6.5rem] @3xl:items-start @3xl:gap-x-5";
 
 async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payouts">["searchParams"] }) {
   const user = await requireArtist("/studio/payouts");
@@ -86,24 +63,30 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
       ORDER BY l.created_at DESC LIMIT 20`,
     user.id,
   );
-  const payouts = await payoutsFor(user.id, 30);
   const day = (iso: string) => formatWhen(iso, user.timezone, { weekday: undefined, hour: undefined, minute: undefined, timeZoneName: undefined, year: "numeric" });
   const issue = (about: PaymentIssue["about"]) => issues.find((i) => i.about === about);
 
   // Each setting is done once nothing on it holds payouts or selling up. Tax: given on the current form (tax.taxWait).
-  const done: Record<Exclude<Tab, "history">, boolean> = {
+  const done: Record<Tab, boolean> = {
     account: !!account && !accountProblem(account),
     tax: await taxReady(user.id),
     card: !!card && !issue("card")?.urgent,
   };
   const setUp = Object.values(done).filter(Boolean).length;
   const firstToDo = (["account", "tax", "card"] as const).find((k) => !done[k]);
-  // The tab asked for; else the card's, coming back from saving one; else the first thing still to do; else the payouts.
-  const tab: Tab = isTab(asked) ? asked : cardResult ? "card" : (firstToDo ?? "history");
+  // The tab asked for; else the card's, coming back from saving one; else the first thing still to do; else the account.
+  const tab: Tab = isTab(asked) ? asked : cardResult ? "card" : (firstToDo ?? "account");
+  // What they owe and what's holding things up on this tab, in one amber note at the top, not two down the page (the user,
+  // 2026-12-19: on phones they stacked, the Wise text between them). The tab's own note then stays out of its panel; a
+  // heads-up that isn't urgent keeps its own softer note there.
+  const owedNote = owed > 0 && tab !== "card";
+  const topIssue = owedNote && issue(tab)?.urgent ? issue(tab) : undefined;
+  const panelIssue = (about: PaymentIssue["about"]) => (topIssue?.about === about ? undefined : issue(about));
 
   const accountDefaults: AccountDefaults | null = account
     ? {
         method: account.method,
+        currency: account.method === "local" ? account.currency : "",
         holder: account.holder_name,
         type: account.account_type,
         country: account.country,
@@ -128,6 +111,22 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
         gstNumber: tax.gst_number ?? "",
       }
     : null;
+  // When the share is due (payments.ts: a tutorial's 72 hours after it's bought; bookings.ts: a live session's 72 hours
+  // after it ends, while its after-session checklist is in), or sooner: the learner's checklist sent with everything ticked
+  // makes it due at once (lib/learner-checks.ts, the user, 2026-12-17).
+  const howPaid = (
+    <>
+      Wise sends you each tutorial sale once the learner sends its checklist with everything ticked, or {REPORT_HOURS} hours
+      after it’s bought if they don’t send one. For a live session, it’s sent once you’ve sent your after-session checklist
+      and the learner has sent theirs, or {REPORT_HOURS} hours after the session ends if they don’t. If the learner reports a
+      problem, it waits for our team. Wise’s fee comes off each payout, so a sale too small to cover it on its own goes with your next one.
+      Every payout is in the History table on your{" "}
+      <Link href="/studio/earnings#history" className="link">
+        Earnings
+      </Link>{" "}
+      page.
+    </>
+  );
   // The form starts with the names on their account.
   const givenFirst = user.first_name;
   const givenLast = user.last_name;
@@ -137,18 +136,18 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
       <HashTab path="/studio/payouts" current={tab} tabs={OLD_ANCHORS} />
       <header>
         <h1 className="display display-2 text-ink">Payouts</h1>
-        <p className="lede mt-4 max-w-[40rem]">Where we send what you earn, your tax information, and your card on file.</p>
+        <p className="lede mt-4 max-w-[40rem]">Choose where we pay you, add your tax information, and keep a card on file.</p>
         {!WISE_LIVE && <p className="mt-3 text-small text-ink-2">Test mode: no real money moves.</p>}
       </header>
 
-      {/* One tab per setting, each its own page: a tick once it's done, the number of payouts on the last. */}
+      {/* One tab per setting, each its own page, with a tick once it's done. */}
       <nav aria-label="Payout settings" className="mt-8">
         <p className="mb-3 text-small text-ink-2">
-          {setUp === 3 ? "All set up: you’re ready to be paid." : `${setUp} of 3 set up. Finish the rest to be paid.`}
+          {setUp === 3 ? "All set up: you’re ready to be paid." : `${setUp} of 3 set up. Finish the rest to sell and be paid.`}
         </p>
-        <ul role="list" className="grid grid-cols-2 gap-2 md:grid-cols-4">
+        <ul role="list" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           {TABS.map((t) => {
-            const state = t.key === "history" ? null : done[t.key];
+            const state = done[t.key];
             const owes = t.key === "card" && owed > 0;
             return (
               <li key={t.key}>
@@ -158,27 +157,17 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
                   aria-current={t.key === tab ? "page" : undefined}
                   className="flex h-full min-h-14 items-center gap-3 rounded-[16px] border border-line bg-white px-4 py-3 transition-colors hover:border-rose-700 aria-[current=page]:border-rose-700 aria-[current=page]:bg-blush-100 aria-[current=page]:shadow-[inset_0_0_0_1px_var(--rose-700)]"
                 >
-                  {state === null ? (
-                    <Coins className="size-6 shrink-0 text-ink-3" />
-                  ) : state ? (
+                  {state ? (
                     <CheckCircle className="size-6 shrink-0 text-sage" />
                   ) : (
                     <span aria-hidden className="size-6 shrink-0 rounded-full border-2 border-line-strong" />
                   )}
                   <span className="min-w-0 text-small font-semibold text-ink">{t.label}</span>
-                  {t.key === "history" && (
-                    <span className="ml-auto rounded-full bg-paper-2 px-2 text-tag tabular-nums text-ink-2">
-                      {payouts.length}
-                      <span className="sr-only"> payouts</span>
-                    </span>
-                  )}
                   {owes && <span aria-hidden className="ml-auto size-2.5 shrink-0 rounded-full bg-rose-700" />}
-                  {(state !== null || owes) && (
-                    <span className="sr-only">
-                      {state === true ? "(done)" : state === false ? "(to do)" : ""}
-                      {owes ? " (you owe something)" : ""}
-                    </span>
-                  )}
+                  <span className="sr-only">
+                    {state ? "(done)" : "(to do)"}
+                    {owes ? " (you owe something)" : ""}
+                  </span>
                 </Link>
               </li>
             );
@@ -186,29 +175,44 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
         </ul>
       </nav>
 
-      {owed > 0 && tab !== "card" && (
-        <div className="notice notice-warn mt-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-          <p>
-            <span className="font-semibold">You owe Blurbule {formatUsd(owed)}.</span> It’s charged to your card on file, or comes off your future
-            earnings.
-          </p>
-          <Link href="/studio/payouts?tab=card#owed" className="link -my-2.5 py-2.5 whitespace-nowrap">
-            See what you owe
-          </Link>
+      {owedNote && (
+        <div className="notice notice-warn mt-6">
+          {topIssue && (
+            <div className="mb-3 border-b border-amber/25 pb-3">
+              <p className="font-semibold">{topIssue.title}</p>
+              <p className="mt-1">{topIssue.body}</p>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+            <p>
+              <span className="font-semibold">You owe Blurbule {formatUsd(owed)}.</span> It’s charged to your card on file, or comes off your
+              future earnings.
+            </p>
+            <Link href="/studio/payouts?tab=card#owed" className="link -my-3 py-3 whitespace-nowrap">
+              See what you owe
+            </Link>
+          </div>
         </div>
       )}
 
       {tab === "account" && (
         <Panel id="account" title="Where we pay you" icon={<Bank className="size-6 text-rose-700" />}>
-          <p className="max-w-[40rem] text-ink-2">
-            Wise sends each sale to you {REPORT_HOURS} hours after it, unless the learner reports a problem. For a live session,
-            that’s {REPORT_HOURS} hours after it ends, once you’ve filled in its after-session checklist. Wise’s fee comes off
-            each payout, so a sale too small to cover it on its own goes with your next one.
-          </p>
+          {/* On phones it's folded under How payouts work, so the form comes first (the user, 2026-12-19). */}
+          <p className="max-w-[40rem] text-ink-2 max-md:hidden">{howPaid}</p>
+          <details className="group md:hidden">
+            <summary className={FOLD}>
+              How payouts work
+              <ChevronDown className={FOLD_ARROW} />
+            </summary>
+            <p className="mt-2 text-ink-2">{howPaid}</p>
+          </details>
           {account ? (
             <>
-              <Saved title={accountWords(account)} detail={`${account.holder_name}, ${countryName(account.country)}`} />
-              <Problem issue={issue("account")} />
+              <Saved
+                title={accountWords(account)}
+                detail={`${account.holder_name}, ${countryName(account.country)}${bankWords(account) ? ` · ${bankWords(account)}` : ""}`}
+              />
+              <Problem issue={panelIssue("account")} />
               <details className="group mt-6 border-t border-line pt-5" open={!!accountProblem(account)}>
                 <summary className={FOLD}>
                   Change account
@@ -221,8 +225,8 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
             </>
           ) : (
             <div className="mt-6">
-              <Problem issue={issue("account")} className="mb-6" />
-              <PayoutAccountForm current={null} />
+              <Problem issue={panelIssue("account")} className="mb-6" />
+              <PayoutAccountForm current={null} suggestedCountry={tax?.country} />
             </div>
           )}
         </Panel>
@@ -231,16 +235,14 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
       {tab === "tax" && (
         <Panel id="tax" title="Your tax information" icon={<Receipt className="size-6 text-rose-700" />}>
           <p className="max-w-[40rem] text-ink-2">
-            Blurbule is run by MAPL TECH Inc., a Canadian company. Canada asks platforms like ours for this information
-            from the people selling on them, and we report what artists earn from live sessions to the Canada Revenue
-            Agency each year. Fill it in before your first payout and before you offer live sessions. You report and pay
-            your own taxes on what you earn. We seal your tax number and date of birth, and only ever show the last four
-            characters of the number.
+            You report and pay your own taxes on what you earn. Until your tax information is in, learners can’t find your
+            looks and we can’t pay you out. Your tax number and date of birth are sealed, and only the last 4 characters of
+            the tax number are shown.
           </p>
           {tax && isCurrentTaxForm(tax) ? (
             <>
               <Saved title={taxWords(tax, user.timezone)} detail={tax.legal_name} />
-              <Problem issue={issue("tax")} />
+              <Problem issue={panelIssue("tax")} />
               <details className="group mt-6 border-t border-line pt-5">
                 <summary className={FOLD}>
                   Update your tax information
@@ -254,7 +256,7 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
             </>
           ) : (
             <div className="mt-6">
-              <Problem issue={issue("tax")} className="mb-6" />
+              <Problem issue={panelIssue("tax")} className="mb-6" />
               <TaxForm current={taxDefaults} firstName={givenFirst} lastName={givenLast} />
             </div>
           )}
@@ -265,7 +267,7 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
         <Panel id="card" title="Your card on file" icon={<PayCard className="size-6 text-rose-700" />}>
           {cardResult === "saved" && (
             <p className="notice notice-success mb-5" role="status">
-              Card saved. It’s only charged if you owe Blurbule something.
+              Card saved.
             </p>
           )}
           {cardResult === "failed" && (
@@ -273,19 +275,11 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
               Your card wasn’t saved. Please try again.
             </p>
           )}
-          <p className="max-w-[40rem] text-ink-2">
-            {/* Fees by percentage only, with no amounts (the user, 2026-12-15: "keep this simple, it shouldnt have exact
-                numbers"): what's really charged is listed under What you owe. */}
-            You need one to publish looks and offer live sessions. It’s only charged if you owe Blurbule something: a fee for
-            cancelling a live session ({CANCEL_PERCENT}% of the session price) or not joining one ({NO_SHOW_FEE_PERCENT}%), the
-            card fee of a refund that was your fault, what you were paid for a sale refunded after your payout when the refund
-            was your fault, or a bank dispute that was your fault, plus processing fees. Anything it doesn’t cover comes off your
-            future earnings. If you delete your artist profile, we keep it with Stripe for {CARD_KEEP_DAYS} days, in case a
-            learner’s bank disputes a payment late, then remove it.
-          </p>
+          {/* What it's for, and charged for, is the agreement ticked beside the card form (lib/legal.ts DEBIT_CONSENT_TEXT;
+              the user, 2026-12-17: the blurb that was here said it again). What's really charged is under What you owe. */}
           {card ? (
             <>
-              <Saved title={cardWords(card)} detail="Charged only for what you owe" />
+              <Saved title={cardWords(card)} detail="For your look spots, team checks and anything you owe Blurbule" />
               <Problem issue={issue("card")} />
               <details className="group mt-6 border-t border-line pt-5" open={!!issue("card")?.urgent}>
                 <summary className={FOLD}>
@@ -308,14 +302,18 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
             <h3 id="owed-h" className="text-title font-semibold text-ink">
               What you owe
             </h3>
+            {/* In a white box, as the card on file above it is (the user, 2026-12-20: "put this in a white box", of "You don’t
+                owe anything."); what's owed gets the same box, so the section looks the same either way. */}
             {owed > 0 ? (
-              <p className="mt-2 max-w-[40rem] text-ink-2">
-                You owe <span className="font-semibold text-ink tabular-nums">{formatUsd(owed)}</span>. It’s charged to your card on
-                file; anything the card doesn’t cover comes off your future earnings.
-              </p>
+              <div className="mt-3 rounded-[16px] border border-line bg-white p-4">
+                <p className="max-w-[40rem] text-ink-2">
+                  You owe <span className="font-semibold text-ink tabular-nums">{formatUsd(owed)}</span>. It’s charged to your card on
+                  file; anything the card doesn’t cover comes off your future earnings.
+                </p>
+              </div>
             ) : (
-              <p className="mt-2 flex items-center gap-2 font-semibold text-sage">
-                <CheckCircle className="size-5" /> You don’t owe anything.
+              <p className="mt-3 flex items-center gap-3 rounded-[16px] border border-line bg-white p-4 font-semibold text-sage">
+                <CheckCircle className="size-6" /> You don’t owe anything.
               </p>
             )}
             {charges.length > 0 && (
@@ -355,82 +353,15 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
         </Panel>
       )}
 
-      {tab === "history" && (
-        <Panel id="history" title="Your payouts" icon={<Coins className="size-6 text-rose-700" />}>
-          <p className="max-w-[40rem] text-ink-2">
-            {/* Not "Money Wise has sent you": it read as a product called Money Wise (the user, 2026-12-15). */}
-            Every payout Wise has sent you, newest first. Your{" "}
-            <Link href="/studio/earnings" className="link">
-              Earnings
-            </Link>{" "}
-            page shows where each sale stands before it’s sent.
-          </p>
-          <div className="mt-6">
-            {payouts.length === 0 ? (
-              <div className="card p-5 text-ink-2 sm:p-6">
-                None yet. Each sale is sent {REPORT_HOURS} hours after it (for a live session, after it ends and you’ve sent its
-                checklist), unless the learner reports a problem.
-              </div>
-            ) : (
-              <TableCard
-                grid={PAYOUT_GRID}
-                label="Your payouts"
-                columns={[{ name: "Date" }, { name: "Sent to" }, { name: "Status" }, { name: "Wise’s fee", end: true }, { name: "You receive", end: true }]}
-                footer={payouts.length >= 30 ? "Your 30 newest payouts." : "Wise’s fee comes off each payout before it reaches you."}
-              >
-                {payouts.map((p) => {
-                  const chip = payoutChip(p);
-                  const fee = p.fee_cents !== null ? formatUsd(p.fee_cents) : "–";
-                  const received = p.received_cents !== null && p.status !== "returned" && !(p.status === "failed" && p.settled_at) ? formatUsd(p.received_cents) : "–";
-                  const to = inSentence(p.destination);
-                  return (
-                    <li key={p.id} className={`${TABLE_ROW} ${PAYOUT_GRID}`}>
-                      <div className="flex items-baseline justify-between gap-3">
-                        <span className="text-ink-2">
-                          <span className="sr-only">Date: </span>
-                          {day(p.created_at)}
-                        </span>
-                        <span className="font-semibold tabular-nums text-ink @3xl:hidden">
-                          <span className="sr-only">You receive: </span>
-                          {received}
-                        </span>
-                      </div>
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <span className="text-ink [overflow-wrap:anywhere]">
-                          <span className="sr-only">Sent to: </span>
-                          {formatUsd(p.amount_cents)} to your {to}
-                        </span>
-                        <span className="text-tag text-ink-2 @3xl:hidden">Wise’s fee: {fee}</span>
-                      </div>
-                      <div className="flex flex-col items-start gap-1">
-                        <span className="sr-only">Status: </span>
-                        <span className={`max-w-full rounded-full px-2.5 py-0.5 text-tag font-semibold ${chip.tone}`}>{chip.text}</span>
-                        {chip.sub && <span className="text-tag text-ink-2">{chip.sub}</span>}
-                      </div>
-                      <div className="hidden text-right tabular-nums text-ink-2 @3xl:block">
-                        <span className="sr-only">Wise’s fee: </span>
-                        {fee}
-                      </div>
-                      <div className="hidden text-right font-semibold tabular-nums text-ink @3xl:block">
-                        <span className="sr-only">You receive: </span>
-                        {received}
-                      </div>
-                    </li>
-                  );
-                })}
-              </TableCard>
-            )}
-          </div>
-        </Panel>
-      )}
-
       <section className="mt-12 border-t border-line pt-8" aria-label="Good to know">
         <p className="flex max-w-[40rem] gap-3 text-small text-ink-2">
           <Lock className="mt-0.5 size-4 shrink-0 text-ink-3" />
           <span>
             {/* Not where the account form is open: its account-number hint says it at the field (Sentinel, 2026-12-15). */}
             {tab === "account" && !account ? "" : "Your full account number goes to Wise and isn’t kept by Blurbule: we keep its last four digits. "}
-            Card details go straight to Stripe. Your tax number is sealed, and only its last four digits are shown.
+            Card details go straight to Stripe.
+            {/* The tax tab says it in its own note. */}
+            {tab === "tax" ? "" : " Your tax number and date of birth are sealed, and only the last 4 characters of the tax number are shown."}
           </span>
         </p>
         <p className="mt-4 text-small text-ink-2">
@@ -444,7 +375,7 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
   );
 }
 
-/** A fold's summary on this page (Change account, Update your tax information, Replace card), its arrow turning as it opens. */
+/** A fold's summary on this page (How payouts work, Change account, Update your tax information, Replace card), its arrow turning as it opens. */
 const FOLD = "inline-flex min-h-11 cursor-pointer list-none items-center gap-2 font-semibold text-ink [&::-webkit-details-marker]:hidden";
 const FOLD_ARROW = "size-4 text-rose-700 transition-transform group-open:rotate-180 motion-reduce:transition-none";
 

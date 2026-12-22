@@ -14,8 +14,9 @@ import { lookLeftSale } from "./off-sale";
 // earned by a learner's checklist for the new video (lib/badge.ts).
 // ---------------------------------------------------------------------------------------------
 
-type HeldLook = { expert_id: string; title: string; status: string; removed_at: string | null; held_at: string | null };
-const lookFor = async (lookId: string) => await one<HeldLook>("SELECT expert_id, title, status, removed_at, held_at FROM looks WHERE id = ?", lookId);
+type HeldLook = { expert_id: string; title: string; status: string; removed_at: string | null; held_at: string | null; deleted_at: string | null; unpaid_at: string | null };
+const lookFor = async (lookId: string) =>
+  await one<HeldLook>("SELECT expert_id, title, status, removed_at, held_at, deleted_at, unpaid_at FROM looks WHERE id = ?", lookId);
 
 /** Takes a published look off sale until its artist fixes it, with our team's note saying what's wrong. */
 export async function holdLook(lookId: string, note: string, adminId: string): Promise<boolean> {
@@ -45,22 +46,29 @@ export async function holdLook(lookId: string, note: string, adminId: string): P
   return true;
 }
 
-/** A look that was off sale, its fix checked by our team: back on sale. */
+/**
+ * A look that was off sale, its fix checked by our team: back on sale. Not one its artist deleted since; and one hidden
+ * until their look spots are paid for (lib/look-spots.ts) goes back on sale once they are.
+ */
 export async function putBackOnSale(lookId: string, adminId: string): Promise<boolean> {
   const l = await lookFor(lookId);
-  if (!l?.held_at || l.removed_at) return false;
+  if (!l?.held_at || l.removed_at || l.deleted_at) return false;
   const done = Number(
     (await run(
-      `UPDATE looks SET status = 'published', held_at = NULL, review_status = 'waiting', review_note = NULL, reviewed_at = ?
-        WHERE id = ? AND held_at IS NOT NULL`,
+      `UPDATE looks SET status = CASE WHEN unpaid_at IS NULL THEN 'published' ELSE 'draft' END,
+              unpaid_published = CASE WHEN unpaid_at IS NULL THEN unpaid_published ELSE 1 END,
+              held_at = NULL, review_status = 'waiting', review_note = NULL, reviewed_at = ?
+        WHERE id = ? AND held_at IS NOT NULL AND deleted_at IS NULL`,
       nowIso(), lookId,
     )).changes,
   );
   if (!done) return false;
   await logAdmin(adminId, "look_back_on_sale", `“${l.title}” fixed and back on sale`, { type: "look", id: lookId });
   await notifyModeration(l.expert_id, {
-    title: `“${l.title}” is back on sale`,
-    body: "Our team checked your new video, and learners can find and unlock the look again.",
+    title: l.unpaid_at ? `“${l.title}” is fixed` : `“${l.title}” is back on sale`,
+    body: l.unpaid_at
+      ? "Our team checked your new video. The look goes back on sale once your look spots are paid for: pay what you owe on your Looks page."
+      : "Our team checked your new video, and learners can find and unlock the look again.",
     path: `/studio/looks/${lookId}`,
     lookId,
   });

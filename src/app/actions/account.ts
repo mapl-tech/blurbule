@@ -1,7 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { refresh } from "next/cache";
+import { refresh } from "@/lib/refresh";
 import { after } from "next/server";
 import { z } from "zod";
 import { withoutPromotion } from "@/lib/self-promotion";
@@ -19,6 +19,7 @@ import { askToConfirm, changeWords, CONFIRM_LINK_MINUTES, type ChangeDetails } f
 import { CONTACT_EMAIL } from "@/lib/contact";
 import {
   pendingEmail,
+  resetIsFirstProof,
   sendPasswordChangedNotice,
   sendPasswordReset,
   sendVerification,
@@ -89,7 +90,8 @@ export async function requestPasswordReset(_prev: ResetRequestState, formData: F
   return { sent: email };
 }
 
-export type ResetState = { error?: string; fieldErrors?: Record<string, string>; expired?: boolean } | undefined;
+/** `askNames`: the link turned out to be the first proof of the address (lib/account.ts, resetIsFirstProof). */
+export type ResetState = { error?: string; fieldErrors?: Record<string, string>; expired?: boolean; askNames?: boolean } | undefined;
 
 /**
  * Saves the new password from a reset link, logs out every device, signs this one in, and takes them home, where a
@@ -97,10 +99,22 @@ export type ResetState = { error?: string; fieldErrors?: Record<string, string>;
  */
 export async function resetPassword(token: string, _prev: ResetState, formData: FormData): Promise<ResetState> {
   const password = String(formData.get("password") ?? "");
+  const fieldErrors: Record<string, string> = {};
+  // A link that's the first proof of the account's address asks for their name too: the account starts fresh, without
+  // the name and face photo of whoever made it (lib/account.ts, startFresh).
+  const askNames = await resetIsFirstProof(token);
+  let names: { firstName: string; lastName: string } | undefined;
+  if (askNames) {
+    const parsed = namesSchema.safeParse({ firstName: formData.get("firstName") ?? "", lastName: formData.get("lastName") ?? "" });
+    if (parsed.success) names = parsed.data;
+    else for (const i of parsed.error.issues) fieldErrors[String(i.path[0])] ??= i.message;
+  }
   // The same rules as signing up (lib/password-rules.ts), and not a password leaked in a data breach.
   const problem = await newPasswordProblem(password);
-  if (problem) return { fieldErrors: { password: problem } };
-  const result = await spendResetToken(token, hashPassword(password));
+  if (problem) fieldErrors.password = problem;
+  if (Object.keys(fieldErrors).length) return { fieldErrors, askNames };
+  const result = await spendResetToken(token, hashPassword(password), names);
+  if (result === "names") return { fieldErrors: { firstName: "Enter your first name.", lastName: "Enter your last name." }, askNames: true };
   if (!result) return { expired: true };
   const user = (await one<{ email: string; display_name: string; role: Role; learns: number; teaches: number; face: number }>(
     `SELECT email, display_name, role, learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches,
@@ -115,7 +129,7 @@ export async function resetPassword(token: string, _prev: ResetState, formData: 
   // Back to the portal they use: a learner's matches, or their first photos if they haven't any yet.
   const portal = await homeFor({ role: user.role, learns: !!user.learns, teaches: !!user.teaches });
   const home = portal === "/portal" ? (user.face ? "/matches" : "/start") : portal;
-  redirect(`${home}?reset=1`);
+  redirect(`${home}?${result.fresh ? "fresh" : "reset"}=1`);
 }
 
 const namesSchema = z.object({
@@ -163,8 +177,9 @@ async function emailTheLink(user: { id: string; email: string; display_name: str
 }
 
 /**
- * Starts moving the account to a new address: the current address approves it first (lib/confirmations.ts), then the
- * new one gets a link, and it's used once that's followed.
+ * Starts moving the account to a new address: the current address approves it first (lib/confirmations.ts), unless it
+ * was never confirmed (addressApproves), then the new one gets a link, and it's used once the button on the page that
+ * link opens is pressed (app/verify-email/use).
  */
 export async function changeEmail(_prev: AccountState, formData: FormData): Promise<AccountState> {
   const user = await requireUser();
@@ -176,9 +191,34 @@ export async function changeEmail(_prev: AccountState, formData: FormData): Prom
   const wrong = await checkIdentity(user.id, String(formData.get("password") ?? ""));
   if (wrong) return (await hasPassword(user.id)) ? { fieldErrors: { password: wrong } } : { error: wrong };
   if (await one("SELECT 1 FROM users WHERE email = ?", email)) return { fieldErrors: { email: "There’s already an account with this email address." } };
+  if (!(await addressApproves(user))) {
+    // Straight to the new address's link: the page it opens has the button that makes the move (app/verify-email/use).
+    const key = `confirm-send:email:${user.id}`;
+    if ((await recentAttempts(key, 60)) >= 3) return { error: "We’ve sent you three links in the last hour. Check your spam folder, or try again later." };
+    await noteAttempt(key);
+    const sent = await sendVerification(user, email, await siteOrigin(), { change: true });
+    if (!sent) return { error: `The email didn’t go through just now, so nothing has changed. Try again in a few minutes, or write to us at ${CONTACT_EMAIL} if it keeps happening.` };
+    if (!(await hasPassword(user.id))) await spendConfirmation(user.id);
+    refresh();
+    return { ok: `Almost done: open the link we sent to ${email} within ${CONFIRM_LINK_MINUTES} minutes and press “Use this email address”. Until then, we’ll keep using ${user.email}.` };
+  }
   const answer = await emailTheLink(user, { kind: "email", newEmail: email });
   refresh();
   return answer;
+}
+
+/**
+ * Whether the account's current address has to approve a move to a new one (the user, 2026-12-13: "the OLD address
+ * approves first"). An address that was never confirmed proves nothing, and may not be theirs at all: someone who
+ * mistyped it when signing up could otherwise never move to their real one, as the approval would go to a stranger's
+ * inbox (logic audit, 2026-12-18). So it approves only once confirmed, or when the account has money at stake (sales
+ * or a payout account): then a password alone mustn't be enough to take it over. Either way the password (or a fresh
+ * check with Google) is needed, and the new address's own link finishes the move.
+ */
+async function addressApproves(user: { id: string; email_verified_at: string | null }) {
+  if (user.email_verified_at) return true;
+  if (await one("SELECT 1 FROM payout_accounts WHERE expert_id = ?", user.id)) return true;
+  return !!(await one("SELECT 1 FROM payments WHERE expert_id = ? AND status IN ('paid','authorized') LIMIT 1", user.id));
 }
 
 export async function changePassword(_prev: AccountState, formData: FormData): Promise<AccountState> {
@@ -213,10 +253,14 @@ export async function deleteAccount(_prev: AccountState, formData: FormData): Pr
   const wrong = await checkIdentity(user.id, String(formData.get("password") ?? ""));
   if (wrong) return await hasPassword(user.id) ? { fieldErrors: { password: wrong } } : { error: wrong };
   const blockers = await blockersFor(user, choice);
-  if (blockers.length) {
-    return { error: blockers.length === 1 ? blockers[0].text : "Not yet: the things listed above need sorting out first." };
+  // Earnings too small to send can be given up with a tick (the user, 2026-12-18); anything else is sorted out first.
+  const hard = blockers.filter((b) => !b.giveUp);
+  if (hard.length) {
+    return { error: hard.length === 1 ? hard[0].text : "Not yet: the things listed above need sorting out first." };
   }
-  return emailTheLink(user, { kind: "delete", choice });
+  const giveUp = blockers.find((b) => b.giveUp)?.giveUp;
+  if (giveUp && formData.get("giveUp") !== "yes") return { fieldErrors: { giveUp: "Tick the box to give it up, or keep your profile until a later sale sends it." } };
+  return emailTheLink(user, { kind: "delete", choice, ...(giveUp ? { giveUp: giveUp.cents } : {}) });
 }
 
 /** An artist pays what they owe Blurbule by card, Stripe's fee added, so they can delete their artist profile. */

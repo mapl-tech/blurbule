@@ -16,9 +16,9 @@ export async function Storage({ saved, zone }: { saved: boolean; zone: string })
   const total = (r.cost.storage ?? 0) + (r.cost.traffic ?? 0);
   return (
     <section className="mt-14" aria-labelledby="storage-h">
-      <h2 id="storage-h" className="display display-4 scroll-mt-24 text-ink">
+      <h1 id="storage-h" className="display display-3 scroll-mt-24 text-ink">
         Storage and traffic
-      </h2>
+      </h1>
       <p className="mt-2 max-w-[44rem] text-small text-ink-2">
         What storage keeps of people’s photos and videos, and what’s sent when they’re viewed. Videos are compressed to 500
         MB or less as they come in, and photos to 2,400 pixels across.

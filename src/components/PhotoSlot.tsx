@@ -53,7 +53,7 @@ export function PhotoSlot({
   previewUrl: string | null;
   status: SlotStatus;
   onFile: (file: File) => void;
-  /** Not ready for a photo yet (the consent above isn't ticked): a press calls onLocked instead. */
+  /** Not ready for a photo yet (the consent box isn't ticked): a press calls onLocked instead. */
   locked?: boolean;
   onLocked?: () => void;
 }) {
@@ -67,9 +67,9 @@ export function PhotoSlot({
   }[status.tone];
 
   return (
-    <div className="grid items-center gap-6 sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] sm:gap-10">
+    <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] sm:gap-10">
       <div
-        className={`relative mx-auto aspect-[4/5] w-full max-w-[15rem] overflow-hidden rounded-[18px] bg-blush-100 transition-opacity ${locked ? "opacity-55" : ""}`}
+        className={`relative mx-auto aspect-[3/4] w-full max-w-[9rem] overflow-hidden sm:max-w-[15rem] rounded-[18px] bg-blush-100 transition-opacity ${locked ? "opacity-55" : ""}`}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();

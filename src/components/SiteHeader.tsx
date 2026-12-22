@@ -1,16 +1,15 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { currentSide, getCurrentUser } from "@/lib/auth";
-import { getPortal, type PortalLink } from "@/lib/portal";
+import { getPortal } from "@/lib/portal";
 import type { Side } from "@/lib/sides";
 import { logout } from "@/app/actions/auth";
 import { BrandLogo } from "@/components/Logo";
 import { MobileMenu } from "@/components/MobileMenu";
 import { NavMenu } from "@/components/NavMenu";
 import { SITE_GROUPS, type SiteGroup } from "@/lib/site-nav";
-import { AppTabs, type Tab, type TabsView } from "@/components/AppTabs";
-import { BellLink, PortalButton, PortalMenuLink, type PortalSummary } from "@/components/MemberNav";
-import { PORTAL_ICONS } from "@/components/portal-icons";
+import { BellLink, PortalButton, type PortalSummary } from "@/components/MemberNav";
+import { PortalFace, PortalMenu, PortalTitle, type PortalMenuView } from "@/components/PortalMenu";
 import { LogOut } from "@/components/icons";
 
 function Logo() {
@@ -23,12 +22,17 @@ function Logo() {
 
 function Bar({ children }: { children?: ReactNode }) {
   return (
-    <header data-site-header className="sticky top-0 z-40 border-b border-line/80 bg-paper/95 backdrop-blur-md supports-[backdrop-filter]:bg-paper/90">
-      <div className="container-page flex h-16 items-center justify-between gap-2 min-[414px]:gap-3 md:h-[72px]">
-        <Logo />
-        {children}
-      </div>
-    </header>
+    <>
+      <header data-site-header className="sticky top-0 z-40 border-b border-line/80 bg-paper/95 backdrop-blur-md supports-[backdrop-filter]:bg-paper/90">
+        <div className="container-page flex h-16 items-center justify-between gap-2 min-[414px]:gap-3 md:h-[72px]">
+          <Logo />
+          {children}
+        </div>
+      </header>
+      {/* While one of the header's menus is open, the page behind it blurs (globals.css, [data-menu-veil]). Beside the
+          header, not in it: the header's own blur would hold it to the header's box. */}
+      <div data-menu-veil aria-hidden="true" />
+    </>
   );
 }
 
@@ -42,43 +46,39 @@ export async function SiteHeader() {
   const user = await getCurrentUser();
 
   // A visitor: the site's three menus, Log in, and the one main button. A member: the Resources menu, their
-  // notifications and a link to their portal; below 1024px the portal is the tab bar along the bottom (AppTabs).
+  // notifications and a link to their portal; below 1024px the portal is a menu of its own in the header, beside the
+  // site's (PortalMenu), with no tab bar along the bottom (the user, 2026-12-20: "remove the bottom tab everywhere").
   // Someone who learns and teaches has two portals: both are sent, and the header follows the one they're in.
-  const views: Partial<Record<Side, TabsView>> = {};
   const portals: Partial<Record<Side, PortalSummary>> = {};
+  const menus: Partial<Record<Side, PortalMenuView>> = {};
   let initial: Side = "learner";
   let both = false;
   const visitorLinks: NavLink[] = [{ href: "/login", label: "Log in" }];
   const cta: NavLink = { href: "/start", label: "Find my matches" };
+  const teachCta: NavLink = { href: "/signup?role=expert", label: "Start teaching" };
 
   if (user) {
     both = user.learns && user.teaches;
     initial = await currentSide(user);
-    const toTab = (l: PortalLink): Tab => {
-      const Icon = PORTAL_ICONS[l.icon];
-      return { href: l.href, label: l.label, icon: <Icon className="size-5" />, count: l.count, countLabel: l.countLabel };
-    };
     for (const side of both ? (["learner", "artist"] as const) : [initial]) {
       const portal = await getPortal(user.id, side, both, user.role === "admin");
       const all = [...portal.main, ...portal.you];
-      views[side] = {
-        tabs: portal.tabs.flatMap((href) => all.filter((l) => l.href === href)).map(toTab),
-        more: all.filter((l) => !portal.tabs.includes(l.href)).map(toTab),
-        title: portal.title,
-        other: portal.other && { ...toTab(portal.other), join: portal.other.join, note: portal.other.note },
-      };
-      portals[side] = { home: portal.home, title: portal.title, unread: portal.main.find((l) => l.href === "/notifications")?.count ?? 0 };
+      portals[side] = { home: portal.home, title: portal.title, unread: all.find((l) => l.href === "/notifications")?.count ?? 0 };
+      menus[side] = { title: portal.title, main: portal.main, you: portal.you, other: portal.other };
     }
   }
   const member = { portals, initial, both };
+  // A visitor's three menus; a member's Resources. The legal pages aren't in it (the user, 2026-12-20: "take them out of
+  // the header"): they're in the footer of the site's other pages, Questions and answers and Contact us among them, and
+  // linked where they're agreed to (sign-up, checkout).
+  const groups = user ? [SITE_GROUPS[SITE_GROUPS.length - 1]] : SITE_GROUPS;
 
   return (
-    <>
     <Bar>
       <div className="flex items-center gap-2">
         {/* A visitor's three menus (the footer's three columns) need 1024px; below that they go in the menu button. */}
         <nav aria-label="Main" className="hidden items-center gap-1 lg:flex xl:gap-2">
-          {(user ? SITE_GROUPS.slice(-1) : SITE_GROUPS).map((g, i, groups) => (
+          {groups.map((g, i) => (
             <NavMenu key={g.id} label={g.title} align={i === groups.length - 1 ? "right" : "left"}>
               <GroupLinks group={g} />
             </NavMenu>
@@ -100,7 +100,8 @@ export async function SiteHeader() {
         {user ? (
           <>
             <PortalButton {...member} />
-            {/* Last in the row: a member logs out from here on any page. Phones have it last in the menu instead. */}
+            {/* Last in the row: a member logs out from here on any page, a portal's too (the user, 2026-12-19: "restore
+                the logout in the header menu"). Phones have it last in the menu instead. */}
             <form action={logout} className="hidden lg:block">
               <button
                 type="submit"
@@ -116,21 +117,55 @@ export async function SiteHeader() {
           // the logo, button and menu share one row). header-cta: while a hero shows the same button (HeroCtaWatch) it
           // is held back on phones and outlined on wider screens; under 360px it steps aside for the menu, which
           // starts with the same link.
-          <Link
-            href={cta.href}
-            className="header-cta btn btn-primary btn-sm whitespace-nowrap max-[414px]:px-3 max-[414px]:text-[14px] lg:ml-2"
-          >
-            {cta.label}
-          </Link>
+          <>
+            <Link
+              href={cta.href}
+              className="header-cta header-cta-learn btn btn-primary btn-sm whitespace-nowrap max-[414px]:px-3 max-[414px]:text-[14px] lg:ml-2"
+            >
+              {cta.label}
+            </Link>
+            {/* The artists' copy, shown instead on the artists' page (its data-header-cta="teach" marker, globals.css), so
+                the header asks the same thing the page does (the user, 2026-12-20: "make the page high conversion"). */}
+            <Link
+              href={teachCta.href}
+              className="header-cta header-cta-teach btn btn-primary btn-sm whitespace-nowrap max-[414px]:px-3 max-[414px]:text-[14px] lg:ml-2"
+            >
+              {teachCta.label}
+            </Link>
+          </>
         )}
 
-        <div className="flex items-center gap-2 lg:hidden">
+        {/* Below 1024px a member has two menus, after the bell: their portal's (an iris with L or A in it), with the way out at its
+            end, and the site's (three lines), as a visitor has (the user, 2026-12-20: "have a separate one for home
+            menu elements and learner portal element, keep the notification bell"). Their lists open against the right
+            end of this row. */}
+        <div className="relative flex items-center gap-2 lg:hidden">
+          {user && (
+            <MobileMenu
+              name={<PortalTitle views={menus} initial={initial} both={both} />}
+              face={<PortalFace initial={initial} both={both} />}
+            >
+              <nav
+                aria-labelledby="menu-portal"
+                className="card absolute right-0 top-[52px] flex max-h-[calc(100svh-5rem)] w-[min(20rem,calc(100vw-2.5rem))] flex-col gap-1 overflow-y-auto overscroll-contain p-2 shadow-lift"
+              >
+                <PortalMenu views={menus} initial={initial} both={both} />
+                <hr className="mx-3 my-1 border-line" />
+                <form action={logout}>
+                  <button type="submit" className="portal-link portal-logout w-full">
+                    <LogOut className="size-5" />
+                    Log out
+                  </button>
+                </form>
+              </nav>
+            </MobileMenu>
+          )}
           <MobileMenu>
             <nav
               aria-label={user ? "Resources" : "Main"}
               className="card absolute right-0 top-[52px] flex max-h-[calc(100svh-5rem)] w-[min(20rem,calc(100vw-2.5rem))] flex-col gap-1 overflow-y-auto overscroll-contain p-2 shadow-lift"
             >
-              {(user ? SITE_GROUPS.slice(-1) : SITE_GROUPS).map((g) => (
+              {groups.map((g) => (
                 <MenuGroup key={g.id} group={g} />
               ))}
               {!user && <hr className="mx-3 my-1 border-line" />}
@@ -144,25 +179,11 @@ export async function SiteHeader() {
                     {l.label}
                   </Link>
                 ))}
-              {user && (
-                <>
-                  <hr className="mx-3 my-1 border-line" />
-                  <PortalMenuLink {...member} />
-                  <form action={logout}>
-                    <button className="flex min-h-12 w-full items-center rounded-[16px] px-4 text-body font-medium text-rose-700 hover:bg-blush-100">
-                      Log out
-                    </button>
-                  </form>
-                </>
-              )}
             </nav>
           </MobileMenu>
         </div>
       </div>
     </Bar>
-    {/* Outside the header: its backdrop blur would make it the box a fixed bar is placed in. */}
-    {user && <AppTabs views={views} initial={initial} both={both} />}
-    </>
   );
 }
 

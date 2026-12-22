@@ -95,6 +95,13 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
       tab: "Payouts",
     },
     {
+      n: c.checks,
+      what: say(c.checks, "Tutorial check an artist paid for", "Tutorial checks artists paid for"),
+      next: "Watch it and tick the checklist: pass it for the Verified badge, or say what to change",
+      href: "/admin/tutorials?view=checks",
+      tab: "Tutorials",
+    },
+    {
       n: c.reported,
       what: say(c.reported, "Report about a look or an artist", "Reports about looks or artists"),
       next: "Look at what was reported, then act on it or dismiss it",

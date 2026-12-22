@@ -15,7 +15,7 @@ export function PageIntro({ title, children, aside }: { title: string; children:
   return (
     <header className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
       <div className="min-w-0">
-        <h2 className="display display-3 text-ink">{title}</h2>
+        <h1 className="display display-3 text-ink">{title}</h1>
         <p className="mt-2 max-w-[46rem] text-ink-2">{children}</p>
       </div>
       {aside}

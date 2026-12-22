@@ -1,19 +1,20 @@
 import Link from "next/link";
-import { Suspense } from "react";
+import { Suspense, type ReactNode } from "react";
 import { notFound } from "next/navigation";
 import { after } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { canSeeLookPage } from "@/lib/face-gate";
 import { FaceGate } from "@/components/FaceGate";
 import { one, run, nowIso, parseJson } from "@/lib/db";
+import { PAUSED_SQL } from "@/lib/card-sql";
 import {
+  artistShown,
+  awaitingTaxInfo,
   getLook,
-  getChapters,
   getProducts,
   getFaceProfile,
   hasPurchased,
   lookStats,
-  lookTranscript,
   toMatchProfile,
   type LookChapter,
   type LookProduct,
@@ -23,17 +24,18 @@ import { mediaUrl } from "@/lib/media";
 import { videoSource, type VideoSource } from "@/lib/files";
 import { aPercent, cap } from "@/lib/text";
 import { formatUsd, splitFees } from "@/lib/money";
-import { chargesGstHst } from "@/lib/sales-tax";
 import { buyLook } from "@/app/actions/commerce";
 import { staleProductIds, verifyStoredProduct } from "@/lib/affiliate";
 import { AngleViewer } from "@/components/AngleViewer";
 import { TutorialPlayer } from "@/components/TutorialPlayer";
 import { videoLength, videoLengthWords, videoTime } from "@/lib/video";
 import { StickyAction } from "@/components/StickyAction";
+import { HideHeaderOnScroll } from "@/components/HideHeaderOnScroll";
 import { ResendLinkForm } from "@/components/AccountForms";
 import { CheckCircle, Drop, Lock } from "@/components/icons";
+import { LIVE_GIVES, TickList } from "@/components/TickList";
 import { skinTypeInfo, type SkinType } from "@/lib/skin-types";
-import { BackLink, PageSkeleton, Swatch, VerifiedBadge, formatWhen } from "@/components/ui";
+import { BackLink, InlineEmail, PageSkeleton, Swatch, VerifiedBadge, formatWhen } from "@/components/ui";
 import { checkDue } from "@/lib/learner-checks";
 import { getPayment } from "@/lib/payments";
 import { LearnerCheckSection } from "@/components/LearnerCheckSection";
@@ -41,9 +43,9 @@ import { suspendedNote } from "@/lib/admin-moderate";
 import { liveLook } from "@/lib/bookings";
 import { hasBadge } from "@/lib/badge";
 import { ProductRow } from "@/components/ProductList";
-import { isFullLook, lookKindLabel } from "@/lib/look-kinds";
+import { LookKindChip } from "@/components/LookKindChip";
 import { lengthShort, lengthWords } from "@/lib/booking-rules";
-import { changedSince, getSnapshot } from "@/lib/snapshots";
+import { changedSince, getSnapshot, tutorialFor } from "@/lib/snapshots";
 
 /**
  * The tab says which look this is. Drafts are private, so their names never reach the title. Search engines and link
@@ -58,6 +60,11 @@ export async function generateMetadata({ params }: PageProps<"/looks/[id]">) {
   );
   return { title: look?.status === "published" && !look.hidden_at ? look.title : "Look", robots: { index: false } };
 }
+
+/** Beside every price learners see (the user, 2026-12-17): what it covers, and what checkout may add. */
+const PRICE_NOTE = "Includes all platform and processing fees. Any applicable taxes are added at checkout.";
+
+/** What a live session gives, as it's built: the products once it's over (sessions/[id]), and the replay. */
 
 /** "Same skin tone (Deep), warm undertone and hooded eyes": match reasons as one readable phrase. */
 function listReasons(labels: string[]) {
@@ -81,13 +88,16 @@ async function LookDetail({
   const isOwner = !!viewer && look?.expert_id === viewer.id;
   // A look the artist stopped selling stays open to everyone who bought it: they keep what they paid for.
   const owned = !!look && await hasPurchased(viewer?.id, look.id);
-  // So does every look of an artist who's hidden after missing a session (bookings.hideArtist): not on show or for sale.
-  const hidden = !!look && !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND hidden_at IS NOT NULL", look.expert_id);
+  // So does every look of an artist who's hidden after missing a session (bookings.hideArtist), or whose tax information
+  // isn't in yet (the user, 2026-12-15: "tutorials stop selling"): not on show or for sale.
+  const hidden = !!look && !await artistShown(look.expert_id);
+  const noTax = !!look && look.status === "published" && (await awaitingTaxInfo(look.expert_id));
   const staff = viewer?.role === "admin";
-  if (!look || ((look.status !== "published" || hidden) && !isOwner && !owned && !staff)) notFound();
+  // A look its artist deleted stays only for the learners who bought it (lib/look-spots.ts), and our team.
+  if (!look || (look.deleted_at && !owned && !staff) || ((look.status !== "published" || hidden) && !isOwner && !owned && !staff)) notFound();
   // Photo-first (lib/face-gate.ts): without a face photo, only the look's title and the way to add one. Its artist, our
   // team, and learners who bought it or booked it live get straight in.
-  if (!(await canSeeLookPage(viewer, look))) return <FaceGate kind="look" heading={look.title} path={`/looks/${look.id}`} signedIn={!!viewer} />;
+  if (!(await canSeeLookPage(viewer, look))) return <FaceGate kind="look" heading={look.title} path={`/looks/${look.id}`} signedIn={!!viewer} teachesOnly={!!viewer?.teaches && !viewer.learns} />;
 
   const expert = (await one<{ name: string }>(
     "SELECT u.display_name AS name FROM users u JOIN expert_profiles e ON e.user_id = u.id WHERE u.id = ?",
@@ -97,12 +107,14 @@ async function LookDetail({
   const face = await getFaceProfile(look.expert_id, "artist");
   const lids = face ? parseJson<PartialFeatureSet>(face.features, {}).lidType : undefined;
   const stats = await lookStats(look.id);
-  const unlocked = owned || isOwner || viewer?.role === "admin";
   if (owned) await run("UPDATE purchases SET last_viewed_at = ? WHERE user_id = ? AND look_id = ?", nowIso(), viewer!.id, look.id);
   // The tutorial's checklist (lib/learner-checks.ts): REPORT_HOURS after buying it, to say whether it had everything. It
   // follows the tutorial (components/LearnerCheckSection.tsx), and the card beside the video points down to it.
   const boughtWith =
     owned && viewer ? ((await one<{ payment_id: string | null }>("SELECT payment_id FROM purchases WHERE user_id = ? AND look_id = ?", viewer.id, look.id))?.payment_id ?? null) : null;
+  // Paused while a bank dispute of what they paid, ruled theirs, is unpaid (card-sql.PAUSED_SQL; the user, 2026-12-19).
+  const paused = !!boughtWith && !isOwner && !!(await one(`SELECT 1 AS x WHERE ${PAUSED_SQL("?")}`, boughtWith));
+  const unlocked = (owned && !paused) || isOwner || viewer?.role === "admin";
   const due = boughtWith ? await checkDue(boughtWith, viewer!.id) : null;
   const bought = boughtWith && !isOwner ? await getPayment(boughtWith) : null;
   // Changed by its artist since this learner bought it: their receipt keeps the look as they bought it (lib/snapshots.ts;
@@ -113,9 +125,24 @@ async function LookDetail({
   const learnerFace = viewer?.learns && !isOwner ? await getFaceProfile(viewer.id, "learner") : undefined;
   const match = learnerFace && face ? matchScore(toMatchProfile(learnerFace), toMatchProfile(face)) : null;
 
-  const chapters = await getChapters(look.id);
+  // The tutorial as this viewer watches it (lib/snapshots.ts tutorialFor): a buyer keeps the video they bought, with its
+  // length, step times and captions, after its artist puts up a new one; anyone else gets the look's own, with its step
+  // times once they're checked against its video.
+  const tutorial = await tutorialFor(viewer?.id, look);
+  const chapters = tutorial.chapters;
   const products = await getProducts(look.id);
-  const transcript = unlocked ? lookTranscript(look) : null;
+  // A learner whose live session of this look is over gets its products, as they booked it, and keeps them, as on the
+  // session's page: never before it's over (the owner's notes, 2026-12-16: "once your session is completed").
+  const endedSession =
+    viewer && !isOwner
+      ? await one<{ snapshot_id: string | null }>(
+          "SELECT snapshot_id FROM bookings WHERE user_id = ? AND look_id = ? AND status IN ('completed','no_show_user') ORDER BY starts_at DESC LIMIT 1",
+          viewer.id,
+          look.id,
+        )
+      : undefined;
+  const sessionProducts = endedSession ? ((await getSnapshot(endedSession.snapshot_id))?.products ?? products) : null;
+  const transcript = unlocked ? tutorial.transcript : null;
 
   // Store links that couldn't be checked yet are tried again in the background, at most every 6 hours, so they appear
   // here once they're confirmed even if the artist doesn't come back to the studio.
@@ -126,101 +153,142 @@ async function LookDetail({
   const tutorialOn = !!look.sell_tutorial && !!look.video_file;
   // Shown as a tutorial: on sale as one, or bought. Buyers keep the video and their checklist even if the artist stops
   // selling it as a video tutorial.
-  const tutorialShown = !!look.video_file && (tutorialOn || owned);
-  const tutorialVideo = tutorialShown && unlocked ? await videoSource(look.video_file) : null;
-  // The Verified badge, earned by a learner's checklist (lib/badge.ts).
+  const tutorialShown = !!tutorial.video_file && (tutorialOn || owned);
+  const tutorialVideo = tutorialShown && unlocked ? await videoSource(tutorial.video_file) : null;
+  // The Verified badge, earned by a learner's checklist or our team's check (lib/badge.ts).
   const badge = tutorialOn && (await hasBadge(look.id));
   // Bookable live now: on sale live, with its artist taking live sessions (bookings.liveLook).
   const live = look.status === "published" && !hidden ? await liveLook(look.id) : undefined;
   const canBook = !!live && !isOwner && (!viewer || viewer.learns);
   // Learners and visitors buy; an artist who doesn't learn can't (their own looks are already open to them).
-  const canBuy = tutorialOn && !unlocked && !hidden && (!viewer || viewer.learns);
+  const canBuy = tutorialOn && !unlocked && !paused && !hidden && (!viewer || viewer.learns);
   // A learner pays once their email is confirmed; until then the card says so and offers the link again.
   const needsEmail = canBuy && !!viewer && !viewer.email_verified_at;
 
   const facts = [
-    ["Covers", isFullLook(look.kind) ? null : lookKindLabel(look.kind)],
     ["Level", cap(look.difficulty)],
-    ["Video", tutorialShown && look.video_seconds ? videoLength(look.video_seconds) : null],
-    ["Steps", tutorialShown && stats.chapters ? String(stats.chapters) : null],
+    ["Video", tutorialShown && tutorial.video_seconds ? videoLength(tutorial.video_seconds) : null],
+    ["Steps", tutorialShown && chapters.length ? String(chapters.length) : null],
     ["Live", live ? lengthShort(live.live_minutes) : null],
     ["Products", String(stats.products)],
   ].filter((f): f is [string, string] => !!f[1]);
+  // Where the look stands when learners can't buy it or book it: one red bubble and a sentence under the title, as on the
+  // artist's own Looks pages (the user, 2026-12-17: "a single bubble for an unpublished tutorial or unavailable live
+  // session ... rather than the separate heading"). The artist sees what learners see, with what to do about it.
+  const KEEP = "You bought it, so it’s still yours to rewatch.";
+  const ONLY = "Only you, our team and learners who bought it can see it.";
+  let status: { label: string; text: ReactNode } | null = null;
+  if (look.status !== "published") {
+    if (owned && !isOwner)
+      // A buyer needs to know only that it's theirs to keep. After a whole account is deleted the artist's name is
+      // "Former artist", so it isn't put in a sentence.
+      status = look.removed_at
+        ? { label: "No longer on sale", text: KEEP }
+        : look.held_at || (look.hidden_at && !look.left_at)
+          ? { label: "Off sale for now", text: KEEP }
+          : look.left_at
+            ? { label: "No longer on sale", text: `This artist no longer teaches on Blurbule. ${KEEP}` }
+            : look.unpaid_at
+              ? { label: "Off sale for now", text: KEEP }
+              : { label: "No longer on sale", text: `${first} has stopped selling this look. ${KEEP}` };
+    // Taken down by our team after a report (lib/moderation.ts), off sale until it's fixed (lib/look-hold.ts), or hidden
+    // by our team (lib/admin-moderate.ts hideListing). Buyers keep it.
+    else if (look.removed_at)
+      status = { label: "Taken down", text: isOwner ? `By our team. ${ONLY}` : `By our team${look.removed_note ? `: ${look.removed_note}` : "."}` };
+    else if (look.held_at) status = { label: "Off sale until fixed", text: isOwner ? ONLY : look.review_note };
+    else if (look.hidden_at && !look.left_at) status = { label: "Hidden by our team", text: isOwner ? ONLY : look.hidden_note };
+    else if (look.deleted_at) status = { label: "Deleted by its artist", text: "Only learners who bought it can see this look." };
+    else if (look.unpaid_at && isOwner)
+      // Hidden while a renewal of their look spots is owed (lib/look-spots.ts).
+      status = {
+        label: "Hidden until paid",
+        text: (
+          <>
+            Your look spots aren’t paid for yet. {ONLY}{" "}
+            <Link href="/studio/looks#spots" className="link font-semibold">
+              Pay for them on your Looks page
+            </Link>
+          </>
+        ),
+      };
+    else if (isOwner)
+      status = {
+        label: "Not published",
+        text: stats.buyers > 0 ? "Only you, our team and learners who bought it can see this look until you publish it." : "Only you can see this look until you publish it.",
+      };
+    else status = { label: "Not published", text: "Only the artist and learners who bought it can see this look." };
+  } else if (noTax && (isOwner || staff || owned)) {
+    // Published, but its artist's tax information isn't in, so learners can't find or buy it yet (queries.VISIBLE).
+    status = isOwner
+      ? {
+          label: "Not on sale yet",
+          text: (
+            <>
+              Learners can’t find or buy this look until you add your tax information.{" "}
+              <Link href="/studio/payouts?tab=tax" className="link font-semibold">
+                Add it now
+              </Link>
+            </>
+          ),
+        }
+      : owned
+        ? { label: "Off sale for now", text: KEEP }
+        : { label: "Off sale", text: "Learners can’t find or buy this look until its artist adds their tax information." };
+  } else if (!tutorialShown && !live && !hidden) {
+    // Taught live only, and no session of it can be booked now (bookings.liveLook).
+    status = isOwner
+      ? {
+          label: "No live sessions",
+          text: (
+            <>
+              Learners can’t book this look right now.{" "}
+              <Link href="/studio/live" className="link font-semibold">
+                Check your live sessions
+              </Link>
+            </>
+          ),
+        }
+      : { label: "No live sessions", text: `${first} isn’t taking bookings right now.` };
+  }
+
   // What unlocking gets you, in one sentence: "The full 32-minute video with a timestamp for every step, captions…"
   const inside = [
-    `The full ${look.video_seconds ? `${videoLengthWords(look.video_seconds)} ` : ""}video${stats.chapters ? " with a timestamp for every step" : ""}`,
-    lookTranscript(look) ? ", captions" : "",
+    `The full ${tutorial.video_seconds ? `${videoLengthWords(tutorial.video_seconds)} ` : ""}video${chapters.length ? " with a timestamp for every step" : ""}`,
+    tutorial.transcript ? ", captions" : "",
     ", and every product with its shade and where to buy it.",
   ].join("");
 
   return (
     <div className="container-page pt-6 md:pt-10">
+      {/* On a phone the header slides away while the page scrolls down, and back on the way up (the user, 2026-12-19). */}
+      <HideHeaderOnScroll />
       {/* A buyer of a hidden artist's look can't open the artist's page: back to their library instead. */}
       {hidden && !isOwner && !staff ? <BackLink href="/library">Library</BackLink> : <BackLink href={`/experts/${look.expert_id}`}>{expert.name}</BackLink>}
       {sp.purchased && owned && (
         <p className="notice notice-success mb-6 flex items-start gap-2.5" role="status">
           <CheckCircle className="mt-px size-5" />
-          Payment complete, and it&apos;s all yours. The full tutorial is below and saved in your library.
+          Payment complete, and it’s all yours. The full tutorial is below and saved in your library.
         </p>
       )}
-      {look.status !== "published" &&
-        (look.removed_at ? (
-          // Taken down by our team after a report (lib/moderation.ts). Buyers keep it.
-          <p className={`notice mb-6 ${owned && !isOwner ? "notice-info" : "notice-warn"}`}>
-            {isOwner
-              ? "Our team took this look down. Only you, our team and learners who bought it can see it."
-              : owned
-                ? "This look is no longer for sale. You bought it, so it’s still yours to rewatch."
-                : `Taken down by our team${look.removed_note ? `: ${look.removed_note}` : "."}`}
-          </p>
-        ) : look.held_at ? (
-          // Off sale until it's fixed (lib/look-hold.ts). Buyers keep it.
-          <p className={`notice mb-6 ${owned && !isOwner ? "notice-info" : "notice-warn"}`}>
-            {isOwner
-              ? "Off sale until it’s fixed. Only you, our team and learners who bought it can see it."
-              : owned
-                ? "This look is off sale for now. You bought it, so it’s still yours to rewatch."
-                : `Off sale until it’s fixed${look.review_note ? `: ${look.review_note}` : "."}`}
-          </p>
-        ) : look.hidden_at && !look.left_at ? (
-          // Hidden by our team (lib/admin-moderate.ts hideListing) until it shows it again. Buyers keep it.
-          <p className={`notice mb-6 ${owned && !isOwner ? "notice-info" : "notice-warn"}`}>
-            {isOwner
-              ? "Our team has hidden this look for now. Only you, our team and learners who bought it can see it."
-              : owned
-                ? "This look is off sale for now. You bought it, so it’s still yours to rewatch."
-                : `Hidden by our team${look.hidden_note ? `: ${look.hidden_note}` : "."}`}
-          </p>
-        ) : isOwner ? (
-          <p className="notice notice-warn mb-6">
-            {stats.buyers > 0
-              ? "Draft: only you, our team and learners who bought it can see this look until you publish it."
-              : "Draft: only you can see this look until you publish it."}
-          </p>
-        ) : owned ? (
-          <p className="notice notice-info mb-6">
-            {/* After a whole account is deleted the name is "Former artist", so it isn't put in this sentence. */}
-            {look.left_at
-              ? "This artist no longer teaches on Blurbule. You bought this look, so it’s still yours to rewatch."
-              : `${first} has stopped selling this look. You bought it, so it’s still yours to rewatch.`}
-          </p>
-        ) : (
-          <p className="notice notice-warn mb-6">Not published: only the artist and learners who bought it can see this look.</p>
-        ))}
-
-      {changedSinceBought && bought ? (
+      {(changedSinceBought || tutorial.older) && bought ? (
         <p className="notice notice-info mb-6">
-          {look.left_at ? "This look has changed" : `${first} has changed this look`} since you bought it. Your{" "}
+          {tutorial.older
+            ? `${look.left_at ? "A new video was put up for this look" : `${first} has put up a new video for this look`} since you bought it. You keep the one you bought, below, and your`
+            : `${look.left_at ? "This look has changed" : `${first} has changed this look`} since you bought it. Your`}{" "}
           <Link href={`/payments/${bought.id}`} className="link font-semibold">
             receipt
           </Link>{" "}
-          keeps it as it was then.
+          keeps {tutorial.older ? "the look" : "it"} as it was then.
         </p>
       ) : null}
 
       {/* On phones: title, photos, then the details. Side by side from 1024px, with the photos held in view. */}
       <div className="grid gap-7 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:grid-rows-[auto_1fr] lg:gap-x-16 lg:gap-y-7">
         <header className="lg:col-start-2 lg:row-start-1">
+          {/* Full or partial, first of all (the user, 2026-12-20): above the name, and again under each way to buy it. */}
+          <p className="mb-3">
+            <LookKindChip kind={look.kind} />
+          </p>
           <h1 className="display display-2 text-ink">{look.title}</h1>
           <p className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-base text-ink-2">
             <span>
@@ -236,6 +304,12 @@ async function LookDetail({
             {/* The badge is the video's, earned by a learner's checklist (lib/badge.ts): only on a tutorial on sale. */}
             {badge && look.status === "published" ? <VerifiedBadge /> : null}
           </p>
+          {status && (
+            <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-small text-ink-2">
+              <span className="chip bg-danger-soft text-danger">{status.label}</span>
+              {status.text && <span>{status.text}</span>}
+            </p>
+          )}
         </header>
 
         <div className="lg:col-start-1 lg:row-span-2 lg:row-start-1">
@@ -280,7 +354,7 @@ async function LookDetail({
               <Link href="/start" className="link">
                 See how well you match {first}
               </Link>
-              . It&apos;s free.
+              . It’s free.
             </p>
           ) : null}
 
@@ -294,10 +368,20 @@ async function LookDetail({
                 <CheckCircle className="mt-0.5 size-6 text-sage" />
                 <div>
                   <p className="font-semibold text-ink">{isOwner ? "This is your look." : "You’re viewing this as an admin."}</p>
-                  <p className="mt-1 text-small text-ink-2">Taught live only. Learners get the products below once their session is confirmed.</p>
+                  <p className="mt-1 text-small text-ink-2">Taught live only. Learners get the products below once their session is completed.</p>
                 </div>
               </div>
             ) : null
+          ) : paused ? (
+            <div className="notice notice-warn" role="note">
+              <p className="font-semibold">This tutorial is paused</p>
+              <p className="mt-1">
+                Your bank took back what you paid for it, so it’s paused until you pay what you owe. Once it’s paid, it’s yours again.
+              </p>
+              <Link href="/payments" className="btn btn-primary btn-sm mt-3">
+                Pay what you owe
+              </Link>
+            </div>
           ) : unlocked ? (
             <div className="card card-tint flex items-start gap-3 p-5">
               <CheckCircle className="mt-0.5 size-6 text-sage" />
@@ -324,18 +408,21 @@ async function LookDetail({
           ) : (
             <section className="card p-5 md:p-6" aria-labelledby="buy-h">
               <h2 id="buy-h" className="display display-4 text-ink">
-                Steal {first}&apos;s tricks
+                Steal {first}’s tricks
               </h2>
-              <p className="mt-1 text-small text-ink-2">{inside}</p>
-              {/* The all-in price: what the learner pays, with only GST/HST added later, for someone in Canada (lib/sales-tax.ts). */}
+              <p className="mt-2.5">
+                <LookKindChip kind={look.kind} />
+              </p>
+              <p className="mt-2.5 text-small text-ink-2">{inside}</p>
+              {/* The all-in price: what the learner pays, with only taxes, if any, added at checkout (lib/sales-tax.ts). */}
               <div className="mt-5 border-t border-line pt-5">
                 <p className="display text-[44px] leading-none text-ink tabular-nums">{formatUsd(fees.totalCents)}</p>
-                {chargesGstHst() && <p className="mt-2 text-small text-ink-2">Plus GST/HST if you live in Canada</p>}
+                <p className="mt-2 text-small text-ink-2">{PRICE_NOTE}</p>
               </div>
               {needsEmail ? (
                 <div className="mt-5 flex flex-col items-start gap-4">
                   <p className="notice notice-info w-full">
-                    Confirm your email to unlock this tutorial. Open the link we sent to <span className="break-all font-semibold">{viewer!.email}</span>.
+                    Confirm your email to unlock this tutorial. Open the link we sent to <InlineEmail email={viewer!.email} after="." />
                   </p>
                   <ResendLinkForm />
                 </div>
@@ -348,7 +435,7 @@ async function LookDetail({
                     // places asks for that to be agreed to, so it's a box to tick rather than small print.
                     <label className="mb-4 flex cursor-pointer items-start gap-3">
                       <input type="checkbox" name="startNow" value="yes" required className="mt-0.5 size-5 shrink-0 accent-[var(--berry)]" aria-describedby={sp.agree ? "start-now-err" : undefined} />
-                      <span className="text-small text-ink-2">I want to watch it straight away, and I understand I can&apos;t cancel for a refund once it&apos;s unlocked.</span>
+                      <span className="text-small text-ink-2">I want to watch it straight away, and I understand I can’t cancel for a refund once it’s unlocked.</span>
                     </label>
                   )}
                   {sp.agree && viewer && (
@@ -361,7 +448,7 @@ async function LookDetail({
                   </button>
                   <p className="mt-3 text-center text-label text-ink-2">
                     {viewer
-                      ? "One payment, no subscription. It stays in your library to rewatch."
+                      ? "One payment, no subscription, no ads. It stays in your library to rewatch."
                       : "New here? You can create a free account on the next screen."}
                   </p>
                 </form>
@@ -395,16 +482,18 @@ async function LookDetail({
               <h2 id="live-h" className="display display-4 text-ink">
                 Learn it live with {first}
               </h2>
-              <p className="mt-1 text-small text-ink-2">
-                {lengthWords(live.live_minutes)}, one to one on video. Watch this look done on {first}’s own face and ask questions as it
-                happens. You get every product once the session is confirmed, and the replay stays in your library.
+              <p className="mt-2.5">
+                <LookKindChip kind={look.kind} />
               </p>
+              <p className="mt-2.5 text-small text-ink-2">
+                {lengthWords(live.live_minutes)}, one to one: just you and {first} on a video call. Watch this look done on {first}’s face
+                and ask questions as it happens.
+              </p>
+              <TickList items={LIVE_GIVES} className="mt-4 gap-4 rounded-[16px] bg-paper-2 p-4" />
               <div className="mt-5 border-t border-line pt-5">
                 <p className="display text-[44px] leading-none text-ink tabular-nums">{formatUsd(splitFees(live.live_price_cents).totalCents)}</p>
-                <p className="mt-2 text-small text-ink-2">
-                  Live session, {lengthWords(live.live_minutes)}
-                  {chargesGstHst() ? ". Plus GST/HST if you live in Canada" : ""}
-                </p>
+                <p className="mt-2 text-small text-ink-2">Live session, {lengthWords(live.live_minutes)}</p>
+                <p className="mt-1 text-small text-ink-2">{PRICE_NOTE}</p>
               </div>
               {suspended && viewer ? (
                 <p className="notice notice-info mt-5">{suspended}</p>
@@ -429,22 +518,23 @@ async function LookDetail({
               )}
             </section>
           )}
-          {!tutorialShown && !live && !isOwner && !staff && look.status === "published" && (
-            <p className="notice notice-info">{first} isn’t taking live sessions right now.</p>
-          )}
         </div>
       </div>
 
       {!tutorialShown ? (
-        // Taught live only: its products are given once a session is confirmed (the user, 2026-12-12), so only the
-        // artist and our team see them here.
-        unlocked ? <LiveProducts products={products} /> : null
+        // Taught live only: its products are given once a session is over (the owner's notes, 2026-12-16), so here only
+        // the artist, our team and learners whose session of it is over see them.
+        unlocked ? (
+          <LiveProducts products={products} />
+        ) : sessionProducts ? (
+          <LiveProducts products={sessionProducts} note={`From your live session with ${first}, as you booked it.`} />
+        ) : null
       ) : unlocked ? (
         <Tutorial
           lookId={look.id}
           video={tutorialVideo}
           poster={mediaUrl(look.photo_front)}
-          duration={look.video_seconds}
+          duration={tutorial.video_seconds}
           chapters={chapters}
           lines={transcript}
           products={products}
@@ -453,7 +543,11 @@ async function LookDetail({
           owner={isOwner}
         />
       ) : (
-        <Preview first={first} chapters={chapters} products={products} />
+        <>
+          <Preview first={first} chapters={chapters} products={products} />
+          {/* Not bought as a tutorial, but learnt live: the products from their session. */}
+          {sessionProducts && <LiveProducts products={sessionProducts} note={`From your live session with ${first}, as you booked it.`} />}
+        </>
       )}
 
       {tutorialShown && bought && <LearnerCheckSection payment={bought} userId={viewer!.id} timezone={viewer!.timezone} where="tutorial" />}
@@ -544,7 +638,7 @@ function Preview({ first, chapters, products }: { first: string; chapters: LookC
     <section className="mt-16 grid gap-10 md:mt-24 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:gap-16" aria-labelledby="inside-h">
       <div>
         <h2 id="inside-h" className="display display-3 text-ink">
-          What&apos;s inside
+          What’s inside
         </h2>
         {chapters.length > 0 && (
           <ol role="list" className="mt-6 border-t border-line" aria-label="Steps in this video">
@@ -581,15 +675,22 @@ function Preview({ first, chapters, products }: { first: string; chapters: LookC
   );
 }
 
-/** A look taught live only, for its artist and our team: the product list learners get once a session is confirmed. */
-function LiveProducts({ products }: { products: LookProduct[] }) {
+/**
+ * A look's products as taught live: for its artist and our team, the list learners get once their session is over; for
+ * a learner whose session is over, theirs (`note` says so).
+ */
+function LiveProducts({ products, note }: { products: LookProduct[]; note?: string }) {
+  // With no video beside it, a longer list takes the width in two columns (design review, 2026-12-19: half the page
+  // stood empty beside it); a short one keeps the tutorial list's width.
+  const wide = products.length >= 4;
   return (
-    <section className="mt-16 max-w-[40rem] md:mt-24" aria-labelledby="products-h">
+    <section className={`mt-16 md:mt-24 ${wide ? "" : "max-w-[40rem]"}`} aria-labelledby="products-h">
       <div className="card p-5 md:p-6">
         <h2 id="products-h" className="display display-4 text-ink">
           Shopping list ({products.length})
         </h2>
-        <ul role="list" className="mt-2 divide-y divide-line">
+        {note && <p className="mt-1 text-small text-ink-2">{note}</p>}
+        <ul role="list" className={`mt-2 divide-y divide-line ${wide ? "md:columns-2 md:gap-x-12 [&>li]:break-inside-avoid" : ""}`}>
           {products.map((p) => (
             <ProductRow key={p.id} p={p} />
           ))}
@@ -651,7 +752,7 @@ function Tutorial({
             ))}
           </ul>
           <p className="mt-4 border-t border-line pt-4 text-tag leading-relaxed text-ink-3">
-            Each link is checked to make sure it goes to the product named.
+            Links marked “Link verified” have been checked to make sure they go to the product named.
           </p>
         </div>
         {check ? (
@@ -667,7 +768,7 @@ function Tutorial({
           </div>
         ) : owner ? null : (
           <p className="mt-4 px-1 text-small text-ink-2">
-            Video won&apos;t play, or something&apos;s missing?{" "}
+            Video won’t play, or something’s missing?{" "}
             <Link href={`/contact?topic=tutorial&from=/looks/${lookId}`} className="link font-semibold">
               Tell us
             </Link>

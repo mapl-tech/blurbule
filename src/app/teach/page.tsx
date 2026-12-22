@@ -6,12 +6,15 @@ import { startTeaching } from "@/app/actions/sides";
 import { AddSide } from "@/components/AddSide";
 import { PageSkeleton } from "@/components/ui";
 
-export const metadata = { title: "Teach on Blurbule" };
+export const metadata = { title: "Start teaching" };
 
-/** A learner starts teaching with the same account. Guests sign up as artists; artists and staff go where they belong. */
+/**
+ * A learner starts teaching with the same account. Guests see the artists' own page first, which has the sign-up on it
+ * (the user, 2026-12-20: “Clicking start your teaching takes you to sign up page for artist, it needs to link to a landing page for artists”); artists and staff go where they belong.
+ */
 async function Teach() {
   const user = await getCurrentUser();
-  if (!user) redirect("/signup?role=expert");
+  if (!user) redirect("/for-artists");
   if (user.role === "admin") redirect("/admin");
   if (user.teaches) redirect("/studio");
   // One face photo for both profiles (the user, 2026-12-14): the one they took as a learner, if they have it.
@@ -19,7 +22,7 @@ async function Teach() {
   return (
     <AddSide
       title="Teach with the account you have"
-      lede="There’s nothing new to sign up for. Your name, email, password and settings stay the same, and you’ll get an Artist portal next to your Learner portal. You can switch between them from the menu."
+      lede="There’s nothing new to sign up for. Your name, email, sign-in and settings stay the same, and you’ll get an Artist portal next to your Learner portal. You can switch between them from the menu."
       steps={[
         face
           ? {
