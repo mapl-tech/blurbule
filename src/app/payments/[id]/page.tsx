@@ -3,8 +3,8 @@ import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { one, nowIso } from "@/lib/db";
-import { costLines, formatDay, learnerPayment, paymentHref, paymentLine, paymentWhat } from "@/lib/learner-payments";
-import { formatUsd } from "@/lib/money";
+import { applePaid, boughtInApp, costLines, formatDay, learnerPayment, paymentHref, paymentLine, paymentWhat } from "@/lib/learner-payments";
+import { atNewPrices, formatUsd } from "@/lib/money";
 import { getPayment, refundOwed } from "@/lib/payments";
 import { reportDeadline } from "@/lib/problem-reports";
 import { LearnerCheckSection } from "@/components/LearnerCheckSection";
@@ -12,7 +12,7 @@ import { BackLink, BeforeAfter, PageSkeleton, formatWhen } from "@/components/ui
 import { ProductRow } from "@/components/ProductList";
 import { getSnapshot } from "@/lib/snapshots";
 import { PrintButton } from "@/components/PrintButton";
-import { lengthWords } from "@/lib/booking-rules";
+import { LEARNER_EARLY_FEE_WORDS, lengthWords } from "@/lib/booking-rules";
 import { provincialLabel, receiptTax, taxLabel } from "@/lib/sales-tax";
 import { artistTaxNumberFor } from "@/lib/tax";
 import { orderNumber } from "@/lib/order-number";
@@ -31,8 +31,9 @@ async function Receipt({ params }: { params: PageProps<"/payments/[id]">["params
   const settle = p.kind === "settle";
   const href = paymentHref(p);
   const session = p.kind === "live" ? await one<{ status: string }>("SELECT status FROM bookings WHERE id = ?", p.ref_id) : undefined;
-  // Neither of them joined (or the learner said they couldn't make it and the artist didn't join): what's kept is our
-  // card and platform fees, not a cancellation fee.
+  // Neither of them joined (or the learner said they couldn't make it and the artist didn't join): what's kept is the card
+  // fee and 7.5% of the price they saw (booking-rules.missedByBothRefund; their platform fee before 2026-12-24), not a
+  // cancellation fee.
   const missed = session?.status === "no_show_both";
   // A learner who cancelled within 24 hours paid the late cancellation fee, as the session page and its email name it.
   const late = session?.status === "cancelled_by_user_late";
@@ -128,7 +129,7 @@ async function Receipt({ params }: { params: PageProps<"/payments/[id]">["params
           {costLines(p).map((l) => (
             <div key={l.label} className={l.total ? "receipt-total" : undefined}>
               <dt>{l.label}</dt>
-              <dd>{formatUsd(l.cents)}</dd>
+              <dd>{l.text ?? formatUsd(l.cents)}</dd>
             </div>
           ))}
         </dl>
@@ -141,14 +142,20 @@ async function Receipt({ params }: { params: PageProps<"/payments/[id]">["params
             You’ve disputed this payment with your bank. This receipt shows what they decide.
           </p>
         ) : null}
-        {p.refunded_cents > 0 && (
+        {p.refunded_cents > 0 && boughtInApp(p) && (
+          <p className="notice notice-success mt-5">
+            Refunded by Apple: {applePaid(p)}
+            {p.refunded_at ? `, on ${formatDay(p.refunded_at, user.timezone)}.` : "."} Apple gives it back the way you paid, and the tutorial is no longer in your library.
+          </p>
+        )}
+        {p.refunded_cents > 0 && !boughtInApp(p) && (
           <p className="notice notice-success mt-5">
             {p.refunded_cents >= p.total_cents
               ? `Refunded in full: ${formatUsd(p.refunded_cents)}`
               : byTeam
                 ? `Refunded: ${formatUsd(p.refunded_cents)}`
                 : missed
-                  ? `Refunded: ${formatUsd(p.refunded_cents)}, what you paid less the ${formatUsd(p.total_cents - p.refunded_cents)} card processing fee and platform fee${keptTax.length > 0 ? ", with the tax on them" : ""}`
+                  ? `Refunded: ${formatUsd(p.refunded_cents)}, what you paid less the ${formatUsd(p.total_cents - p.refunded_cents)} card processing fee and ${atNewPrices(p.user_fee_cents, p.price_cents) ? LEARNER_EARLY_FEE_WORDS : "platform fee"}${keptTax.length > 0 ? ", with the tax on them" : ""}`
                   : `Refunded: ${formatUsd(p.refunded_cents)}, what you paid less the ${formatUsd(p.total_cents - p.refunded_cents)} ${late ? "late " : ""}cancellation fee`}
             {p.refunded_at ? `, on ${formatDay(p.refunded_at, user.timezone)}.` : "."} It goes back to the card you paid with, and can
             take 5 to 10 working days to show.
@@ -188,8 +195,10 @@ async function Receipt({ params }: { params: PageProps<"/payments/[id]">["params
         ) : null}
         {/* Every receipt says how and when it was paid (the user, 2026-12-15: the payment terms a receipt of $500 or more needs). */}
         <p className={tax ? "mt-2 text-small text-ink-2" : "mt-6 text-small text-ink-2"}>
-          Order number <span className="font-semibold text-ink">{orderNumber(p.id)}</span>. Paid in full by card on{" "}
-          {formatDay(p.paid_at ?? p.created_at, user.timezone)}.
+          Order number <span className="font-semibold text-ink">{orderNumber(p.id)}</span>.{" "}
+          {boughtInApp(p)
+            ? `Paid through Apple in the Blurbule app on ${formatDay(p.paid_at ?? p.created_at, user.timezone)}. Apple sends the receipt for it, with any applicable taxes.`
+            : `Paid in full by card on ${formatDay(p.paid_at ?? p.created_at, user.timezone)}.`}
           {p.provider === "test" ? " In test mode: no real money moved." : null}
         </p>
       </div>

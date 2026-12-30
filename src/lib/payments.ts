@@ -1,7 +1,7 @@
 import "server-only";
 import Stripe from "stripe";
 import { afterCommit, all, one, run, tx, newId, nowIso } from "./db";
-import { DISPUTE_FEE_CENTS, MIN_CARD_CHARGE_CENTS, formatUsd, processingFee, splitFeesWithTax, withCardFee } from "./money";
+import { DISPUTE_FEE_CENTS, FEE_RATES, MIN_CARD_CHARGE_CENTS, PROCESSOR, formatUsd, itemised, paidRates, processingFee, splitFeesWithTax, tutorialRates, withCardFee } from "./money";
 import { notifyBooking, notifyPayout, notifyQuiet } from "./notifications";
 import { mailLearnerCancelled, mailMissedByBoth, mailNoShowRefund, mailReceipt, mailRefund, mailRequestSent, mailTeamAlert } from "./mails";
 import { REPORT_HOURS } from "./booking-rules";
@@ -11,6 +11,7 @@ import { claimReminder, forgetUnsent } from "./reminders";
 import { keepArtistTaxNumber, sellerTax } from "./tax";
 import { artistCardCharge, artistChargeTax, artistFeeTax, artistTaxInRefund, chargesGstHst, chargesProvincialTax, learnerTax, ptaxInRefund, taxInKept, taxInRefund, taxLabel, type TaxPlace } from "./sales-tax";
 import { TAX_GIVEN } from "./card-sql";
+import { coversSpotsAndChecks } from "./legal";
 
 // ---------------------------------------------------------------------------------------------
 // Payments (the user, 2026-12-12: Stripe only, no Stripe Connect or PayPal). Learners pay Blurbule on its own checkout
@@ -37,10 +38,11 @@ export type Payment = {
   expert_id: string;
   /**
    * "settle": someone paying what they owe Blurbule (settle_side says who); "spots": an artist's saved card charged for
-   * their extra looks (lib/look-spots.ts); "check": for our team's check of one of their tutorials (lib/look-checks.ts).
-   * In all three they're user_id and expert_id.
+   * their extra looks (lib/look-spots.ts); "check": for our team's check of one of their tutorials (lib/look-checks.ts);
+   * "room": room for more looks paid for in the iPhone app through Apple (lib/app-spots.ts, since 2026-12-30). In all
+   * four they're user_id and expert_id.
    */
-  kind: "video" | "live" | "settle" | "spots" | "check";
+  kind: "video" | "live" | "settle" | "spots" | "check" | "room";
   ref_id: string;
   price_cents: number;
   user_fee_cents: number;
@@ -50,9 +52,9 @@ export type Payment = {
   platform_cents: number;
   /** "authorized": a live session's amount is held on the card while the artist decides; "released": that hold was let go. */
   status: "pending" | "authorized" | "paid" | "released" | "refunded" | "failed" | "expired";
-  /** "paypal" only on payments from before 2026-12-12. */
-  provider: "test" | "stripe" | "paypal";
-  /** cs: a Stripe Checkout Session, pi: its PaymentIntent. */
+  /** "paypal" only on payments from before 2026-12-12; "apple": a tutorial bought in the iPhone app (lib/app-tutorials.ts). */
+  provider: "test" | "stripe" | "paypal" | "apple";
+  /** cs: a Stripe Checkout Session, pi: its PaymentIntent; Apple's transaction ID for "apple". */
   provider_ref: string | null;
   created_at: string;
   paid_at: string | null;
@@ -96,6 +98,18 @@ export type Payment = {
   /** GST/HST on Blurbule's fees to the artist (they live in Canada), taken off their share; null until worked out. */
   expert_tax_cents: number | null;
   expert_tax_province: string | null;
+  /**
+   * Bought in the iPhone app (provider "apple", db/37): Apple's transaction, the environment it was made in (only
+   * "Production" is real money), Apple's commission, the storefront and what the buyer paid in their own currency
+   * (thousandths), and when Apple paid Blurbule for it (the artist's share waits until then).
+   */
+  apple_transaction_id: string | null;
+  apple_environment: string | null;
+  apple_cents: number;
+  apple_storefront: string | null;
+  apple_currency: string | null;
+  apple_price_milli: number | null;
+  apple_paid_at: string | null;
 };
 
 /** How cards are paid: Stripe when it's set up, else the test form. */
@@ -323,7 +337,7 @@ export async function settleCharge(userId: string, owedCents: number, side: "art
  * A new payment's id, whose first 8 characters (its order number, lib/order-number.ts) no other payment has (the user,
  * 2026-12-15: order numbers "each needs to be unique!"). The database refuses a second one too (db/14: payments_order_number).
  */
-async function newPaymentId(): Promise<string> {
+export async function newPaymentId(): Promise<string> {
   for (;;) {
     const id = newId();
     if (!(await one("SELECT 1 FROM payments WHERE lower(substr(id, 1, 8)) = ? AND id ~ '^[0-9a-f]{8}-'", id.slice(0, 8).toLowerCase()))) return id;
@@ -404,8 +418,8 @@ export const feeKeys = (key: string) => [key, `gst-charge:${key}`];
 
 /** The card an artist saved for what they owe, if any. */
 export async function artistCard(expertId: string) {
-  const c = await one<{ stripe_customer_id: string | null; card_pm_id: string | null; card_brand: string | null; card_last4: string | null; card_exp: string | null; card_saved_at: string | null }>(
-    "SELECT stripe_customer_id, card_pm_id, card_brand, card_last4, card_exp, card_saved_at FROM expert_profiles WHERE user_id = ?",
+  const c = await one<{ stripe_customer_id: string | null; card_pm_id: string | null; card_brand: string | null; card_last4: string | null; card_exp: string | null; card_saved_at: string | null; debit_consent_version: string | null }>(
+    "SELECT stripe_customer_id, card_pm_id, card_brand, card_last4, card_exp, card_saved_at, debit_consent_version FROM expert_profiles WHERE user_id = ?",
     expertId,
   );
   return c?.card_pm_id && c.card_last4 ? c : null;
@@ -424,6 +438,26 @@ export function cardExpired(exp: string | null, now = new Date()) {
 export async function usableCard(expertId: string) {
   const c = await artistCard(expertId);
   return c && !cardExpired(c.card_exp) ? c : null;
+}
+
+/**
+ * Whether the artist's card on file may be charged for look spots and team checks: not one saved in the iPhone app under
+ * its shorter agreement until they agree to the website's (lib/legal.ts coversSpotsAndChecks; the user approved the card
+ * agreement proposal, 2026-12-29). True with no card: there's nothing to agree to.
+ */
+export async function cardCoversSpots(expertId: string) {
+  const c = await artistCard(expertId);
+  return !c || coversSpotsAndChecks(c.debit_consent_version);
+}
+
+/** Whether what the artist owes has a renewal of their look spots in it, still unpaid (lib/look-spots.ts renewalUnpaid). */
+export async function owesForSpots(expertId: string) {
+  const rows = await all<{ charge_key: string }>(
+    "SELECT charge_key FROM look_spots WHERE expert_id = ? AND status IN ('owed', 'lapsed') AND charge_key LIKE 'spots:%'",
+    expertId,
+  );
+  for (const r of rows) if (await chargeStillOwed(expertId, feeKeys(r.charge_key))) return true;
+  return false;
 }
 
 /**
@@ -502,12 +536,14 @@ async function payWithSavedCard(
 /**
  * How charging an artist's card for look spots went (chargeSpotsCard). total has the GST/HST and the card fee.
  * "unknown": Stripe's answer was lost; the payment stays pending until the scheduled jobs find out (settleCardCharges),
- * which then finish what it was for.
+ * which then finish what it was for. "no-agreement": a card saved in the iPhone app, not charged for look spots or a
+ * check until they agree to the website's card agreement (2026-12-29); nothing was charged or recorded.
  */
 export type SpotsCharge =
   | { kind: "paid"; paymentId: string; total: number; last4: string }
   | { kind: "declined"; paymentId: string; total: number; last4: string; why: string }
   | { kind: "unknown"; paymentId: string; total: number; last4: string }
+  | { kind: "no-agreement"; last4: string }
   | { kind: "no-card" };
 
 /**
@@ -525,6 +561,9 @@ export async function chargeSpotsCard(
   const kind = c.kind ?? "spots";
   const card = await usableCard(expertId);
   if (!card) return { kind: "no-card" };
+  // A card saved in the iPhone app, under its shorter agreement, isn't charged for look spots or a team check until they
+  // agree to the website's (lib/legal.ts coversSpotsAndChecks; the user approved the card agreement proposal, 2026-12-29).
+  if (!coversSpotsAndChecks(card.debit_consent_version)) return { kind: "no-agreement", last4: card.card_last4! };
   const taxCents = c.tax?.cents ?? 0;
   const before = c.cents + taxCents;
   const total = Math.max(c.total, withCardFee(before));
@@ -551,6 +590,7 @@ export type CardCharge =
   | { kind: "charged"; owed: number; total: number; last4: string }
   | { kind: "declined"; owed: number; total: number; last4: string; why: string }
   | { kind: "no-card"; owed: number }
+  | { kind: "no-agreement"; owed: number; last4: string }
   | { kind: "busy"; owed: number }
   | { kind: "small"; owed: number }
   | { kind: "none" };
@@ -579,6 +619,13 @@ export async function chargeArtistCard(expertId: string, opts: { quiet?: boolean
   if (!card) {
     const owed = await artistDebt(expertId);
     return owed > 0 ? { kind: "no-card", owed } : { kind: "none" };
+  }
+  // A renewal of their look spots in what they owe isn't charged to a card saved in the iPhone app under its shorter
+  // agreement until they agree to the website's (the user approved the card agreement proposal, 2026-12-29): it waits
+  // for that, or comes off their payouts, as a declined card's would.
+  if (!coversSpotsAndChecks(card.debit_consent_version) && (await owesForSpots(expertId))) {
+    const owed = await artistDebt(expertId);
+    if (owed > 0) return { kind: "no-agreement", owed, last4: card.card_last4! };
   }
   let busy = 0;
   let small = 0;
@@ -818,10 +865,12 @@ export async function createPayment(input: {
   // card processing on it too (money.splitFeesWithTax: the user, 2026-12-19, Blurbule doesn't pay it).
   const place = await learnerPlace(input.userId);
   const seller = await sellerTax(input.expertId);
+  // A tutorial's price is rounded up to the next whole dollar, as the app sells it (money.tutorialRates; the user,
+  // 2026-12-28); a live session's has a third added to the cent.
   const { fees, tax } = splitFeesWithTax(input.priceCents, (f) => {
     const t = learnerTax(place, seller, f, input.kind);
     return { cents: (t?.cents ?? 0) + (t?.ptaxCents ?? 0) + (t?.artistCents ?? 0), detail: t };
-  });
+  }, PROCESSOR, input.kind === "video" ? tutorialRates(input.priceCents) : FEE_RATES);
   // A registered artist's own GST/HST is added on top of the price (tax_artist_cents). It's theirs: their earning for the
   // sale is their share (expert_net_cents, before it) and it (markPaid).
   const artistTax = tax?.artistCents ?? 0;
@@ -878,14 +927,14 @@ export async function setLearnerPlace(
     }
   }
   await run("UPDATE users SET tax_country = ?, tax_province = ?, tax_postal_code = ? WHERE id = ?", place.country, place.province, place.postalCode, p.user_id);
-  // The fees on the price as it was when the checkout was made, not as it'd be today, with the card processing on the new
-  // taxes (createPayment).
+  // The fees on the price as it was when the checkout was made, at the rates it was made at (a checkout opened before the
+  // prices of 2026-12-24 keeps its own), not as it'd be today, with the card processing on the new taxes (createPayment).
   const where = { country: place.country, province: place.country === "CA" ? place.province : null };
   const seller = await sellerTax(p.expert_id);
   const { fees, tax } = splitFeesWithTax(p.price_cents, (f) => {
     const t = learnerTax(where, seller, f, p.kind === "live" ? "live" : "video");
     return { cents: (t?.cents ?? 0) + (t?.ptaxCents ?? 0) + (t?.artistCents ?? 0), detail: t };
-  });
+  }, undefined, paidRates(p));
   // A registered artist's own GST/HST, on top of the price (createPayment).
   const artistTax = tax?.artistCents ?? 0;
   // GST/HST and the province's own tax, together (createPayment).
@@ -984,6 +1033,7 @@ const checkedLooks = async (refId: string) => {
 export async function describePayment(p: Payment) {
   if (p.kind === "settle") return "What you owe Blurbule";
   if (p.kind === "spots") return "Look spots";
+  if (p.kind === "room") return "Look spots in the Blurbule app";
   if (p.kind === "check") return `Our check of ${await checkedLooks(p.ref_id)}`;
   // The look's name as it was at checkout (lib/snapshots.ts), else as it is now.
   const kept = p.snapshot_id ? (await one<{ title: string }>("SELECT title FROM look_snapshots WHERE id = ?", p.snapshot_id))?.title : undefined;
@@ -1001,6 +1051,7 @@ export async function describePayment(p: Payment) {
 export async function paymentWords(p: Pick<Payment, "kind" | "ref_id" | "snapshot_id">) {
   if (p.kind === "settle") return "what you owed Blurbule";
   if (p.kind === "spots") return "your look spots";
+  if (p.kind === "room") return "your look spots in the Blurbule app";
   if (p.kind === "check") return `our check of ${await checkedLooks(p.ref_id)}`;
   const kept = p.snapshot_id ? (await one<{ title: string }>("SELECT title FROM look_snapshots WHERE id = ?", p.snapshot_id))?.title : undefined;
   const title =
@@ -1131,6 +1182,8 @@ export async function stripeClientSecret(paymentId: string, origin: string): Pro
           return null;
         })
       : null;
+  // What they bought at the price they were shown, then the card fee (money.itemised): what they owe, for a settlement.
+  const sold = itemised(payment);
   const session = await stripe.checkout.sessions.create({
     mode: "payment",
     ui_mode: "embedded_page",
@@ -1148,15 +1201,15 @@ export async function stripeClientSecret(paymentId: string, origin: string): Pro
     ...(payment.kind === "live" ? { expires_at: Math.floor(Date.now() / 1000) + 31 * 60 } : {}),
     // The same lines as the checkout page: the price, then the fees, adding up to the total.
     line_items: [
-      { quantity: 1, price_data: { currency: "usd", unit_amount: payment.price_cents, product_data: { name: await describePayment(payment) } } },
-      ...(payment.total_cents - payment.tax_cents - payment.tax_artist_cents > payment.price_cents
+      { quantity: 1, price_data: { currency: "usd", unit_amount: sold.itemCents, product_data: { name: await describePayment(payment) } } },
+      ...(sold.feeCents > 0
         ? [
             {
               quantity: 1,
               price_data: {
                 currency: "usd",
-                unit_amount: payment.total_cents - payment.tax_cents - payment.tax_artist_cents - payment.price_cents,
-                product_data: { name: payment.kind === "settle" ? "Card processing fee" : "Platform and processing fees" },
+                unit_amount: sold.feeCents,
+                product_data: { name: payment.kind === "settle" ? "Card processing fee" : sold.feeLabel },
               },
             },
           ]
@@ -1724,7 +1777,16 @@ export type RefundFault = "artist" | "learner" | "blurbule" | "nobody";
  * (the user, 2026-12-15: "make sure every transaction has the order number/transaction number recorded"); null in
  * test mode, where no money moves.
  */
-async function refundAtStripe(p: Payment, cents: number, key: string, again = false): Promise<string | null> {
+/** Why our team can't refund a tutorial bought in the iPhone app. */
+export const APPLE_REFUND_WORDS =
+  "This was bought in the iPhone app, so only Apple can refund it: ask the learner to request a refund at reportaproblem.apple.com. If Apple refunds it, it leaves their library and the artist isn’t paid for it.";
+
+async function refundAtStripe(p: Payment, cents: number, key: string, again = false, byApple = false): Promise<string | null> {
+  // Bought in the iPhone app: Apple refunds it itself, and tells us (app-tutorials.appleRefunded); nothing else can.
+  if (p.provider === "apple") {
+    if (!byApple) throw new Error(APPLE_REFUND_WORDS);
+    return null;
+  }
   if (p.provider === "stripe" && p.provider_ref?.startsWith("pi:")) {
     if (!stripe) throw new Error("Stripe isn't set up here.");
     const intentId = p.provider_ref.slice(3);
@@ -1773,7 +1835,7 @@ export const REFUND_BLOCKED_SQL = (paymentCol: string) =>
 export async function refundPayment(
   paymentId: string,
   reason: string,
-  opts: { amountCents?: number; memo?: string; fault?: RefundFault; mail?: RefundMail } = {},
+  opts: { amountCents?: number; memo?: string; fault?: RefundFault; mail?: RefundMail; byApple?: boolean } = {},
 ): Promise<"done" | "owed" | "none"> {
   const p = await getPayment(paymentId);
   if (!p || p.status !== "paid") {
@@ -1802,7 +1864,7 @@ export async function refundPayment(
   let stripeRef: string | null = null;
   if (cents > 0) {
     try {
-      stripeRef = await refundAtStripe(p, cents, `refund-${p.id}-${p.refunded_cents}-${cents}`, owed.attempts > 0);
+      stripeRef = await refundAtStripe(p, cents, `refund-${p.id}-${p.refunded_cents}-${cents}`, owed.attempts > 0, opts.byApple);
     } catch (err) {
       await refundFailed(p, cents, reason, err);
       return "owed";
@@ -2068,6 +2130,8 @@ export async function staffRefund(
 ): Promise<{ ok: true; cents: number } | { error: string }> {
   let p = await getPayment(paymentId);
   if (!p || p.status !== "paid" || p.kind === "settle") return { error: "This payment can’t be refunded: it isn’t a completed sale." };
+  // Bought in the iPhone app: Apple took the money, and only Apple can give it back (lib/app-tutorials.ts).
+  if (p.provider === "apple") return { error: APPLE_REFUND_WORDS };
   const left = p.total_cents - p.refunded_cents;
   const cents = Math.round(input.amountCents);
   if (!(cents > 0) || cents > left) return { error: `Enter an amount from $0.01 to ${formatUsd(left)}, what’s left to refund.` };

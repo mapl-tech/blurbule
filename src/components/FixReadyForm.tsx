@@ -2,6 +2,7 @@
 
 import { useActionForm } from "./useActionForm";
 import { sayFixed, type FixState } from "@/app/actions/fixes";
+import { FIX_READY_WORDS as W } from "@/lib/look-editor-words";
 
 /** "It's fixed": the artist tells our team a tutorial they were asked to fix is ready to check (lib/fixes.ts). */
 export function FixReadyForm({ lookId }: { lookId: string }) {
@@ -9,7 +10,7 @@ export function FixReadyForm({ lookId }: { lookId: string }) {
   if (state?.ok) {
     return (
       <p className="notice notice-success mt-5" role="status">
-        Thanks. Our team will check it and let you know.
+        {W.thanks}
       </p>
     );
   }
@@ -17,12 +18,12 @@ export function FixReadyForm({ lookId }: { lookId: string }) {
     <form onSubmit={onSubmit} className="mt-5 flex flex-col gap-4" noValidate>
       <div>
         <label htmlFor="fix-note" className="field-label">
-          Anything to tell our team? (optional)
+          {W.note}
         </label>
         <p id="fix-note-hint" className="field-hint !mt-0 mb-2">
-          If it didn’t need a new video, tell us why.
+          {W.noteHint}
         </p>
-        <textarea id="fix-note" name="note" rows={3} maxLength={600} className="input" aria-describedby="fix-note-hint" />
+        <textarea id="fix-note" name="note" rows={3} maxLength={W.noteMax} className="input" aria-describedby="fix-note-hint" />
       </div>
       {state?.error && (
         <p className="notice notice-error" role="alert">
@@ -30,7 +31,7 @@ export function FixReadyForm({ lookId }: { lookId: string }) {
         </p>
       )}
       <button className="btn btn-primary self-start" disabled={pending}>
-        {pending ? "Sending…" : "Tell us it’s fixed"}
+        {pending ? W.sending : W.send}
       </button>
     </form>
   );

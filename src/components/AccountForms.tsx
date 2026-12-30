@@ -5,11 +5,14 @@ import { useEffect, useRef, useState } from "react";
 import { useActionForm } from "./useActionForm";
 import { Field, NameFields, NewPasswordField } from "./AuthForms";
 import { GoogleButton } from "./GoogleButton";
+import { AppleButton } from "./AppleButton";
+import { signInWith } from "@/lib/sign-in-words";
 import { formatUsd } from "@/lib/money";
 import {
   changeEmail,
   changePassword,
   deleteAccount,
+  disconnectApple,
   disconnectGoogle,
   requestPasswordReset,
   resendVerification,
@@ -148,22 +151,39 @@ export function NamesForm({ first, last, role }: { first: string; last: string; 
 }
 
 /**
- * How someone proves it's them before a change: their password, or with no password (they signed up with Google), a
- * check with Google first ("google"), which then counts for a few minutes ("confirmed").
+ * How someone proves it's them before a change: their password, or with no password (they signed up with Apple or
+ * Google), a check with Apple or Google first ("check"), which then counts for a few minutes ("confirmed").
  */
-export type Identity = "password" | "google" | "confirmed";
+export type Identity = "password" | "check" | "confirmed";
 
-/** Before a change, for someone who logs in with Google only: the way to confirm it's them. */
-function ConfirmWithGoogle({ href, what }: { href: string; what: string }) {
+/** The buttons that start that check: one for each way the account logs in (Apple, Google), with its address. */
+export type SignInChecks = { apple?: string; google?: string };
+
+/**
+ * Before a change, for someone who logs in with Apple or Google only: the way to confirm it's them, with whichever
+ * they use. The buttons share a width: the wider one's.
+ */
+function ConfirmItsYou({ checks, what }: { checks: SignInChecks; what: string }) {
+  const ways = { apple: !!checks.apple, google: !!checks.google };
+  // Signing in with neither, and no password, can't happen (disconnecting needs a password); the way out is still shown.
+  if (!ways.apple && !ways.google) return <p className="text-small text-ink-2">To {what}, first choose a password above.</p>;
+  const by = signInWith(ways);
   return (
     <div className="flex w-full flex-col items-start gap-4">
-      <p className="text-small text-ink-2">You log in with Google, so to {what}, confirm it’s you with Google first.</p>
-      <GoogleButton href={href} className="sm:w-auto" />
+      <p className="text-small text-ink-2">
+        {ways.apple && ways.google
+          ? `You log in with Apple and Google, so to ${what}, confirm it’s you with either one first.`
+          : `You log in with ${by}, so to ${what}, confirm it’s you with ${by} first.`}
+      </p>
+      <div className="flex w-full flex-col gap-3 sm:w-auto">
+        {checks.apple && <AppleButton href={checks.apple} />}
+        {checks.google && <GoogleButton href={checks.google} />}
+      </div>
     </div>
   );
 }
 
-/** After the check with Google: how long it counts for. */
+/** After the check with Apple or Google: how long it counts for. */
 function Confirmed({ minutes }: { minutes: number }) {
   return (
     <p className="notice notice-success w-full" role="status">
@@ -172,10 +192,12 @@ function Confirmed({ minutes }: { minutes: number }) {
   );
 }
 
-export function EmailForm({ identity = "password", confirmHref = "", minutes = 10 }: { identity?: Identity; confirmHref?: string; minutes?: number }) {
+export function EmailForm({ identity = "password", checks = {}, minutes = 10 }: { identity?: Identity; checks?: SignInChecks; minutes?: number }) {
   const [state, action, pending] = useActionForm<AccountState, FormData>(changeEmail, undefined);
   const fe = state?.fieldErrors ?? {};
-  if (identity === "google") return <ConfirmWithGoogle href={confirmHref} what="change your email address" />;
+  // Once a change is on its way, its "Almost done" stays: the check it used is spent, so the page, refreshed, asks for a
+  // new one only for the next change.
+  if (identity === "check") return state?.ok ? <Outcome state={state} /> : <ConfirmItsYou checks={checks} what="change your email address" />;
   return (
     <form onSubmit={action} className="flex flex-col items-start gap-5" noValidate>
       {identity === "confirmed" && !state?.ok && <Confirmed minutes={minutes} />}
@@ -220,9 +242,9 @@ export type DeleteOption = { choice: "learner" | "artist" | "account"; title: st
 export type DeleteBlocker = { text: string; href?: string; linkText?: string; settle?: { owed: number; total: number; tax: number }; giveUp?: { cents: number; fee: number } };
 
 const DELETE_WORDS = {
-  learner: { tick: "I understand my learner profile and everything in it will be deleted, and this can’t be undone.", button: "Delete my learner profile", google: "delete your learner profile" },
-  artist: { tick: "I understand my artist profile will be deleted, and this can’t be undone.", button: "Delete my artist profile", google: "delete your artist profile" },
-  account: { tick: "I understand my account and everything in it will be deleted, and this can’t be undone.", button: "Delete my account", google: "delete your account" },
+  learner: { tick: "I understand my learner profile and everything in it will be deleted, and this can’t be undone.", button: "Delete my learner profile", what: "delete your learner profile" },
+  artist: { tick: "I understand my artist profile will be deleted, and this can’t be undone.", button: "Delete my artist profile", what: "delete your artist profile" },
+  account: { tick: "I understand my account and everything in it will be deleted, and this can’t be undone.", button: "Delete my account", what: "delete your account" },
 } as const;
 
 /**
@@ -233,14 +255,14 @@ export function DeleteAccountForm({
   options,
   blockers,
   identity = "password",
-  confirmHref = "",
+  checks = {},
   minutes = 10,
   settleAction,
 }: {
   options: DeleteOption[];
   blockers: Record<string, DeleteBlocker[]>;
   identity?: Identity;
-  confirmHref?: string;
+  checks?: SignInChecks;
   minutes?: number;
   settleAction: () => Promise<void>;
 }) {
@@ -296,7 +318,7 @@ export function DeleteAccountForm({
 
       {todo.length > 0 ? (
         <div className="notice notice-warn w-full" role="note" aria-live="polite">
-          <p className="font-semibold text-ink">Before you can {words.google}:</p>
+          <p className="font-semibold text-ink">Before you can {words.what}:</p>
           <ul className="mt-3 flex list-disc flex-col gap-3 pl-5">
             {[...todo, ...(giveUp ? [giveUp] : [])].map((b) => (
               <li key={b.text}>
@@ -322,8 +344,8 @@ export function DeleteAccountForm({
             ))}
           </ul>
         </div>
-      ) : identity === "google" ? (
-        <ConfirmWithGoogle href={confirmHref} what={words.google} />
+      ) : identity === "check" ? (
+        <ConfirmItsYou checks={checks} what={words.what} />
       ) : (
         <form onSubmit={action} className="flex w-full flex-col items-start gap-5" noValidate>
           <input type="hidden" name="what" value={choice} />
@@ -386,7 +408,7 @@ export function DeleteAccountForm({
   );
 }
 
-/** For someone who signed up with Google: emails them the link to choose a password, to log in with their email too. */
+/** For someone who signed up with Apple or Google: emails them the link to choose a password, to log in with their email too. */
 export function SetPasswordForm() {
   const [state, action, pending] = useActionForm<AccountState, FormData>(sendPasswordSetupLink, undefined);
   return (
@@ -401,9 +423,9 @@ export function SetPasswordForm() {
   );
 }
 
-/** Disconnects Google, asking for the password they'll log in with instead. */
-export function DisconnectGoogleForm({ email }: { email: string }) {
-  const [state, action, pending] = useActionForm<AccountState, FormData>(disconnectGoogle, undefined);
+/** Disconnects Apple or Google, asking for the password they'll log in with instead. */
+export function DisconnectForm({ provider, email }: { provider: "apple" | "google"; email: string }) {
+  const [state, action, pending] = useActionForm<AccountState, FormData>(provider === "apple" ? disconnectApple : disconnectGoogle, undefined);
   const fe = state?.fieldErrors ?? {};
   if (state?.ok) return <Outcome state={state} />;
   return (
@@ -414,7 +436,7 @@ export function DisconnectGoogleForm({ email }: { email: string }) {
       </div>
       <Outcome state={state} />
       <button className="btn btn-secondary" disabled={pending}>
-        {pending ? "Disconnecting…" : "Disconnect Google"}
+        {pending ? "Disconnecting…" : provider === "apple" ? "Disconnect Apple" : "Disconnect Google"}
       </button>
     </form>
   );

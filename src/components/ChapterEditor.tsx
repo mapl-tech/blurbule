@@ -6,6 +6,7 @@ import { useEditChecklist } from "./EditChecklist";
 import { noteVideoLength, saveChapters, type FormState } from "@/app/actions/studio";
 import { CHAPTER_TITLE_MAX, MIN_CHAPTER_GAP, parseVideoTime, videoTime } from "@/lib/video";
 import { StoredVideo } from "./StoredVideo";
+import { CHAPTER_WORDS as CW } from "@/lib/look-editor-words";
 
 type Saved = { id: string; start_sec: number; title: string };
 type Row = { key: number; id?: string; start: number; time: string; title: string };
@@ -24,6 +25,7 @@ const sig = (list: { start: number; title: string }[]) => JSON.stringify(list.ma
  */
 export function ChapterEditor({
   lookId,
+  base,
   videoUrl,
   hls,
   chapters,
@@ -32,6 +34,8 @@ export function ChapterEditor({
   children,
 }: {
   lookId: string;
+  /** The timestamps and their video as this page opened them, as a code (lib/studio.ts chaptersBase). */
+  base: string;
   videoUrl: string;
   /** The video is ready to watch as short pieces (StoredVideo). */
   hls: boolean;
@@ -55,17 +59,29 @@ export function ChapterEditor({
 
   const savedSig = useMemo(() => sig(chapters.map((c) => ({ start: c.start_sec, title: c.title }))), [chapters]);
   const dirty = sig(rows) !== savedSig;
-  // After a save the page sends the chapters back with their ids: take them, unless there are edits in progress.
+  // After a save the page sends the chapters back with their ids: take them, unless there are edits in progress. The code
+  // sent with a save is that of the timestamps shown: kept while edits are in progress, so a save over a change made
+  // elsewhere is refused rather than putting the old ones back (actions/studio.ts saveChapters).
   const [shownSig, setShownSig] = useState(savedSig);
+  const [shownBase, setShownBase] = useState(base);
   if (savedSig !== shownSig) {
     setShownSig(savedSig);
-    if (!dirty) setRows(toRows(chapters));
+    if (!dirty) {
+      setRows(toRows(chapters));
+      setShownBase(base);
+    }
   }
 
   const action = useMemo(() => saveChapters.bind(null, lookId), [lookId]);
   // On a tutorial on sale, the checklist comes first (EditChecklist.tsx).
   const ask = useEditChecklist();
-  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask("Save timestamps")));
+  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask(CW.save)));
+  // Each save hands back the code of what it saved.
+  const [answer, setAnswer] = useState(state);
+  if (state !== answer) {
+    setAnswer(state);
+    if (state?.ok && state.base) setShownBase(state.base);
+  }
 
   // A chapter just added gets the cursor in its name.
   useEffect(() => {
@@ -124,7 +140,7 @@ export function ChapterEditor({
     setErrors((prev) => {
       const out = check(next, false);
       // A name already asked for stays asked for until it's written.
-      for (const r of next) if (!out[r.key] && prev[r.key] && !r.title.trim()) out[r.key] = "Name this step.";
+      for (const r of next) if (!out[r.key] && prev[r.key] && !r.title.trim()) out[r.key] = CW.errors.name;
       return out;
     });
   }
@@ -140,11 +156,11 @@ export function ChapterEditor({
     const out: Record<number, string> = {};
     list.forEach((r, i) => {
       const s = parseVideoTime(r.time);
-      if (s == null) out[r.key] = "Write the time as minutes and seconds, like 4:05.";
-      else if (duration && s >= duration) out[r.key] = `The video ends at ${videoTime(duration)}, so this step has to start before then.`;
+      if (s == null) out[r.key] = CW.errors.time;
+      else if (duration && s >= duration) out[r.key] = CW.errors.pastEnd(videoTime(duration));
       else if (i > 0 && s - list[i - 1].start < MIN_CHAPTER_GAP)
-        out[r.key] = `This starts less than ${MIN_CHAPTER_GAP} seconds after the step before. Steps need to be at least ${MIN_CHAPTER_GAP} seconds apart.`;
-      else if (names && !r.title.trim()) out[r.key] = "Name this step.";
+        out[r.key] = CW.errors.tooClose(MIN_CHAPTER_GAP);
+      else if (names && !r.title.trim()) out[r.key] = CW.errors.name;
     });
     return out;
   }
@@ -176,17 +192,12 @@ export function ChapterEditor({
       </div>
 
       <div>
-        <h3 className="text-title font-semibold text-ink">Timestamps</h3>
-        <p className="mt-1 max-w-[40rem] text-small text-ink-2">
-          Optional. Add a timestamp for each step so learners can skip straight to the good part. Play the video, pause where
-          a step begins, and add one there.
-        </p>
+        <h3 className="text-title font-semibold text-ink">{CW.title}</h3>
+        <p className="mt-1 max-w-[40rem] text-small text-ink-2">{CW.hint}</p>
         {toCheck && (
           <div id="chapters-check" className="notice notice-warn mt-4 max-w-[40rem] scroll-mt-24" role="note">
-            <p className="font-semibold">Check your timestamps against your new video</p>
-            <p className="mt-1">
-              They were made for your last video, so learners don’t see them until you’ve checked each one and saved them.
-            </p>
+            <p className="font-semibold">{CW.check.title}</p>
+            <p className="mt-1">{CW.check.body}</p>
           </div>
         )}
 
@@ -213,6 +224,7 @@ export function ChapterEditor({
           data-dirty={dirty ? "" : undefined}
         >
           <input type="hidden" name="chapters" />
+          <input type="hidden" name="base" value={shownBase} />
           <input type="hidden" name="seconds" value={duration ? Math.round(duration) : ""} />
           {rows.length > 0 && (
             <ol role="list" className="border-y border-line">
@@ -224,7 +236,7 @@ export function ChapterEditor({
                     <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] items-end gap-3">
                       <div>
                         <label htmlFor={`chapter-time-${r.key}`} className="field-label">
-                          Starts at
+                          {CW.startsAt}
                         </label>
                         <input
                           id={`chapter-time-${r.key}`}
@@ -243,13 +255,13 @@ export function ChapterEditor({
                       <div>
                         <div className="flex items-baseline justify-between gap-3">
                           <label htmlFor={`chapter-title-${r.key}`} className="field-label">
-                            Step {i + 1}
-                            {current && <span className="ml-2 font-normal text-rose-700">Playing</span>}
+                            {CW.step(i + 1)}
+                            {current && <span className="ml-2 font-normal text-rose-700">{CW.playing}</span>}
                           </label>
                           {/* The count shows near the limit, so the box never just stops taking letters unexplained. */}
                           {r.title.length >= CHAPTER_TITLE_MAX - 10 && (
                             <span id={`chapter-count-${r.key}`} className={`shrink-0 text-label tabular-nums ${r.title.length >= CHAPTER_TITLE_MAX ? "font-semibold text-rose-800" : "text-ink-2"}`}>
-                              {r.title.length} of {CHAPTER_TITLE_MAX}
+                              {CW.count(r.title.length, CHAPTER_TITLE_MAX)}
                             </span>
                           )}
                         </div>
@@ -258,7 +270,7 @@ export function ChapterEditor({
                           value={r.title}
                           maxLength={CHAPTER_TITLE_MAX}
                           onChange={(e) => update(r.key, { title: e.target.value })}
-                          placeholder={i === 0 ? "e.g. Prep the skin" : "e.g. Blend the crease"}
+                          placeholder={CW.placeholder(i === 0)}
                           className="input"
                           aria-describedby={[err && `chapter-err-${r.key}`, r.title.length >= CHAPTER_TITLE_MAX - 10 && `chapter-count-${r.key}`].filter(Boolean).join(" ") || undefined}
                           aria-invalid={!!err}
@@ -267,7 +279,7 @@ export function ChapterEditor({
                     </div>
                     {i === 0 && (
                       <p id={`chapter-first-${r.key}`} className="text-label text-ink-2">
-                        The first step always starts at 0:00.
+                        {CW.first}
                       </p>
                     )}
                     {err && (
@@ -276,17 +288,17 @@ export function ChapterEditor({
                       </p>
                     )}
                     <div className="-ml-3.5 flex flex-wrap gap-1">
-                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => play(r.start)} aria-label={`Play step ${i + 1} from ${r.time}`}>
-                        Play from here
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => play(r.start)} aria-label={CW.playLabel(i + 1, r.time)}>
+                        {CW.playFrom}
                       </button>
                       {i > 0 && (
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
                           onClick={() => setRows((rs) => sorted(rs.map((x) => (x.key === r.key ? { ...x, start: at, time: videoTime(at) } : x))))}
-                          aria-label={`Start step ${i + 1} at ${videoTime(at)} instead`}
+                          aria-label={CW.startAtLabel(i + 1, videoTime(at))}
                         >
-                          Start at {videoTime(at)}
+                          {CW.startAt(videoTime(at))}
                         </button>
                       )}
                       {(i > 0 || rows.length === 1) && (
@@ -294,9 +306,9 @@ export function ChapterEditor({
                           type="button"
                           className="btn btn-ghost btn-sm text-danger"
                           onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}
-                          aria-label={`Remove step ${i + 1}`}
+                          aria-label={CW.removeLabel(i + 1)}
                         >
-                          Remove
+                          {CW.remove}
                         </button>
                       )}
                     </div>
@@ -308,11 +320,11 @@ export function ChapterEditor({
 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-3">
             <button type="button" className="btn btn-secondary" onClick={add}>
-              {rows.length ? `Add a timestamp at ${videoTime(at)}` : "Add the first timestamp"}
+              {CW.add(rows.length ? videoTime(at) : null)}
             </button>
             {(dirty || chapters.length > 0) && (
               <button className="btn btn-primary" disabled={pending || (!dirty && !toCheck)}>
-                {pending ? "Saving…" : "Save timestamps"}
+                {pending ? CW.saving : CW.save}
               </button>
             )}
             {dirty && chapters.length > 0 && (
@@ -324,7 +336,7 @@ export function ChapterEditor({
                   setErrors({});
                 }}
               >
-                Undo changes
+                {CW.undo}
               </button>
             )}
           </div>

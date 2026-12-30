@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { requireUser } from "@/lib/auth";
+import { openedByApp, requireUser } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { getFaceProfile, pickedArtists, toMatchProfile } from "@/lib/queries";
 import { EmptyState, PageSkeleton } from "@/components/ui";
@@ -12,6 +12,8 @@ export const metadata = { title: "Saved artists" };
 
 async function Saved({ searchParams }: { searchParams: PageProps<"/saved">["searchParams"] }) {
   const user = await requireUser(["learner"], "/saved");
+  // Opened from the iPhone app: the person is in the app already, so no offer to add the site to the home screen.
+  const inApp = await openedByApp();
   const view = (await searchParams).view === "passed" ? "passed" : "saved";
   const profile = await getFaceProfile(user.id, "learner");
   const artists = await pickedArtists(profile ? toMatchProfile(profile) : null, user.id, view);
@@ -31,7 +33,7 @@ async function Saved({ searchParams }: { searchParams: PageProps<"/saved">["sear
         <p className="lede mt-4">
           {view === "saved"
             ? `Your makeup crushes${profile ? ", closest match first" : ""}. Open one to see their looks.`
-            : "Swiped too fast? Save them here, or put them back in your deck to decide again."}
+            : "Swiped too fast? Save them here."}
         </p>
       </header>
 
@@ -68,7 +70,7 @@ async function Saved({ searchParams }: { searchParams: PageProps<"/saved">["sear
         />
       </div>
 
-      <InstallApp className="mt-16" />
+      {!inApp && <InstallApp className="mt-16" />}
     </div>
   );
 }

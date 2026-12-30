@@ -477,6 +477,8 @@ function cardWords(c: CardCharge, thisOne: number) {
       return `We tried your card ending ${c.last4}, but ${declineWords(c.why)}, so ${allOwed(c.owed, thisOne, true)} will come off your next payouts. If you update your card on the Payouts page, we’ll charge it then.`;
     case "no-card":
       return `You haven’t saved a card, so ${allOwed(c.owed, thisOne, true)} will come off your next payouts.`;
+    case "no-agreement":
+      return `Your card ending ${c.last4} was saved in the Blurbule app, where it’s only for what you owe, and what you owe includes your look spots, so ${allOwed(c.owed, thisOne, true)} will come off your next payouts. To pay it now, agree to use your card for look spots on your Looks page.`;
     case "busy":
       return "It’s being charged to your card now.";
     default:
@@ -493,6 +495,8 @@ function teamCardWords(c: CardCharge, thisOne: number) {
       return `Their card ending ${c.last4} was declined, so ${allOwed(c.owed, thisOne, false)} comes off their next payouts.`;
     case "no-card":
       return `They have no card saved, so ${allOwed(c.owed, thisOne, false)} comes off their next payouts.`;
+    case "no-agreement":
+      return `Their card ending ${c.last4} was saved in the app, whose agreement doesn’t cover the look spots they owe, so ${allOwed(c.owed, thisOne, false)} comes off their next payouts until they agree to the website’s.`;
     case "busy":
       return "A charge to their card was already going through.";
     default:

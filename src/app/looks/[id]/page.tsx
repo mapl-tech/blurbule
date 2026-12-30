@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 import { notFound } from "next/navigation";
 import { after } from "next/server";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, IN_APP_BUY, openedByApp } from "@/lib/auth";
 import { canSeeLookPage } from "@/lib/face-gate";
 import { FaceGate } from "@/components/FaceGate";
 import { one, run, nowIso, parseJson } from "@/lib/db";
@@ -23,7 +23,7 @@ import { knownUndertone, lidPhrase, matchScore, shadesName, toShades, type Parti
 import { mediaUrl } from "@/lib/media";
 import { videoSource, type VideoSource } from "@/lib/files";
 import { aPercent, cap } from "@/lib/text";
-import { formatUsd, splitFees } from "@/lib/money";
+import { formatUsd, splitFees, tutorialFees } from "@/lib/money";
 import { buyLook } from "@/app/actions/commerce";
 import { staleProductIds, verifyStoredProduct } from "@/lib/affiliate";
 import { AngleViewer } from "@/components/AngleViewer";
@@ -62,7 +62,9 @@ export async function generateMetadata({ params }: PageProps<"/looks/[id]">) {
 }
 
 /** Beside every price learners see (the user, 2026-12-17): what it covers, and what checkout may add. */
-const PRICE_NOTE = "Includes all platform and processing fees. Any applicable taxes are added at checkout.";
+// The price shown is the artist's price with a third added, a tutorial's rounded up to the next whole dollar (money.ts); the
+// card fee and taxes come at checkout (the user, 2026-12-24 and 2026-12-28).
+const PRICE_NOTE = "The card processing fee and any applicable taxes are added at checkout.";
 
 /** What a live session gives, as it's built: the products once it's over (sessions/[id]), and the replay. */
 
@@ -82,6 +84,9 @@ async function LookDetail({
   const { id } = await params;
   const sp = await searchParams;
   const viewer = await getCurrentUser();
+  // Whether the page was opened inside the iPhone app, read here with the rest of the request: read after the queries
+  // below, it could come after the page was sent (a visitor who has already left), where Next.js refuses it.
+  const openedInApp = !!viewer && (await openedByApp());
   // Suspended by our team (lib/admin-moderate.ts): they can watch what they bought, not buy more.
   const suspended = viewer ? await suspendedNote(viewer.id) : null;
   const look = await getLook(id);
@@ -148,7 +153,7 @@ async function LookDetail({
   // here once they're confirmed even if the artist doesn't come back to the studio.
   const stale = look.status === "published" ? await staleProductIds(look.id) : [];
   if (stale.length) after(async () => { for (const pid of stale) await verifyStoredProduct(pid); });
-  const fees = splitFees(look.price_cents);
+  const fees = tutorialFees(look.price_cents);
   // Taught as a video tutorial, live, or both (the user, 2026-12-12). A tutorial needs its video to be sold.
   const tutorialOn = !!look.sell_tutorial && !!look.video_file;
   // Shown as a tutorial: on sale as one, or bought. Buyers keep the video and their checklist even if the artist stops
@@ -162,6 +167,8 @@ async function LookDetail({
   const canBook = !!live && !isOwner && (!viewer || viewer.learns);
   // Learners and visitors buy; an artist who doesn't learn can't (their own looks are already open to them).
   const canBuy = tutorialOn && !unlocked && !paused && !hidden && (!viewer || viewer.learns);
+  // Opened inside the iPhone app: the tutorial is bought through Apple there, never with a card here (auth.openedByApp).
+  const inApp = canBuy && openedInApp;
   // A learner pays once their email is confirmed; until then the card says so and offers the link again.
   const needsEmail = canBuy && !!viewer && !viewer.email_verified_at;
 
@@ -414,9 +421,10 @@ async function LookDetail({
                 <LookKindChip kind={look.kind} />
               </p>
               <p className="mt-2.5 text-small text-ink-2">{inside}</p>
-              {/* The all-in price: what the learner pays, with only taxes, if any, added at checkout (lib/sales-tax.ts). */}
+              {/* The price the learner sees, the same as the app's: their half of the card processing fee and any taxes
+                  are added at checkout, each its own line (lib/money.ts, lib/sales-tax.ts). */}
               <div className="mt-5 border-t border-line pt-5">
-                <p className="display text-[44px] leading-none text-ink tabular-nums">{formatUsd(fees.totalCents)}</p>
+                <p className="display text-[44px] leading-none text-ink tabular-nums">{formatUsd(fees.shownCents)}</p>
                 <p className="mt-2 text-small text-ink-2">{PRICE_NOTE}</p>
               </div>
               {needsEmail ? (
@@ -428,6 +436,8 @@ async function LookDetail({
                 </div>
               ) : suspended ? (
                 <p className="notice notice-info mt-5">{suspended}</p>
+              ) : canBuy && inApp ? (
+                <p className="notice notice-info mt-5">{IN_APP_BUY}</p>
               ) : canBuy ? (
                 <form action={buyLook.bind(null, look.id)} className="mt-5">
                   {viewer && (
@@ -444,7 +454,7 @@ async function LookDetail({
                     </p>
                   )}
                   <button id="buy-cta" className="btn btn-primary btn-lg w-full">
-                    {viewer ? `Unlock for ${formatUsd(fees.totalCents)}` : "Log in to unlock"}
+                    {viewer ? `Unlock for ${formatUsd(fees.shownCents)}` : "Log in to unlock"}
                   </button>
                   <p className="mt-3 text-center text-label text-ink-2">
                     {viewer
@@ -491,7 +501,7 @@ async function LookDetail({
               </p>
               <TickList items={LIVE_GIVES} className="mt-4 gap-4 rounded-[16px] bg-paper-2 p-4" />
               <div className="mt-5 border-t border-line pt-5">
-                <p className="display text-[44px] leading-none text-ink tabular-nums">{formatUsd(splitFees(live.live_price_cents).totalCents)}</p>
+                <p className="display text-[44px] leading-none text-ink tabular-nums">{formatUsd(splitFees(live.live_price_cents).shownCents)}</p>
                 <p className="mt-2 text-small text-ink-2">Live session, {lengthWords(live.live_minutes)}</p>
                 <p className="mt-1 text-small text-ink-2">{PRICE_NOTE}</p>
               </div>
@@ -563,16 +573,16 @@ async function LookDetail({
 
       {!tutorialShown && canBook && (
         <StickyAction watch="live-cta">
-          <p className="text-[20px] leading-tight font-semibold text-ink tabular-nums">{formatUsd(splitFees(live!.live_price_cents).totalCents)}</p>
+          <p className="text-[20px] leading-tight font-semibold text-ink tabular-nums">{formatUsd(splitFees(live!.live_price_cents).shownCents)}</p>
           <Link href={`/experts/${look.expert_id}/book?look=${look.id}`} className="btn btn-primary">
             {viewer ? "Choose a time" : "Log in to book"}
           </Link>
         </StickyAction>
       )}
 
-      {canBuy && !needsEmail && (
+      {canBuy && !needsEmail && !inApp && (
         <StickyAction watch="buy-cta">
-          <p className="text-[20px] leading-tight font-semibold text-ink tabular-nums">{formatUsd(fees.totalCents)}</p>
+          <p className="text-[20px] leading-tight font-semibold text-ink tabular-nums">{formatUsd(fees.shownCents)}</p>
           {viewer ? (
             // Slides to the buy card, where the box about starting straight away is ticked before paying.
             <a href="#buy-h" className="btn btn-primary">

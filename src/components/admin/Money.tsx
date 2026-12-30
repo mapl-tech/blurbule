@@ -12,7 +12,7 @@ import { accountProblem, payoutAccount } from "@/lib/payout-account";
 import { isCurrentTaxForm, taxProfile } from "@/lib/tax";
 import { FIX_HOURS } from "@/lib/booking-rules";
 import { askDisputeFix, checkFix, refundByHand, ruleArtistInvolved, ruleOnDispute } from "@/app/actions/admin";
-import { chargeCardAgain, clearArtistDebt, remindArtistToPay, remindLearnerToPay, writeOffLearnerCharge } from "@/app/actions/admin-money";
+import { chargeCardAgain, clearArtistDebt, markApplePaid, remindArtistToPay, remindLearnerToPay, writeOffLearnerCharge } from "@/app/actions/admin-money";
 import { ActionForm } from "./MoneyForms";
 import { DateTile, Pills, TABLE_ROW, TableCard } from "./Dash";
 import { Countdown } from "@/components/Countdown";
@@ -462,7 +462,13 @@ const CHIP = "max-w-full rounded-full px-2.5 py-0.5 text-tag font-semibold";
 const NAME_LINK = "font-semibold text-ink underline decoration-rose-700/30 underline-offset-4 [overflow-wrap:anywhere] hover:decoration-rose-700";
 
 /** The Payouts view of the tab: what's due and why it hasn't gone, then the payouts sent, the ones that need us first. */
-export function PayoutsView({ due, rows, show, href, tz }: { due: DueRow[]; rows: PayoutRow[]; show: PayoutShow; href: (show: PayoutShow) => string; tz: string }) {
+/** App sales whose artists' shares wait for Apple's payment (lib/app-tutorials.ts awaitingApple). */
+export type AppleWaiting = { month: string; sales: number; cents: number; artist_cents: number }[];
+
+/** "December 2026", from "2026-12". */
+const monthName = (m: string) => new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${m}-15T12:00:00Z`));
+
+export function PayoutsView({ due, rows, show, href, tz, apple = [] }: { due: DueRow[]; rows: PayoutRow[]; show: PayoutShow; href: (show: PayoutShow) => string; tz: string; apple?: AppleWaiting }) {
   const shown = payoutShown(rows, show);
   const counts = { all: rows.length, attention: payoutShown(rows, "attention").length, waiting: payoutShown(rows, "waiting").length, arrived: payoutShown(rows, "arrived").length, stopped: payoutShown(rows, "stopped").length };
   const labels: Record<PayoutShow, string> = { all: "All", attention: "Need you", waiting: "On the way", arrived: "Arrived", stopped: "Stopped" };
@@ -476,6 +482,35 @@ export function PayoutsView({ due, rows, show, href, tz }: { due: DueRow[]; rows
         dispute is open on it. It goes to the account the artist saved, in US dollars or changed by Wise into their bank account’s currency,
         less anything they owe, and they pay Wise’s fee. One that fails on our side is tried again every hour; when Wise’s balance is short, top it up.
       </p>
+
+      {apple.length > 0 && (
+        <div id="apple-paid" className="mt-8 scroll-mt-24">
+          <h4 className="font-semibold text-ink">App sales waiting for Apple</h4>
+          <p className="mt-1 max-w-[48rem] text-small text-ink-2">
+            Apple pays Blurbule for what’s bought in the iPhone app (tutorials, look spots and tutorial checks) within about 45 days of the end of Apple’s
+            month, and artists’ shares of tutorials go out once it has. When Apple’s payment arrives, enter the last day it covers, from Apple’s payment
+            email or App Store Connect’s Payments page.
+          </p>
+          <ul role="list" className="mt-3 divide-y divide-line border-y border-line text-small">
+            {apple.map((m) => (
+              <li key={m.month} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-3">
+                <span className="font-semibold text-ink">{monthName(m.month)}</span>
+                <span className="text-ink-2">
+                  {m.sales === 1 ? "1 sale" : `${m.sales} sales`}, about {formatUsd(m.cents)} from Apple, {formatUsd(m.artist_cents)} to artists
+                </span>
+              </li>
+            ))}
+          </ul>
+          <ActionForm action={markApplePaid} submit="Apple has paid" className="mt-4">
+            <div>
+              <label htmlFor="apple-up-to" className="field-label">
+                Apple’s payment covers sales up to
+              </label>
+              <input id="apple-up-to" type="date" name="upTo" required className="input max-w-[14rem]" />
+            </div>
+          </ActionForm>
+        </div>
+      )}
 
       <h4 className="mt-8 font-semibold text-ink">Due, not sent yet</h4>
       {due.length === 0 ? (
@@ -850,6 +885,8 @@ export async function PaymentsView({ query = "", tz }: { query?: string; tz: str
           {payments.map((p) => {
             const left = p.total_cents - p.refunded_cents;
             const stripeUrl = stripePaymentUrl(p);
+            // Bought in the iPhone app: only Apple can refund it (payments.staffRefund), and the artist's share waits for Apple's payment.
+            const app = p.provider === "apple";
             const share =
               p.transfer_ref === "debt"
                 ? "The artist’s share went to what they owed"
@@ -859,7 +896,9 @@ export async function PaymentsView({ query = "", tz }: { query?: string; tz: str
                   ? "The artist isn’t paid for it"
                   : p.transfer_ref
                     ? "Artist paid"
-                    : "Artist not paid yet";
+                    : app && !p.apple_paid_at
+                      ? "The artist is paid once Apple pays Blurbule"
+                      : "Artist not paid yet";
             const state =
               p.status === "refunded"
                 ? { text: "Refunded in full", tone: "bg-paper-2 text-ink-2" }
@@ -875,6 +914,7 @@ export async function PaymentsView({ query = "", tz }: { query?: string; tz: str
                       {p.kind === "video" ? `“${p.title ?? "A tutorial"}”` : `Live session with ${p.artist}`}
                     </Link>
                     <p className="text-small text-ink-2">
+                      <span className="mr-2 inline-block rounded-full px-2 py-0.5 text-tag font-semibold ring-1 ring-line ring-inset">{app ? "App Store" : p.provider === "paypal" ? "PayPal" : "Card"}</span>
                       {p.kind === "video" ? `Bought by ${p.learner} from ${p.artist}` : `Booked by ${p.learner}`}. {share}.
                     </p>
                   </div>
@@ -893,7 +933,8 @@ export async function PaymentsView({ query = "", tz }: { query?: string; tz: str
                     </a>
                   )}
                 </div>
-                {p.status === "paid" && left > 0 && (
+                {p.status === "paid" && left > 0 && app && <p className="mt-2 pl-[76px] text-small text-ink-2">Bought in the app, so only Apple can refund it.</p>}
+                {p.status === "paid" && left > 0 && !app && (
                   <details className="group mt-2 pl-[76px]">
                     <summary className="flex min-h-11 w-fit cursor-pointer list-none items-center gap-2 text-small font-semibold text-rose-700 [&::-webkit-details-marker]:hidden">
                       Refund by hand

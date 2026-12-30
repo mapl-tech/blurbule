@@ -153,3 +153,23 @@ export async function writeOffLearnerCharge(chargeId: string, _prev: MoneyState,
   refresh();
   return { done: `Wrote off ${formatUsd(c.amount_cents)}.` };
 }
+
+/**
+ * Apple has paid Blurbule for the iPhone app's sales up to a day (the end of the month its payment covers, from Apple's
+ * payment email or App Store Connect's Payments page): the artists' shares of those sales can be sent now
+ * (lib/app-tutorials.ts; the user, 2026-12-22: artists are paid for app sales "After Apple pays").
+ */
+export async function markApplePaid(_prev: MoneyState, formData: FormData): Promise<MoneyState> {
+  const me = await requireUser(["admin"]);
+  const day = String(formData.get("upTo") ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) return { error: "Choose the last day Apple’s payment covers." };
+  if (day > nowIso().slice(0, 10)) return { error: "That day hasn’t come yet: choose the last day Apple’s payment covers." };
+  const { applePaidUpTo } = await import("@/lib/app-tutorials");
+  const n = await applePaidUpTo(day);
+  refresh();
+  if (n === 0) return { error: "No app sales up to that day were waiting for Apple." };
+  await logAdmin(me.id, "apple_paid", `Apple paid for the app’s sales up to ${day}: ${n} sale${n === 1 ? "" : "s"} let go to their artists`);
+  const { releaseDuePayouts } = await import("@/lib/payouts");
+  await releaseDuePayouts().catch((err) => console.error("[admin] Couldn't send payouts after Apple paid.", err));
+  return { done: `${n === 1 ? "1 sale" : `${n} sales`} let go. Their artists’ shares go with the next payout run, once nothing else holds them.` };
+}

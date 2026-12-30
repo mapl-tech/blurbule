@@ -7,8 +7,10 @@ export type PickedItem = { id: string; name: string; card: ReactNode };
 
 /**
  * The artists on the Saved page, each with what can be done about them: a saved artist can be removed (they go to
- * Passed, so they're never lost); a passed one can be saved, or put back in the deck. The card leaves at once,
- * focus moves to the next card's buttons, and a message says where it went. Once none is left, `empty` shows instead.
+ * Passed, so they're never lost); a passed one can be saved. (Until 2026-12-29 a passed one could also be put back in
+ * the deck; the user asked for that to go, as it went from the app: "Should the website's Saved page also lose "Put
+ * back in my deck"? -> yes". The deck's own Undo still brings back the last card.) The card leaves at once, focus
+ * moves to the next card's button, and a message says where it went. Once none is left, `empty` shows instead.
  *
  * A card that left stays hidden only until the list comes back from the server without it. Pages keep their state when
  * someone leaves and comes back (Next's Activity), so a card hidden for good would stay hidden after it came back to
@@ -33,16 +35,10 @@ export function PickedList({ items, view, empty }: { items: PickedItem[]; view: 
   const listRef = useRef<HTMLUListElement>(null);
   const shown = items.filter((i) => !gone.has(i.id));
 
-  function move(item: PickedItem, to: "saved" | "passed" | "deck", index: number) {
+  function move(item: PickedItem, to: "saved" | "passed", index: number) {
     setError("");
     setGone((g) => new Set(g).add(item.id));
-    setStatus(
-      to === "passed"
-        ? `Removed ${item.name} from your saved artists. They’re on your Passed list.`
-        : to === "saved"
-          ? `Saved ${item.name}.`
-          : `${item.name} is back in your deck.`,
-    );
+    setStatus(to === "passed" ? `Removed ${item.name} from your saved artists. They’re on your Passed list.` : `Saved ${item.name}.`);
     requestAnimationFrame(() => {
       const rows = listRef.current?.querySelectorAll<HTMLElement>("li[data-item]");
       const next = rows?.length ? rows[Math.min(index, rows.length - 1)].querySelector<HTMLElement>("button") : null;
@@ -90,14 +86,9 @@ export function PickedList({ items, view, empty }: { items: PickedItem[]; view: 
                     Remove<span className="sr-only"> {item.name} from saved</span>
                   </button>
                 ) : (
-                  <>
-                    <button type="button" onClick={() => move(item, "saved", i)} className="btn btn-primary btn-sm">
-                      Save<span className="sr-only"> {item.name}</span>
-                    </button>
-                    <button type="button" onClick={() => move(item, "deck", i)} className="btn btn-ghost btn-sm">
-                      Put back in my deck<span className="sr-only">: {item.name}</span>
-                    </button>
-                  </>
+                  <button type="button" onClick={() => move(item, "saved", i)} className="btn btn-primary btn-sm">
+                    Save<span className="sr-only"> {item.name}</span>
+                  </button>
                 )}
               </div>
             </li>

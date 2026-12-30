@@ -1,8 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { requireUser } from "@/lib/auth";
-import { all } from "@/lib/db";
-import { olderVideoSql } from "@/lib/snapshots";
+import { EMPTY_LIBRARY, libraryLede, ownedLooks, replays } from "@/lib/library";
 import { settleBookings } from "@/lib/bookings";
 import { BeforeAfter, EmptyState, PageSkeleton, formatWhen } from "@/components/ui";
 import { videoLength } from "@/lib/video";
@@ -15,69 +14,26 @@ export const metadata = { title: "Library" };
 const CARD =
   "card rounded-[28px] transition-[transform,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[3px] hover:border-[var(--edge-peach)] hover:shadow-[var(--shadow-soft)] motion-reduce:transition-none motion-reduce:hover:translate-y-0";
 
-type Owned = {
-  id: string;
-  title: string;
-  name: string;
-  before: string | null;
-  after: string | null;
-  video_seconds: number | null;
-  last_viewed_at: string | null;
-  created_at: string;
-  video_file: string | null;
-};
-
 async function Library() {
   const user = await requireUser(["learner"], "/library");
   await settleBookings();
-  // Each as it was when they bought it (lib/snapshots.ts; the user, 2026-12-15, after Etsy), even if its artist has
-  // changed it since: its video too, with that video's length (tutorialFor). The one opened last comes first.
-  const looks = await all<Owned>(
-    `SELECT l.id, COALESCE(s.title, l.title) AS title, u.display_name AS name,
-            COALESCE(s.photo_before, l.photo_before) AS before, COALESCE(s.photo_front, l.photo_front) AS after,
-            p.last_viewed_at, p.created_at,
-            CASE WHEN ${olderVideoSql("s.video_file")} THEN s.video_file ELSE l.video_file END AS video_file,
-            CASE WHEN ${olderVideoSql("s.video_file")} THEN (SELECT v.video_seconds FROM look_videos v WHERE v.video_file = s.video_file)
-                 ELSE l.video_seconds END AS video_seconds
-       FROM purchases p JOIN looks l ON l.id = p.look_id JOIN users u ON u.id = l.expert_id
-       LEFT JOIN payments pay ON pay.id = p.payment_id
-       LEFT JOIN look_snapshots s ON s.id = pay.snapshot_id
-      WHERE p.user_id = ? ORDER BY COALESCE(p.last_viewed_at, p.created_at) DESC`,
-    user.id,
-  );
-  // Each with its look's title and finished photo, as booked (or as it is now, for a session booked before versions were
-  // kept; the user, 2026-12-20: "should have a photo of the look too", and "the title of the look should be included").
-  const recordings = await all<{ id: string; starts_at: string; name: string; title: string | null; after: string | null }>(
-    `SELECT b.id, b.starts_at, u.display_name AS name, COALESCE(s.title, l.title) AS title,
-            COALESCE(s.photo_front, l.photo_front) AS after
-       FROM bookings b JOIN users u ON u.id = b.expert_id
-       LEFT JOIN look_snapshots s ON s.id = b.snapshot_id
-       LEFT JOIN looks l ON l.id = b.look_id
-      WHERE b.user_id = ? AND b.recording_file IS NOT NULL ORDER BY b.starts_at DESC`,
-    user.id,
-  );
-  const count = [
-    looks.length > 0 && `${looks.length} tutorial${looks.length === 1 ? "" : "s"}`,
-    recordings.length > 0 && `${recordings.length} session replay${recordings.length === 1 ? "" : "s"}`,
-  ].filter(Boolean);
+  const [looks, recordings] = await Promise.all([ownedLooks(user.id), replays(user.id)]);
 
   return (
     <div className="container-page pt-8 md:pt-14">
       <header className="max-w-[760px]">
         <h1 className="display display-2 text-ink">Your library</h1>
         <p className="lede mt-4">
-          {count.length
-            ? `${count.join(" and ")}, ready when you are.`
-            : "Tutorials you unlock and the replays of your live sessions are kept here, to rewatch whenever you like."}
+          {libraryLede(looks.length, recordings.length)}
         </p>
       </header>
 
       {looks.length === 0 && recordings.length === 0 ? (
         <div className="mt-10">
           <EmptyState
-            title="Looking a little bare in here"
-            body="Unlock a tutorial from one of your matches and it stays here, with every product and shade listed."
-            action={{ href: "/matches", label: "See my matches" }}
+            title={EMPTY_LIBRARY.title}
+            body={EMPTY_LIBRARY.body}
+            action={{ href: "/matches", label: EMPTY_LIBRARY.button }}
           />
         </div>
       ) : (

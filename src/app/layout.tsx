@@ -40,11 +40,13 @@ export const viewport: Viewport = { themeColor: "#fff8f1", colorScheme: "light",
 
 const APP_SCRIPT = `addEventListener("beforeinstallprompt",function(e){e.preventDefault();window.__installPrompt=e;dispatchEvent(new Event("mmu:installable"))});if("serviceWorker" in navigator)addEventListener("load",function(){navigator.serviceWorker.register("/sw.js").catch(function(){})});`;
 
-// A page opened at a section (/privacy#biometric-data) jumps there rather than sliding. Text above it can still settle
-// as fonts arrive, and a slide already under way keeps heading for where the section was (on phones it ended up under
-// the header). After a jump the browser holds the section in place; if it has still moved once fonts are in (browsers
-// without that), it's lined up once, unless the person has started scrolling. Section links used later still slide.
-const HASH_SCRIPT = `if(location.hash.length>1){var d=document.documentElement,moved=false,done=false,stop=function(){moved=true};d.style.scrollBehavior="auto";["wheel","touchstart","keydown"].forEach(function(t){addEventListener(t,stop,{once:true,passive:true})});var settle=function(){if(done)return;done=true;var el=null;try{el=document.getElementById(decodeURIComponent(location.hash.slice(1)))}catch(e){}if(el&&!moved){var gap=el.getBoundingClientRect().top-(parseFloat(getComputedStyle(d).scrollPaddingTop)||0);if(Math.abs(gap)>2)el.scrollIntoView({block:"start"})}d.style.scrollBehavior=""};addEventListener("load",function(){(document.fonts?document.fonts.ready:Promise.resolve()).then(function(){requestAnimationFrame(settle)});setTimeout(settle,4000)})}`;
+// A page opened at a section (/privacy#biometric-data, /account#delete) jumps there rather than sliding: a slide already
+// under way keeps heading for where the section was (on phones it ended up under the header). The browser's own jump
+// misses a section that streams in after it has looked, so the section is lined up as soon as the page has been read in
+// full, and kept there while what's above it settles (fonts, pictures, a box that appears once the page runs, which
+// Safari doesn't hold the section against), until the person scrolls, taps, clicks or types, or 3 seconds after everything
+// has loaded. Section links used later still slide.
+const HASH_SCRIPT = `if(location.hash.length>1){var d=document.documentElement,moved=false,watch=null,stop=function(){moved=true},line=function(){if(moved)return;var el=null;try{el=document.getElementById(decodeURIComponent(location.hash.slice(1)))}catch(e){}if(!el)return;var gap=el.getBoundingClientRect().top-(parseFloat(getComputedStyle(d).scrollPaddingTop)||0);if(Math.abs(gap)>2)el.scrollIntoView({block:"start"})},end=function(){if(watch)watch.disconnect();watch=null;d.style.scrollBehavior=""};d.style.scrollBehavior="auto";["wheel","touchstart","pointerdown","keydown"].forEach(function(t){addEventListener(t,stop,{once:true,passive:true})});document.addEventListener("DOMContentLoaded",function(){line();if(window.ResizeObserver){watch=new ResizeObserver(function(){requestAnimationFrame(line)});watch.observe(document.body)}setTimeout(end,15000)});addEventListener("load",function(){(document.fonts?document.fonts.ready:Promise.resolve()).then(function(){requestAnimationFrame(line)});setTimeout(end,3000)})}`;
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (

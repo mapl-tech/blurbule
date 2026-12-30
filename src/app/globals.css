@@ -537,6 +537,10 @@ html:has([data-newsletter-panel]:not([style*="display: none"] *)) [data-footer-n
      two underneath peek out 8px and 16px below the top one; --progress (0 to 1, how far the top card has been dragged
      towards leaving) brings them up a place as it goes. */
   /* --deck-w: as wide as lets the whole card and its buttons fit on the screen (SwipeDeck's fit), never wider than the column. */
+  /* A card dragged or flying off the deck (or leaning in the tour) can't make the page wider than the screen: a wider
+     page zooms out on Android phones and flashes a sideways scrollbar on Windows. Clip scrolls nothing, so sticky
+     headers keep working. */
+  main:has([data-swipe-deck]) { overflow-x: clip; }
   .deck { --progress: 0; display: grid; padding-bottom: 14px; width: min(100%, var(--deck-w, 100%)); margin-inline: auto; }
   /* Room under the pile for the cards that peek out below it, then 14px clear, so the buttons sit as far from the lowest
      card edge however many cards are left (the user, 2026-12-19: "add proper spacing from card to buttons"). */
@@ -1113,13 +1117,13 @@ body:has([data-no-footer="checkout"]:not([style*="display: none"], [style*="disp
 /* A portal page shows its side menu from 1024px (PortalFrame, PortalNav), and the header keeps its portal button
    outlined there, with its Log out (the user, 2026-12-19: "restore the logout in the header menu", then "desktop keeps
    the BEFORE look"; MemberNav tells screen readers it's the portal you're in). Phones have no side menu: the portal's
-   menu is the iris, and while it's closed a short bar under it marks the portal you're in (", phone can use the AFTER
+   menu is its letter in a rounded square, and while it's closed a short bar under it marks the portal you're in (", phone can use the AFTER
    look"; approved 2026-12-20). Only a menu on show counts: a page you've left stays in the document, hidden. */
 @media (max-width: 1023.98px) {
-  html:has(.portal-nav:not([style*="display: none"] *)) details[data-header-menu]:not([open]) > summary:has(svg[data-iris]) {
+  html:has(.portal-nav:not([style*="display: none"] *)) details[data-header-menu]:not([open]) > summary:has([data-portal-mark]) {
     position: relative;
   }
-  html:has(.portal-nav:not([style*="display: none"] *)) details[data-header-menu]:not([open]) > summary:has(svg[data-iris])::after {
+  html:has(.portal-nav:not([style*="display: none"] *)) details[data-header-menu]:not([open]) > summary:has([data-portal-mark])::after {
     content: "";
     position: absolute;
     left: 50%;
@@ -2398,3 +2402,164 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
   .su-checks { font-size: 16px; }
 }
 /* == end sign-up page == */
+
+/* The first-time tour (SiteTour.tsx): the page dimmed round a light on the step's place, the step's card, and the fun
+   bits (the light's gold pulse, the sticker's bounce, the dots, the hand, the card flying to Saved, the confetti).
+   Every one of them runs once and is over within five seconds (WCAG 2.2.2). */
+@layer components {
+  .tour-root { position: fixed; inset: 0; z-index: 1000; pointer-events: none; }
+
+  /* The light: a hole in the dimmed page, edged in gold, that glides from place to place. */
+  .tour-light {
+    position: fixed;
+    box-shadow: 0 0 0 3px var(--gold), 0 0 0 9999px rgb(58 29 25 / 0.52);
+    transition:
+      left 0.55s var(--ease-silk),
+      top 0.55s var(--ease-silk),
+      width 0.55s var(--ease-silk),
+      height 0.55s var(--ease-silk),
+      border-radius 0.55s var(--ease-silk),
+      box-shadow 0.3s ease;
+    animation: tour-fade 0.35s ease both;
+  }
+  .tour-light[data-empty] { box-shadow: 0 0 0 0 transparent, 0 0 0 9999px rgb(58 29 25 / 0.52); }
+  /* Three gold pulses once the light is there. */
+  .tour-pulse { position: fixed; animation: tour-pulse 1.1s ease-out 0.55s 3 both; }
+
+  .tour-card {
+    position: fixed;
+    display: flex;
+    flex-direction: column;
+    width: min(25rem, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+    overflow: hidden;
+    padding: 20px 20px 16px;
+    border-radius: 24px;
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: 0 24px 60px -16px rgb(58 29 25 / 0.55), 0 2px 8px rgb(58 29 25 / 0.14);
+    pointer-events: auto;
+  }
+  @media (min-width: 640px) {
+    .tour-card { padding: 24px 24px 20px; }
+  }
+  .tour-card[data-dock] { bottom: max(16px, env(safe-area-inset-bottom)); }
+  .tour-card[data-ready] { animation: tour-pop 0.5s cubic-bezier(0.2, 1.35, 0.4, 1) both; }
+  .tour-head { display: flex; flex: none; align-items: center; gap: 12px; margin-bottom: 16px; }
+  /* With little room (a very small screen, SiteTour's room), the words scroll and the buttons stay in view. */
+  .tour-words { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .tour-words[data-scrolls] { padding-bottom: 8px; mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+  .tour-sticker {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--gold);
+    color: var(--cocoa);
+    box-shadow: 0 0 0 2.5px var(--card), 0 3px 8px rgb(58 29 25 / 0.2);
+    rotate: -8deg;
+  }
+  .tour-icon { width: 22px; height: 22px; flex: none; }
+  .tour-card[data-ready] .tour-sticker { animation: tour-sticker 0.7s cubic-bezier(0.2, 1.6, 0.4, 1) 0.12s both; }
+  .tour-dots { display: flex; align-items: center; gap: 6px; }
+  /* Steps still to come in the controls' edge colour (4.1:1 on white): the dots are how many steps are left. */
+  .tour-dots i { width: 7px; height: 7px; border-radius: 999px; background: var(--control-edge); }
+  .tour-dots i[data-done], .tour-dots i[data-at] { background: var(--rose-700); }
+  .tour-dots i[data-at] { width: 20px; }
+  .tour-card[data-ready] .tour-dots i[data-at] { animation: tour-dot 0.45s cubic-bezier(0.2, 1.5, 0.4, 1) 0.25s both; }
+  .tour-title { font-size: 1.5rem; line-height: 1.15; letter-spacing: -0.02em; color: var(--ink); text-wrap: balance; }
+  .tour-line { margin-top: 8px; color: var(--ink-2); }
+  .tour-card[data-ready] .tour-words { animation: tour-slide 0.45s var(--ease-silk) 0.08s both; }
+  .tour-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-top: 20px; }
+  /* A short screen (SiteTour's SHORT): compact and closer to the edges, so all the words show beside the place. The
+     words stay 16px; the buttons stay 44px tall. */
+  @media (max-height: 640px) {
+    .tour-card { width: min(25rem, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 16px 16px 12px; }
+    .tour-card[data-dock] { bottom: max(12px, env(safe-area-inset-bottom)); }
+    .tour-head { gap: 8px; margin-bottom: 8px; }
+    .tour-sticker { width: 36px; height: 36px; }
+    .tour-icon { width: 18px; height: 18px; }
+    .tour-title { font-size: 1.25rem; }
+    .tour-line { margin-top: 4px; line-height: 1.5; }
+    .tour-actions { margin-top: 12px; }
+    .tour-card .btn { min-height: 44px; }
+  }
+  .tour-skip {
+    min-height: 44px;
+    padding: 0 6px;
+    font-weight: 600;
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 4px;
+    transition: text-decoration-color 0.15s ease;
+  }
+  /* Only where a pointer hovers: a tap on a touch screen would leave it stuck on (the site's rule, 2026-12-19). */
+  @media (hover: hover) { .tour-skip:hover { text-decoration-color: currentColor; } }
+
+  /* The hand over the top card, swiping right then left, then back (in step with the card's own lean). It starts a
+     second in, once the light and the card have landed (SiteTour.tsx: the card's lean has the same delay). */
+  .tour-hand { position: fixed; width: 64px; height: 64px; margin: -32px 0 0 -32px; }
+  .tour-hand svg { width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 3px 8px rgb(0 0 0 / 0.4)); animation: tour-hand 3.6s 1s both; }
+
+  /* A saved card on its way to Saved. */
+  .tour-fly { position: fixed; left: 0; top: 0; }
+  .tour-fly > span {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    margin: -22px 0 0 -22px;
+    border-radius: 50%;
+    background: var(--rose-700);
+    color: #fff;
+    box-shadow: var(--shadow-lift);
+    opacity: 0;
+  }
+
+  .tour-confetti { position: fixed; width: 0; height: 0; }
+  .tour-confetti i {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: var(--w);
+    height: calc(var(--w) * 0.6);
+    margin: calc(var(--w) * -0.3) 0 0 calc(var(--w) * -0.5);
+    border-radius: 2px;
+    background: var(--c);
+    opacity: 0;
+    animation: tour-confetti 1.7s cubic-bezier(0.2, 0.7, 0.35, 1) var(--d) forwards;
+  }
+  .tour-confetti i[data-round] { height: var(--w); border-radius: 50%; }
+
+  .tour-root[data-leaving] :is(.tour-light, .tour-pulse, .tour-card, .tour-hand) { opacity: 0; transition: opacity 0.25s ease; }
+
+  @keyframes tour-fade { from { opacity: 0; } }
+  @keyframes tour-pulse { from { box-shadow: 0 0 0 0 rgb(248 203 115 / 0.9); } to { box-shadow: 0 0 0 16px rgb(248 203 115 / 0); } }
+  @keyframes tour-pop { from { opacity: 0; transform: translateY(16px) scale(0.9); } }
+  @keyframes tour-sticker { from { scale: 0.3; rotate: -50deg; } }
+  @keyframes tour-dot { from { width: 7px; } }
+  @keyframes tour-slide { from { opacity: 0; translate: 18px 0; } }
+  @keyframes tour-hand {
+    0%, 8% { transform: translateX(0) rotate(0deg); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
+    28% { transform: translateX(84px) rotate(10deg); }
+    40% { transform: translateX(84px) rotate(10deg); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
+    60% { transform: translateX(-84px) rotate(-10deg); }
+    72% { transform: translateX(-84px) rotate(-10deg); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
+    90%, 100% { transform: translateX(0) rotate(0deg); }
+  }
+  @keyframes tour-confetti {
+    0% { opacity: 1; transform: translate(0, 0) rotate(0deg) scale(0.5); }
+    40% { opacity: 1; transform: translate(calc(var(--dx) * 0.75), var(--dy)) rotate(calc(var(--r) * 0.4)) scale(1); animation-timing-function: cubic-bezier(0.45, 0, 0.9, 0.55); }
+    100% { opacity: 0; transform: translate(var(--dx), calc(var(--dy) + 320px)) rotate(var(--r)) scale(1); }
+  }
+
+  /* Less motion asked for: the site's rule turns every animation and transition off; the cards and the dimming still
+     fade in and out (a fade isn't movement), and the hand is a still arrow (SiteTour). */
+  @media (prefers-reduced-motion: reduce) {
+    .tour-card[data-ready], .tour-light { animation: tour-fade 0.2s ease both !important; }
+    .tour-root[data-leaving] :is(.tour-light, .tour-card) { transition: opacity 0.2s ease !important; }
+  }
+}

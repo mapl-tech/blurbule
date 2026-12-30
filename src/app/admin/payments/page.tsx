@@ -6,6 +6,7 @@ import { nowIso, one } from "@/lib/db";
 import { formatUsd } from "@/lib/money";
 import { duePayouts, OwedView, owedPeople, paymentCount, PaymentsView, payoutRows, payoutShown, PayoutsView, type PayoutShow } from "@/components/admin/Money";
 import { PageIntro, SearchBox, Segmented, Stats } from "@/components/admin/Dash";
+import { awaitingApple } from "@/lib/app-tutorials";
 import { PageSkeleton } from "@/components/ui";
 import { ChevronRight } from "@/components/icons";
 
@@ -37,6 +38,7 @@ async function AdminPayments({ searchParams }: { searchParams: PageProps<"/admin
   };
 
   const due = await duePayouts();
+  const apple = await awaitingApple();
   const rows = await payoutRows(tz);
   const owed = await owedPeople();
   const attention = payoutShown(rows, "attention");
@@ -138,7 +140,7 @@ async function AdminPayments({ searchParams }: { searchParams: PageProps<"/admin
           ]}
         />
         {view === "payouts" ? (
-          <PayoutsView due={due} rows={rows} show={show} href={(s) => href({ view: "payouts", show: s })} tz={tz} />
+          <PayoutsView due={due} rows={rows} show={show} href={(s) => href({ view: "payouts", show: s })} tz={tz} apple={apple} />
         ) : view === "owed" ? (
           <OwedView owed={owed} tz={tz} />
         ) : (

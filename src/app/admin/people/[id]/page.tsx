@@ -16,7 +16,7 @@ import { one, parseJson } from "@/lib/db";
 import { videoLength } from "@/lib/video";
 import { adminZone, formatInZone, zoneLabel } from "@/lib/zones";
 import { showArtist } from "@/app/actions/admin";
-import { BackLink, PageSkeleton, allInCents } from "@/components/ui";
+import { BackLink, PageSkeleton, learnerPriceCents, tutorialPriceCents } from "@/components/ui";
 import { mediaUrl } from "@/lib/media";
 import { isPlaylist } from "@/lib/storage-keys";
 import { StoredVideo } from "@/components/StoredVideo";
@@ -589,7 +589,7 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
         )}
       </Block>
 
-      <Block id="tutorials" title="Looks" note={a.looks.length ? "Prices are the artist’s; learners pay the price plus fees" : undefined}>
+      <Block id="tutorials" title="Looks" note={a.looks.length ? "Prices are the artist’s; learners see a third added (a tutorial’s rounded up to the next whole dollar), and pay the card processing fee and any applicable taxes at checkout" : undefined}>
         {a.looks.length ? (
           <ul role="list" className="flex flex-col divide-y divide-line">
             {a.looks.map((l) => (
@@ -658,12 +658,12 @@ async function TutorialRow({ l, tz }: { l: ArtistLook; tz: string }) {
           Uploaded {day(l.created_at, tz)}
           {l.kind !== "full" ? `, ${lookKindLabel(l.kind).toLowerCase()} (not used for matching)` : ""}
           {l.sell_tutorial
-            ? `, tutorial ${formatUsd(l.price_cents)} (learners pay ${formatUsd(allInCents(l.price_cents))}), ${badgeWords(badge)}, ${
+            ? `, tutorial ${formatUsd(l.price_cents)} (learners see ${formatUsd(tutorialPriceCents(l.price_cents))}), ${badgeWords(badge)}, ${
                 l.sold ? `sold ${l.sold} for ${formatUsd(l.sold_cents)}` : "not sold yet"
               }`
             : ""}
           {l.sell_live && l.live_price_cents
-            ? `, live ${l.live_minutes ? lengthShort(l.live_minutes) : "(no length set)"} for ${formatUsd(l.live_price_cents)} (learners pay ${formatUsd(allInCents(l.live_price_cents))})`
+            ? `, live ${l.live_minutes ? lengthShort(l.live_minutes) : "(no length set)"} for ${formatUsd(l.live_price_cents)} (learners see ${formatUsd(learnerPriceCents(l.live_price_cents))})`
             : ""}
         </p>
         {why && <p className="mt-2 text-small text-ink">Our note: {why}</p>}

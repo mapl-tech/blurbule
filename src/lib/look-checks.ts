@@ -3,7 +3,8 @@ import { all, one, run, tx, newId, nowIso, parseJson } from "./db";
 import { formatUsd } from "./money";
 import { artistCardCharge, taxLabel } from "./sales-tax";
 import { sellerTax } from "./tax";
-import { artistCard, chargeSpotsCard, usableCard } from "./payments";
+import { artistCard, cardCoversSpots, chargeSpotsCard, usableCard } from "./payments";
+import { coversSpotsAndChecks, tickToUseCardFor } from "./legal";
 import { hasBadge } from "./badge";
 import { learnerTutorialChecklist } from "./checklist-items";
 import { logAdmin } from "./admin-log";
@@ -126,6 +127,8 @@ export async function checkOffer(expertId: string) {
     }),
     last4: card?.card_last4 ?? null,
     expired: !card && !!(await artistCard(expertId)),
+    // A card saved in the iPhone app: the website's card agreement is asked once in the form (2026-12-29).
+    agree: !!card && !coversSpotsAndChecks(card.debit_consent_version),
   };
 }
 
@@ -309,6 +312,9 @@ export async function requestChecks(expertId: string, lookIds: string[]): Promis
   if (!(await usableCard(expertId))) {
     return { error: (await artistCard(expertId)) ? "Your card on file has expired. Save a new one on the Payouts page first." : "Save a card on the Payouts page first: the check is charged to it." };
   }
+  // A card saved in the iPhone app is charged for a check once they agree to the website's card agreement, ticked in the
+  // form (actions/studio.ts; the user approved the card agreement proposal, 2026-12-29).
+  if (!(await cardCoversSpots(expertId))) return { error: tickToUseCardFor("team checks") };
   const q = await checkQuote(expertId, looks.length);
   const claim = await tx<{ error: string } | { key: string }>(async () => {
     // One check at a time for each look, locked in the same order each time, so two requests can't wait on each other.
@@ -344,7 +350,9 @@ export async function requestChecks(expertId: string, lookIds: string[]): Promis
       error:
         r.kind === "declined"
           ? `Your card was declined: ${r.why.replace(/\.$/, "")}. Nothing was charged. You can save a new card on the Payouts page.`
-          : "Save a card on the Payouts page first: the check is charged to it.",
+          : r.kind === "no-agreement"
+            ? tickToUseCardFor("team checks")
+            : "Save a card on the Payouts page first: the check is charged to it.",
     };
   }
   const now = nowIso();
@@ -430,4 +438,79 @@ export async function decideCheck(
 export async function closeChecks(where: { lookId: string } | { expertId: string }) {
   if ("lookId" in where) await run("UPDATE look_checks SET status = 'closed' WHERE look_id = ? AND status IN ('waiting','changes')", where.lookId);
   else await run("UPDATE look_checks SET status = 'closed' WHERE expert_id = ? AND status IN ('waiting','changes')", where.expertId);
+}
+
+/**
+ * The tutorials an artist ticked to have checked through Apple in the iPhone app (lib/app-checks.ts; the user,
+ * 2026-12-25), checked as requestChecks checks them before charging a card: theirs, checkable now (cantCheck), none
+ * with a check open. The looks, or why not, in the artist's words.
+ */
+export async function appCheckable(expertId: string, lookIds: string[]): Promise<{ looks: CheckLook[] } | { error: string }> {
+  const ids = [...new Set(lookIds.map(String))].slice(0, MAX_BATCH);
+  if (!ids.length) return { error: "Tick the tutorials you’d like our team to check." };
+  if (await one("SELECT 1 FROM users WHERE id = ? AND suspended_at IS NOT NULL", expertId)) {
+    return { error: "Your account is suspended, so you can’t have a tutorial checked for now. Reply to our email if you’d like to tell us your side." };
+  }
+  const many = ids.length > 1;
+  const looks: CheckLook[] = [];
+  for (const lookId of ids) {
+    const look = await lookOf(lookId);
+    if (!look || look.expert_id !== expertId) return { error: many ? "We couldn’t find one of those looks. Refresh and try again." : "We couldn’t find that look." };
+    await settleStale(lookId);
+    const why = await cantCheck(look);
+    if (why) return { error: many ? `“${look.title}”: ${why}` : why };
+    const open = await one<LookCheck>(`SELECT * FROM look_checks WHERE look_id = ? AND status IN ${OPEN}`, look.id);
+    if (open) return { error: many ? `“${look.title}”: ${openWords(open)}` : openWords(open) };
+    looks.push(look);
+  }
+  return { looks };
+}
+
+/**
+ * Checks Apple has been paid for (lib/app-checks.ts): each look that can still be checked goes to our team, as a paid
+ * card check does (status 'waiting'), together as one batch (`key`, the payment's ref_id). Bought means theirs, so a look
+ * that can't be checked any more (deleted, Verified meanwhile, or a check already open) is left out: Apple can refund it.
+ */
+export async function openPaidChecks(expertId: string, lookIds: string[], paymentId: string, key: string) {
+  const opened: { id: string; title: string }[] = [];
+  const skipped: { id: string; title: string }[] = [];
+  const now = nowIso();
+  await tx(async () => {
+    for (const id of [...lookIds].sort()) await one("SELECT 1 FROM looks WHERE id = ? FOR UPDATE", id);
+    for (const lookId of lookIds) {
+      const look = await lookOf(lookId);
+      if (!look || look.expert_id !== expertId) continue;
+      const open = await one(`SELECT 1 FROM look_checks WHERE look_id = ? AND status IN ${OPEN}`, lookId);
+      if (open || (await cantCheck(look))) {
+        skipped.push({ id: lookId, title: look.title });
+        continue;
+      }
+      await run(
+        "INSERT INTO look_checks (id, look_id, expert_id, status, video_file, batch_id, payment_id, paid_at, asked_at) VALUES (?, ?, ?, 'waiting', ?, ?, ?, ?, ?)",
+        opened.length ? newId() : key, lookId, expertId, look.video_file, key, paymentId, now, now,
+      );
+      opened.push({ id: lookId, title: look.title });
+    }
+  });
+  return { opened, skipped };
+}
+
+/**
+ * Apple refunded checks bought in the app (the user, 2026-12-25): those not done yet close without being done; a check
+ * already done keeps its result, and a Verified badge it earned stays. `reopen`: Apple reversed the refund, so the
+ * checks it closed go back as they were, unless the look has gone or has another check open by then.
+ */
+export async function appleCheckRefund(paymentId: string, reopen = false) {
+  if (!reopen) {
+    await run("UPDATE look_checks SET status = 'closed' WHERE payment_id = ? AND status IN ('waiting','changes')", paymentId);
+    return;
+  }
+  await run(
+    // Not checked yet: back to our team; checked once with changes asked for: back to waiting for those changes.
+    `UPDATE look_checks SET status = CASE WHEN checked_at IS NULL THEN 'waiting' ELSE 'changes' END, asked_at = ?
+      WHERE payment_id = ? AND status = 'closed'
+        AND EXISTS (SELECT 1 FROM looks l WHERE l.id = look_checks.look_id AND l.deleted_at IS NULL AND l.left_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM look_checks o WHERE o.look_id = look_checks.look_id AND o.id <> look_checks.id AND o.status IN ${OPEN})`,
+    nowIso(), paymentId,
+  );
 }

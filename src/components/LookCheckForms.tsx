@@ -3,6 +3,7 @@
 import { useActionForm } from "./useActionForm";
 import { haveLookChecked, type FormState } from "@/app/actions/studio";
 import { formatUsd } from "@/lib/money";
+import { CardAgreementBox } from "./CardAgreement";
 
 function Status({ state }: { state: FormState }) {
   if (state?.error) return <p className="notice notice-error mt-3 text-small" role="alert">{state.error}</p>;
@@ -22,9 +23,10 @@ export type CheckQuoteView = {
 
 /**
  * Paying for our team to check a tutorial (the user, 2026-12-17: the look verification, now $1.99): what it comes to line by
- * line, as checkout itemises it, and the total on the button, charged at once to the artist's saved card.
+ * line, as checkout itemises it, and the total on the button, charged at once to the artist's saved card. `agree`: the
+ * card was saved in the iPhone app, so the website's card agreement is asked once here (2026-12-29).
  */
-export function CheckOfferForm({ lookId, quote, last4 }: { lookId: string; quote: CheckQuoteView; last4: string }) {
+export function CheckOfferForm({ lookId, quote, last4, agree = false }: { lookId: string; quote: CheckQuoteView; last4: string; agree?: boolean }) {
   const [state, onSubmit, pending] = useActionForm<FormState, FormData>(haveLookChecked.bind(null, lookId), undefined);
   return (
     <form onSubmit={onSubmit}>
@@ -48,6 +50,7 @@ export function CheckOfferForm({ lookId, quote, last4 }: { lookId: string; quote
           <dd>{formatUsd(quote.total)}</dd>
         </div>
       </dl>
+      {agree && !state?.ok && <CardAgreementBox error={state?.fieldErrors?.agree_card} className="mt-4" />}
       <button className="btn btn-primary mt-4 w-full" disabled={pending}>
         {pending ? "Paying…" : `Pay ${formatUsd(quote.total)}`}
       </button>

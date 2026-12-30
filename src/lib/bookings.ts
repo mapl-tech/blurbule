@@ -71,6 +71,9 @@ import {
   CUTOFF_HOURS,
   CANCEL_PERCENT,
   LEARNER_SERVICE_PERCENT,
+  LEARNER_EARLY_FEE_WORDS,
+  LEARNER_LATE_FEE_WORDS,
+  learnerFeeWords,
   ARTIST_SERVICE_PERCENT,
   artistCancelFee,
   artistLateCancelFee,
@@ -94,7 +97,7 @@ import {
   freeTimesDeadline,
   pickDeadline,
 } from "./booking-rules";
-export { CONFIRM_HOURS, CUTOFF_HOURS, CANCEL_PERCENT, LEARNER_SERVICE_PERCENT, ARTIST_SERVICE_PERCENT, MAX_RESCHEDULES, MAX_ARTIST_MOVES, MOVE_ANSWER_HOURS, MIN_NOTICE_HOURS, BOOKING_WINDOW_DAYS, PAYMENT_HOLD_MINUTES, JOIN_EARLY_MINUTES, JOIN_GRACE_MINUTES, REJOIN_MINUTES, GAP_MINUTES };
+export { CONFIRM_HOURS, CUTOFF_HOURS, CANCEL_PERCENT, LEARNER_SERVICE_PERCENT, LEARNER_EARLY_FEE_WORDS, LEARNER_LATE_FEE_WORDS, ARTIST_SERVICE_PERCENT, MAX_RESCHEDULES, MAX_ARTIST_MOVES, MOVE_ANSWER_HOURS, MIN_NOTICE_HOURS, BOOKING_WINDOW_DAYS, PAYMENT_HOLD_MINUTES, JOIN_EARLY_MINUTES, JOIN_GRACE_MINUTES, REJOIN_MINUTES, GAP_MINUTES };
 export { moveCutoff, freeTimesDeadline, pickDeadline };
 
 export type Booking = {
@@ -567,9 +570,9 @@ export function cancelPreview(
   const earlier = Math.max(0, p.refunded_cents ?? 0);
   const refundCents = Math.max(0, full - earlier);
   // The fee in words (the user, 2026-12-12: processing fees can change); what comes back in dollars (#13). Within
-  // CUTOFF_HOURS, CANCEL_PERCENT of the price instead of the platform fee (the user, 2026-12-19: "they lose 20% of the
-  // session price, card processing fee and taxes, they are not charged the platform fee").
-  const fee = `${late ? `${CANCEL_PERCENT}% of the session price` : `the ${LEARNER_SERVICE_PERCENT}% platform fee`}, the card processing fee and any applicable taxes on them`;
+  // CUTOFF_HOURS, the late cancellation fee, else the early one, each as learners read it (booking-rules).
+  const fw = learnerFeeWords(payment);
+  const fee = `${late ? fw.late : fw.early}, the card processing fee and any applicable taxes on them`;
   const name = late ? "late cancellation fee" : "cancellation fee";
   const why = late ? `It starts in less than ${CUTOFF_HOURS} hours, so there’s a late cancellation fee. ` : "";
   return {

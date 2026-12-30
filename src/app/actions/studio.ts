@@ -5,11 +5,11 @@ import { refresh } from "@/lib/refresh";
 import { z } from "zod";
 import { selfPromotionAt, withoutPromotion } from "@/lib/self-promotion";
 import { inEnglish, notInEnglish } from "@/lib/english";
-import { requireUser } from "@/lib/auth";
+import { IN_APP_BUY, openedByApp, requireUser } from "@/lib/auth";
 import { all, one, run, tx, newId, nowIso } from "@/lib/db";
 import { formatUsd, parseUsd, MIN_PRICE_CENTS, MAX_PRICE_CENTS } from "@/lib/money";
 import { cleanProductUrl, verifyStoredProduct } from "@/lib/affiliate";
-import { STYLE_TAGS, PRODUCT_CATEGORIES, getLook } from "@/lib/queries";
+import { STYLE_TAGS, PRODUCT_CATEGORIES, getChapters, getLook, type Look } from "@/lib/queries";
 import { isLookKind, LIVE_LENGTHS } from "@/lib/look-kinds";
 import { CHAPTER_TITLE_MAX, MIN_CHAPTER_GAP, TRANSCRIPT_LINE_MAX, TRANSCRIPT_LINES_MAX, videoTime } from "@/lib/video";
 import { checkAccount, makeRecipient, payoutAccount, accountProblem, accountWords } from "@/lib/payout-account";
@@ -18,10 +18,11 @@ import { CONTACT_EMAIL } from "@/lib/contact";
 import { recentAttempts, noteAttempt } from "@/lib/limits";
 import { checkSellerTax, saveSellerTax, taxReady } from "@/lib/tax";
 import { clientIp, siteOrigin } from "@/lib/site";
-import { applyArtistFeeTaxes, chargeArtistCard } from "@/lib/payments";
+import { applyArtistFeeTaxes, cardCoversSpots, chargeArtistCard, owesForSpots } from "@/lib/payments";
+import { DEBIT_CONSENT_APP_VERSION, DEBIT_CONSENT_VERSION, tickToUseCardFor } from "@/lib/legal";
 import { releaseDuePayouts } from "@/lib/payouts";
-import { artistCard, cardSetupSecret, hasCard, saveTestCard } from "@/lib/artist-card";
-import { publishProblems, reviewAgain, sameNameAs, sameNameProblem, BIO_MIN } from "@/lib/studio";
+import { agreeFullCard, artistCard, cardSetupSecret, hasCard, saveTestCard } from "@/lib/artist-card";
+import { publishProblems, reviewAgain, sameNameAs, sameNameProblem, BIO_MIN, STALE_SAVE, captionsBase, chaptersBase, detailsBase, sentBase } from "@/lib/studio";
 import { CARD_WORKS } from "@/lib/card-sql";
 import { allTicked, editAsksTicks, keepEditTicks, EDIT_TICKS_MISSING } from "@/lib/checklists";
 import { BIO_MAX, LOOK_TAGS_MAX, LOOK_TITLE_MAX, STYLES_MAX } from "@/lib/profile-limits";
@@ -34,8 +35,10 @@ import { hasBookableHours, rewriteHoursInZone } from "@/lib/artist-hours";
 import { buySpots, chooseRenewals, draftOf, isDraft, noRoomToPublish, removeLook, renewDue, spotsOf, spotsPaidCheck } from "@/lib/look-spots";
 import { askAgain, requestCheck, requestChecks } from "@/lib/look-checks";
 import { asTyped } from "@/lib/form-text";
+import { CARD_CHARGED } from "@/lib/card-words";
 
-export type FormState = { error?: string; fieldErrors?: Record<string, string>; ok?: string } | undefined;
+/** `base`, after a look editor's save: the code of what's saved now, sent with the next save (lib/studio.ts detailsBase). */
+export type FormState = { error?: string; fieldErrors?: Record<string, string>; ok?: string; base?: string } | undefined;
 
 /** The checklist items ticked for a change to a tutorial on sale (EditChecklist.tsx), sent as "checklist". */
 const ticksSent = (formData?: FormData) => (formData?.getAll("checklist") ?? []).map(String);
@@ -130,9 +133,24 @@ export async function chooseCardLook(formData: FormData) {
   refresh();
 }
 
+/**
+ * The website's card agreement, ticked once in a form that charges the card for look spots or a team check (agree_card,
+ * components/CardAgreement.tsx), for a card saved in the iPhone app under its shorter agreement (the user approved the
+ * card agreement proposal, 2026-12-29): recorded for the card, or, left unticked, an error under the box. Null: go on.
+ */
+async function cardAgreed(userId: string, formData: FormData | undefined, what: string): Promise<FormState | null> {
+  if (await cardCoversSpots(userId)) return null;
+  if (formData?.get("agree_card") !== "on") return { fieldErrors: { agree_card: tickToUseCardFor(what) } };
+  await agreeFullCard(userId);
+  return null;
+}
+
 /** Buys look spots on the artist's saved card (lib/look-spots.ts): `spots` of them, for what's left of their month. */
 export async function buyLookSpots(_prev: FormState, formData: FormData): Promise<FormState> {
   const user = await requireUser(["expert"]);
+  if (await openedByApp()) return { error: IN_APP_BUY };
+  const ask = await cardAgreed(user.id, formData, "look spots");
+  if (ask) return ask;
   const r = await buySpots(user.id, Number(formData.get("spots")));
   refresh();
   return "ok" in r ? { ok: r.ok } : { error: r.error };
@@ -156,6 +174,12 @@ export async function saveRenewalChoice(_prev: FormState, formData: FormData): P
  */
 export async function haveLookChecked(lookId: string, _prev: FormState, formData: FormData): Promise<FormState> {
   const user = await requireUser(["expert"]);
+  // Asking again is free; paying for a check isn't done with the card in a page opened inside the iPhone app.
+  if (formData.get("again") !== "1" && await openedByApp()) return { error: IN_APP_BUY };
+  if (formData.get("again") !== "1") {
+    const ask = await cardAgreed(user.id, formData, "team checks");
+    if (ask) return ask;
+  }
   const r = formData.get("again") === "1" ? await askAgain(user.id, lookId) : await requestCheck(user.id, lookId);
   refresh();
   return "ok" in r ? { ok: r.ok } : { error: r.error };
@@ -169,24 +193,47 @@ export async function haveLookChecked(lookId: string, _prev: FormState, formData
  */
 export async function haveLooksChecked(_prev: FormState, formData: FormData): Promise<FormState> {
   const user = await requireUser(["expert"]);
+  if (await openedByApp()) return { error: IN_APP_BUY };
+  const ask = await cardAgreed(user.id, formData, "team checks");
+  if (ask) return ask;
   const r = await requestChecks(user.id, formData.getAll("look").map(String));
   return "ok" in r ? { ok: r.ok } : { error: r.error };
 }
 
 /**
  * Pays what the artist owes with their saved card now (payments.chargeArtistCard): after their look spots couldn't be
- * charged at renewal, so their hidden looks come back.
+ * charged at renewal, so their hidden looks come back. With a card saved in the iPhone app, the website's card
+ * agreement is ticked first, once (2026-12-29): what they owe has look spots in it.
  */
-export async function payOwedNow(_prev: FormState): Promise<FormState> {
+export async function payOwedNow(_prev: FormState, formData?: FormData): Promise<FormState> {
   const user = await requireUser(["expert"]);
+  if (await owesForSpots(user.id)) {
+    const ask = await cardAgreed(user.id, formData, "your look spots");
+    if (ask) return ask;
+  }
   const r = await chargeArtistCard(user.id, { quiet: true, asked: true });
   await spotsPaidCheck(user.id);
   refresh();
   if (r.kind === "charged") return { ok: `Paid ${formatUsd(r.total)} with your card ending ${r.last4}. Thanks.` };
   if (r.kind === "declined") return { error: `Your card was declined: ${r.why.replace(/\.$/, "")}. Save a new card on the Payouts page to pay.` };
   if (r.kind === "no-card") return { error: "Save a card on the Payouts page to pay." };
+  if (r.kind === "no-agreement") return { fieldErrors: { agree_card: tickToUseCardFor("your look spots") } };
   if (r.kind === "busy") return { error: "A payment is going through. Try again in a minute." };
   return { ok: "You don’t owe anything." };
+}
+
+/**
+ * The website's card agreement ticked before a renewal of their look spots, for a card saved in the iPhone app under its
+ * shorter agreement (the user approved the card agreement proposal, 2026-12-29): on their Looks page, never a page the
+ * app opens, where look spots are bought through Apple.
+ */
+export async function agreeCardForSpots(_prev: FormState, formData: FormData): Promise<FormState> {
+  const user = await requireUser(["expert"]);
+  if (await openedByApp()) return { error: IN_APP_BUY };
+  const ask = await cardAgreed(user.id, formData, "look spots");
+  if (ask) return ask;
+  refresh();
+  return { ok: "Thanks. Your look spots renew with this card." };
 }
 
 const titleSchema = z.string().trim().min(3, "Give the look a name.").max(LOOK_TITLE_MAX, `Keep the name to ${LOOK_TITLE_MAX} characters.`).refine(...withoutPromotion("content")).refine(...inEnglish());
@@ -207,6 +254,9 @@ function priceField(raw: FormDataEntryValue | null): number | null | "bad" {
  */
 export async function saveLookDetails(lookId: string, _prev: FormState, formData: FormData): Promise<FormState> {
   const { user, look } = await ownLook(lookId);
+  // Changed in the app or another tab since this form opened: not put back unseen (lib/studio.ts detailsBase).
+  const base = sentBase(formData);
+  if (base && base !== detailsBase(look)) return { error: STALE_SAVE };
   const published = look.status === "published";
   const errors: Record<string, string> = {};
   const rawTitle = String(formData.get("title") ?? "").trim();
@@ -282,12 +332,15 @@ export async function saveLookDetails(lookId: string, _prev: FormState, formData
   ].filter((c): c is string => !!c);
 
   // Unticked, a way of teaching keeps its price for next time (and a buyer's tutorial stays theirs).
-  const saved = await tx(async () => {
+  const saved = await tx<"saved" | "noRoom" | "stale">(async () => {
     // One at a time, so two quick saves can't take more room than there is (as createLook).
     if (doubles) {
       await one("SELECT 1 FROM expert_profiles WHERE user_id = ? FOR UPDATE", look.expert_id);
-      if ((await spotsOf(look.expert_id)).room <= 0) return false;
+      if ((await spotsOf(look.expert_id)).room <= 0) return "noRoom";
     }
+    // And a save from the other screen at the same moment can't slip in between.
+    const locked = await one<Look>("SELECT * FROM looks WHERE id = ? FOR UPDATE", lookId);
+    if (base && (!locked || detailsBase(locked) !== base)) return "stale";
     await run(
       `UPDATE looks SET title = ?, kind = ?, difficulty = ?, style_tags = ?, sell_tutorial = ?, sell_live = ?,
               price_cents = CASE WHEN ? THEN ? ELSE price_cents END,
@@ -300,9 +353,10 @@ export async function saveLookDetails(lookId: string, _prev: FormState, formData
       sellLive ? 1 : 0, livePrice as number | null,
       lookId,
     );
-    return true;
+    return "saved";
   });
-  if (!saved) return { fieldErrors: { teach: noRoomForBoth(!!(await spotsOf(look.expert_id)).owed) } };
+  if (saved === "stale") return { error: STALE_SAVE };
+  if (saved === "noRoom") return { fieldErrors: { teach: noRoomForBoth(!!(await spotsOf(look.expert_id)).owed) } };
   if (asks && changed.length) await keepEditTicks(look, user.id, `Details: ${changed.join(", ")}`);
   // A published look no longer taught one way (lib/off-sale.ts): live, its requests waiting for an answer are declined and
   // the learners told (sessions already confirmed go ahead); as a tutorial, checkouts not paid yet can't be finished.
@@ -315,8 +369,10 @@ export async function saveLookDetails(lookId: string, _prev: FormState, formData
     if (Number(full) === 1) after(() => notifyNewMatch(look.expert_id));
   }
   refresh();
-  if (!published) return { ok: "Draft saved. Only you can see it until you publish." };
-  return { ok: declined ? `Saved. Learners see the changes now, and ${declinedWords(declined)}` : "Saved. Learners see the changes now." };
+  const now = await getLook(lookId);
+  const savedBase = now ? detailsBase(now) : undefined;
+  if (!published) return { ok: "Draft saved. Only you can see it until you publish.", base: savedBase };
+  return { ok: declined ? `Saved. Learners see the changes now, and ${declinedWords(declined)}` : "Saved. Learners see the changes now.", base: savedBase };
 }
 
 /** Why a look can't be taught both ways yet: it would count as 2 looks, with no room for the second (saveLookDetails). */
@@ -359,6 +415,9 @@ export async function noteVideoLength(lookId: string, seconds: number) {
 export async function saveChapters(lookId: string, _prev: FormState, formData: FormData): Promise<FormState> {
   const { user, look } = await ownLook(lookId);
   if (!look.video_file) return { error: "Upload the video first, then add its timestamps." };
+  // Changed in the app or another tab since this page opened, or a new video came in: not put back unseen.
+  const base = sentBase(formData);
+  if (base && base !== chaptersBase(look.video_file, await getChapters(lookId))) return { error: STALE_SAVE };
   let raw: unknown;
   try {
     raw = JSON.parse(String(formData.get("chapters") ?? "[]"));
@@ -386,7 +445,10 @@ export async function saveChapters(lookId: string, _prev: FormState, formData: F
   const asks = editAsksTicks(look, user.id);
   if (asks && !allTicked(ticksSent(formData))) return { error: EDIT_TICKS_MISSING };
 
-  await tx(async () => {
+  const done = await tx<boolean>(async () => {
+    // A save from the other screen at the same moment can't slip in between.
+    const locked = await one<{ video_file: string | null }>("SELECT video_file FROM looks WHERE id = ? FOR UPDATE", lookId);
+    if (base && (!locked || chaptersBase(locked.video_file, await getChapters(lookId)) !== base)) return false;
     const existing = new Set((await all<{ id: string }>("SELECT id FROM look_chapters WHERE look_id = ?", lookId)).map((c) => c.id));
     const kept = new Set<string>();
     for (const c of chapters) {
@@ -400,11 +462,14 @@ export async function saveChapters(lookId: string, _prev: FormState, formData: F
     for (const id of existing) if (!kept.has(id)) await run("DELETE FROM look_chapters WHERE id = ?", id);
     if (length.success) await run("UPDATE looks SET video_seconds = ? WHERE id = ?", length.data, lookId);
     // Saved for this video: after a new one, learners see the steps again once they're saved for it (lib/snapshots.ts).
-    await run("UPDATE looks SET chapters_video = ? WHERE id = ?", look.video_file, lookId);
+    await run("UPDATE looks SET chapters_video = ? WHERE id = ?", locked?.video_file ?? look.video_file, lookId);
+    return true;
   });
+  if (!done) return { error: STALE_SAVE };
   if (asks) await keepEditTicks(look, user.id, chapters.length ? "Timestamps" : "Timestamps removed");
   refresh();
-  return { ok: chapters.length ? "Timestamps saved." : "Timestamps removed." };
+  const now = await getLook(lookId);
+  return { ok: chapters.length ? "Timestamps saved." : "Timestamps removed.", base: now ? chaptersBase(now.video_file, await getChapters(lookId)) : undefined };
 }
 
 const transcriptSchema = z
@@ -421,6 +486,10 @@ const transcriptSchema = z
 export async function saveTranscript(lookId: string, _prev: FormState, formData: FormData): Promise<FormState> {
   const { user, look } = await ownLook(lookId);
   if (!look.video_file) return { error: "Upload the video first." };
+  // Changed in the app or another tab since this page opened, or a new video came in: the captions are for the video
+  // the page showed, so they're not put on another one, nor over newer ones, unseen.
+  const base = sentBase(formData);
+  if (base && base !== captionsBase(look)) return { error: STALE_SAVE };
   let raw: unknown;
   try {
     raw = JSON.parse(String(formData.get("lines") ?? "[]"));
@@ -442,10 +511,18 @@ export async function saveTranscript(lookId: string, _prev: FormState, formData:
   }
   const asks = editAsksTicks(look, user.id);
   if (asks && !allTicked(ticksSent(formData))) return { error: EDIT_TICKS_MISSING };
-  await run("UPDATE looks SET transcript = ? WHERE id = ?", JSON.stringify({ video: look.video_file, lines }), lookId);
+  const done = await tx<boolean>(async () => {
+    // A save from the other screen at the same moment can't slip in between.
+    const locked = await one<{ video_file: string | null; transcript: string | null }>("SELECT video_file, transcript FROM looks WHERE id = ? FOR UPDATE", lookId);
+    if (!locked?.video_file || (base && captionsBase(locked) !== base)) return false;
+    await run("UPDATE looks SET transcript = ? WHERE id = ?", JSON.stringify({ video: locked.video_file, lines }), lookId);
+    return true;
+  });
+  if (!done) return { error: STALE_SAVE };
   if (asks) await keepEditTicks(look, user.id, "Captions");
   refresh();
-  return { ok: "Captions saved. Learners can turn them on once they unlock this look." };
+  const now = await getLook(lookId);
+  return { ok: "Captions saved. Learners can turn them on once they unlock this look.", base: now ? captionsBase(now) : undefined };
 }
 
 /** Deletes the captions; on a tutorial on sale, once the checklist is ticked (sent with the form). */
@@ -525,7 +602,7 @@ export async function publishLook(lookId: string, _prev: FormState): Promise<For
   const noRoom = await tx(async () => {
     await one("SELECT 1 FROM expert_profiles WHERE user_id = ? FOR UPDATE", look.expert_id);
     const why = await noRoomToPublish(lookId);
-    if (!why) await run("UPDATE looks SET status = 'published', published_at = COALESCE(published_at, ?), renew_off_until = NULL WHERE id = ?", nowIso(), lookId);
+    if (!why) await run("UPDATE looks SET status = 'published', published_at = COALESCE(published_at, ?), renew_off_until = NULL, unpaid_app = 0 WHERE id = ?", nowIso(), lookId);
     return why;
   });
   if (noRoom) return { error: noRoom };
@@ -559,7 +636,7 @@ async function toDraft(expertId: string, lookId: string): Promise<boolean> {
   return await tx(async () => {
     await one("SELECT 1 FROM expert_profiles WHERE user_id = ? FOR UPDATE", expertId);
     if (await draftOf(expertId, lookId)) return false;
-    await run("UPDATE looks SET status = 'draft', renew_off_until = NULL WHERE id = ? AND status = 'published'", lookId);
+    await run("UPDATE looks SET status = 'draft', renew_off_until = NULL, unpaid_app = 0 WHERE id = ? AND status = 'published'", lookId);
     return true;
   });
 }
@@ -601,7 +678,7 @@ export async function saveLiveSettings(_prev: FormState, formData: FormData): Pr
     return {
       error: await artistCard(user.id)
         ? "Your card on file has expired. Save a new one on the Payouts page first."
-        : "Save a card on the Payouts page first. It’s charged for any look spots or team checks you pay for, and anything you owe Blurbule.",
+        : `Save a card on the Payouts page first. ${CARD_CHARGED}`,
     };
   }
   // Their tax information, which Canada's reporting rules ask for from anyone selling live sessions (the user,
@@ -752,7 +829,8 @@ export async function saveTaxDetails(_prev: FormState, formData: FormData): Prom
 export async function startCardSetup(): Promise<string | null> {
   const user = await requireUser(["expert"]);
   try {
-    return await cardSetupSecret(user.id, await siteOrigin());
+    // The agreement beside the form: the app's on a page the iPhone app opens, the website's here (lib/legal.ts).
+    return await cardSetupSecret(user.id, await siteOrigin(), (await openedByApp()) ? DEBIT_CONSENT_APP_VERSION : DEBIT_CONSENT_VERSION);
   } catch (err) {
     console.error("[artist card] Couldn't start Stripe's card form.", err);
     return null;
@@ -767,7 +845,7 @@ export async function saveCardTestMode(_prev: FormState, formData: FormData): Pr
     number: String(formData.get("number") ?? ""),
     exp: String(formData.get("exp") ?? ""),
     cvc: String(formData.get("cvc") ?? ""),
-  });
+  }, (await openedByApp()) ? DEBIT_CONSENT_APP_VERSION : DEBIT_CONSENT_VERSION);
   if ("error" in saved) return { error: saved.error };
   refresh();
   return { ok: "Card saved." };

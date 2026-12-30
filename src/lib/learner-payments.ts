@@ -1,4 +1,5 @@
 import { all, one } from "@/lib/db";
+import { itemised } from "@/lib/money";
 import { receiptTax } from "@/lib/sales-tax";
 
 /**
@@ -43,6 +44,9 @@ export type LearnerPayment = {
   ptax_name: string | null;
   /** A refund Stripe hasn't taken yet (payments.refundPayment), tried again until it goes through: how much. */
   refund_due_cents: number | null;
+  /** Bought in the iPhone app (provider "apple"): what they paid Apple, in thousandths of `apple_currency`, before Apple's taxes. */
+  apple_currency: string | null;
+  apple_price_milli: number | null;
 };
 
 const SQL = `SELECT p.id, p.kind, p.ref_id, p.price_cents, p.user_fee_cents, p.total_cents, p.refunded_cents, p.status,
@@ -50,7 +54,7 @@ const SQL = `SELECT p.id, p.kind, p.ref_id, p.price_cents, p.user_fee_cents, p.t
                     COALESCE(s.title, l.title) AS look_title, p.snapshot_id, b.starts_at AS session_starts, b.minutes AS session_minutes,
                     COALESCE((SELECT SUM(d.amount_cents) FROM disputes d WHERE d.payment_id = p.id AND d.outcome = 'lost'), 0) AS bank_taken_cents,
                     EXISTS (SELECT 1 FROM disputes d WHERE d.payment_id = p.id AND d.outcome IS NULL AND d.status IN ('needs_response', 'under_review')) AS bank_disputing,
-                    p.tax_cents, p.tax_artist_cents, p.tax_province, p.ptax_cents, p.ptax_name,
+                    p.tax_cents, p.tax_artist_cents, p.tax_province, p.ptax_cents, p.ptax_name, p.apple_currency, p.apple_price_milli,
                     (SELECT COALESCE(r.amount_cents, p.total_cents - p.refunded_cents) FROM refund_retries r
                       WHERE r.payment_id = p.id AND r.done_at IS NULL ORDER BY r.created_at LIMIT 1) AS refund_due_cents
                FROM payments p
@@ -109,8 +113,22 @@ export function paymentState(p: LearnerPayment): { label: string; refunded: bool
   return { label: "Paid", refunded: false, back: 0 };
 }
 
-/** One line of what a payment cost (components/FeeRows.tsx FeeLines): what it is, its amount, and a total last. */
-export type CostLine = { label: string; cents: number; note?: string; total?: boolean };
+/** One line of what a payment cost (components/FeeRows.tsx FeeLines): what it is, its amount, and a total last. `text`: words or another currency in place of the amount. */
+export type CostLine = { label: string; cents: number; text?: string; note?: string; total?: boolean };
+
+/** Bought in the iPhone app, through Apple (lib/app-tutorials.ts). */
+export const boughtInApp = (p: Pick<LearnerPayment, "provider">) => p.provider === "apple";
+
+/** What they paid Apple for it, in the currency Apple charged ("$27.00", "CA$36.99"), before any taxes Apple added. */
+export function applePaid(p: Pick<LearnerPayment, "apple_currency" | "apple_price_milli" | "total_cents">, milli = p.apple_price_milli): string {
+  if (milli === null || !p.apple_currency) return formatUsdCents(p.total_cents);
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency: p.apple_currency }).format(milli / 1000);
+  } catch {
+    return formatUsdCents(p.total_cents);
+  }
+}
+const formatUsdCents = (cents: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
 
 /**
  * What a payment cost, itemised as checkout itemised it (checkout/[id]: the price, the platform and processing fees, a
@@ -126,6 +144,15 @@ export function costLines(p: LearnerPayment): CostLine[] {
     total: true,
   };
   if (p.kind === "settle") return [{ label: "What you owed", cents: p.price_cents }, ...(fees > 0 ? [{ label: "Card processing fee", cents: fees }] : []), total];
+  // Bought in the iPhone app: Apple charged it, in their own currency, and adds any taxes itself (its receipt has them).
+  if (boughtInApp(p)) {
+    const paid = applePaid(p);
+    return [
+      { label: "Tutorial, in the Blurbule app", cents: p.total_cents, text: paid },
+      { label: "Any applicable taxes", cents: 0, text: "Added by Apple" },
+      { label: "You paid Apple, before taxes", cents: p.total_cents, text: paid, total: true },
+    ];
+  }
   // A registered artist's own GST/HST on their price, then ours on our fees, then the province's own (lib/sales-tax.ts).
   const tax = receiptTax(p);
   const taxes: CostLine[] = tax
@@ -135,10 +162,12 @@ export function costLines(p: LearnerPayment): CostLine[] {
         ...(tax.provincial ? [{ label: tax.provincial.label, cents: tax.provincial.cents }] : []),
       ]
     : [];
+  // At the price they were shown, then the card processing fee (money.itemised; older payments keep their own lines).
+  const sold = itemised(p);
   return [
-    { label: p.kind === "video" ? "Tutorial" : "Live session", cents: p.price_cents },
-    ...(fees > 0 ? [{ label: "Platform and processing fees", cents: fees }] : []),
-    { label: "Subtotal", cents: p.price_cents + fees },
+    { label: p.kind === "video" ? "Tutorial" : "Live session", cents: sold.itemCents },
+    ...(sold.feeCents > 0 ? [{ label: sold.feeLabel, cents: sold.feeCents }] : []),
+    { label: "Subtotal", cents: sold.subtotalCents },
     ...(taxes.length ? taxes : [{ label: "Taxes", cents: 0 }]),
     total,
   ];
@@ -147,6 +176,8 @@ export function costLines(p: LearnerPayment): CostLine[] {
 /** What came back of a payment, refunded to their card or taken back by their bank, and what they paid in the end; none when nothing did. */
 export function backLines(p: LearnerPayment, timezone: string): CostLine[] {
   if (!wasCharged(p) || (p.refunded_cents <= 0 && p.bank_taken_cents <= 0)) return [];
+  // Apple refunds all of it, with its taxes.
+  if (boughtInApp(p)) return [{ label: "Refunded by Apple", note: p.refunded_at ? formatDay(p.refunded_at, timezone) : undefined, cents: -p.refunded_cents, text: `−${applePaid(p)}` }];
   return [
     ...(p.refunded_cents > 0
       ? [{ label: "Refunded to your card", note: p.refunded_at ? formatDay(p.refunded_at, timezone) : undefined, cents: -p.refunded_cents }]
@@ -157,8 +188,9 @@ export function backLines(p: LearnerPayment, timezone: string): CostLine[] {
 }
 
 /** What they've paid in all, after refunds and what their bank took back. */
+// In US dollars: what they paid Apple in another currency (in the app, in Canada) isn't added in.
 export const paidSoFar = (payments: LearnerPayment[]) =>
-  payments.filter(wasCharged).reduce((n, p) => n + p.total_cents - p.refunded_cents - p.bank_taken_cents, 0);
+  payments.filter((p) => wasCharged(p) && (!boughtInApp(p) || p.apple_currency === "USD")).reduce((n, p) => n + p.total_cents - p.refunded_cents - p.bank_taken_cents, 0);
 
 /** Where the thing bought lives: the tutorial's page, or the session's (nothing, for what they owed). */
 export const paymentHref = (p: LearnerPayment) => (p.kind === "video" ? `/looks/${p.ref_id}` : p.kind === "live" ? `/sessions/${p.ref_id}` : null);

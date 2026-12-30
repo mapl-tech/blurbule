@@ -7,6 +7,9 @@ import { z } from "zod";
 import { withoutPromotion } from "@/lib/self-promotion";
 import { endOtherSessions, hasPassword, hashPassword, homeFor, requireUser, startSession, verifyPassword, type Role } from "@/lib/auth";
 import { confirmedWithGoogle, googleLinkOf, spendConfirmation, unlinkGoogle } from "@/lib/google";
+import { appleLinkOf, revokeApple, unlinkApple } from "@/lib/apple";
+import { confirmedWithApple, spendAppleConfirmation } from "@/lib/apple-web";
+import { signInWith } from "@/lib/sign-in-words";
 import { one, run } from "@/lib/db";
 import { newPasswordProblem } from "@/lib/pwned";
 import { NAME_MAX, joinName } from "@/lib/names";
@@ -43,14 +46,22 @@ async function checkPassword(userId: string, password: string): Promise<string |
 
 /**
  * Checks it's them before a change: their current password, or for someone with no password (they signed up with
- * Google), a check with Google on this device in the last few minutes (lib/google.ts).
+ * Apple or Google), a check with Apple or Google on this device in the last few minutes (lib/apple-web.ts,
+ * lib/google.ts).
  */
 async function checkIdentity(userId: string, password: string): Promise<string | null> {
   if (await hasPassword(userId)) return await checkPassword(userId, password);
-  if (await confirmedWithGoogle(userId)) return null;
-  // The check ran out while the form was open: the page shows the Google button again.
+  if ((await confirmedWithGoogle(userId)) || (await confirmedWithApple(userId))) return null;
+  // The check ran out while the form was open: the page shows the Apple or Google button again.
   refresh();
-  return "Confirm it’s you with Google again first. A check counts for 10 minutes.";
+  const ways = { apple: !!(await appleLinkOf(userId)), google: !!(await googleLinkOf(userId)) };
+  return `Confirm it’s you with ${ways.apple && ways.google ? "Apple or Google" : signInWith(ways)} again first. A check counts for 10 minutes.`;
+}
+
+/** Uses up a check with Apple or Google, once the change it was for is made: the next change asks again. */
+async function spendChecks(userId: string) {
+  await spendConfirmation(userId);
+  await spendAppleConfirmation(userId);
 }
 
 /** Sends the confirmation link again: to the new address someone is moving to, or else to their own. 3 an hour. */
@@ -165,8 +176,8 @@ async function emailTheLink(user: { id: string; email: string; display_name: str
   await noteAttempt(key);
   const sent = await askToConfirm(user, details, await siteOrigin());
   if (!sent) return { error: `The email didn’t go through just now, so nothing has changed. Try again in a few minutes, or write to us at ${CONTACT_EMAIL} if it keeps happening.` };
-  // A check with Google counts once: the next change asks again.
-  if (!(await hasPassword(user.id))) await spendConfirmation(user.id);
+  // A check with Apple or Google counts once: the next change asks again.
+  if (!(await hasPassword(user.id))) await spendChecks(user.id);
   const w = changeWords(details, user.email);
   return {
     ok:
@@ -198,7 +209,7 @@ export async function changeEmail(_prev: AccountState, formData: FormData): Prom
     await noteAttempt(key);
     const sent = await sendVerification(user, email, await siteOrigin(), { change: true });
     if (!sent) return { error: `The email didn’t go through just now, so nothing has changed. Try again in a few minutes, or write to us at ${CONTACT_EMAIL} if it keeps happening.` };
-    if (!(await hasPassword(user.id))) await spendConfirmation(user.id);
+    if (!(await hasPassword(user.id))) await spendChecks(user.id);
     refresh();
     return { ok: `Almost done: open the link we sent to ${email} within ${CONFIRM_LINK_MINUTES} minutes and press “Use this email address”. Until then, we’ll keep using ${user.email}.` };
   }
@@ -239,7 +250,7 @@ export async function changePassword(_prev: AccountState, formData: FormData): P
 /**
  * Deletes a profile, or the whole account (lib/profile-delete.ts, the user's rules of 2026-12-12): someone who learns and
  * teaches chooses which, someone with one profile deletes the account. Needs their password (or a fresh check with
- * Google) and the "can't be undone" box, and nothing unsettled on the side that's going: sessions booked or asked for,
+ * Apple or Google) and the "can't be undone" box, and nothing unsettled on the side that's going: sessions booked or asked for,
  * money Blurbule owes them, or money they owe. Then it waits for the link emailed to them (app/actions/confirm.ts
  * deletes it, checking all that again).
  */
@@ -271,8 +282,8 @@ export async function settleUp() {
 }
 
 /**
- * Emails someone who signed up with Google the link to choose a password, so they can log in with their email address
- * too. The same link as a reset (lib/account.ts words it for them), and the same limit: 3 an hour.
+ * Emails someone who signed up with Apple or Google the link to choose a password, so they can log in with their email
+ * address too. The same link as a reset (lib/account.ts words it for them), and the same limit: 3 an hour.
  */
 export async function sendPasswordSetupLink(_prev: AccountState): Promise<AccountState> {
   const user = await requireUser();
@@ -283,14 +294,32 @@ export async function sendPasswordSetupLink(_prev: AccountState): Promise<Accoun
   return sent ? { ok: `Sent. Follow the link we sent to ${user.email} to choose your password.` } : { error: "The email didn’t go through just now. Try again in a few minutes." };
 }
 
-/** Disconnects Google, for someone who has a password to log in with instead. Asks for it, as a change to signing in. */
+/**
+ * Disconnects Google, for someone who has a password to log in with instead. Asks for it, as a change to signing in.
+ * Then back to the Account page, which says it's disconnected (the form it was sent from is gone from the page by then).
+ */
 export async function disconnectGoogle(_prev: AccountState, formData: FormData): Promise<AccountState> {
   const user = await requireUser();
-  if (!await googleLinkOf(user.id)) return { ok: "Google isn’t connected." };
+  if (!await googleLinkOf(user.id)) redirect("/account?google=disconnected#sign-in");
   if (!await hasPassword(user.id)) return { error: "Choose a password first, so you can still log in once Google is disconnected." };
   const wrong = await checkPassword(user.id, String(formData.get("current") ?? ""));
   if (wrong) return { fieldErrors: { current: wrong } };
   await unlinkGoogle(user.id);
-  refresh();
-  return { ok: "Google is disconnected. Log in with your email address and password from now on." };
+  redirect("/account?google=disconnected#sign-in");
+}
+
+/**
+ * Disconnects Apple, for someone who has a password to log in with instead, as Google is (above), and ends the
+ * connection at Apple too, as Apple asks, when there's a token to end it with (lib/apple.ts).
+ */
+export async function disconnectApple(_prev: AccountState, formData: FormData): Promise<AccountState> {
+  const user = await requireUser();
+  const link = await appleLinkOf(user.id);
+  if (!link) redirect("/account?apple=disconnected#sign-in");
+  if (!await hasPassword(user.id)) return { error: "Choose a password first, so you can still log in once Apple is disconnected." };
+  const wrong = await checkPassword(user.id, String(formData.get("current") ?? ""));
+  if (wrong) return { fieldErrors: { current: wrong } };
+  await unlinkApple(user.id);
+  after(() => revokeApple(link.refresh_token, user.id, link.refresh_client));
+  redirect("/account?apple=disconnected#sign-in");
 }

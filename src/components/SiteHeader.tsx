@@ -135,7 +135,7 @@ export async function SiteHeader() {
           </>
         )}
 
-        {/* Below 1024px a member has two menus, after the bell: their portal's (an iris with L or A in it), with the way out at its
+        {/* Below 1024px a member has two menus, after the bell: their portal's (L or A in a rounded square), with the way out at its
             end, and the site's (three lines), as a visitor has (the user, 2026-12-20: "have a separate one for home
             menu elements and learner portal element, keep the notification bell"). Their lists open against the right
             end of this row. */}

@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useActionForm } from "./useActionForm";
 import { saveHours, type FormState } from "@/app/actions/studio";
-import { MIN_NOTICE_HOURS, lengthWords } from "@/lib/booking-rules";
+import { lengthWords } from "@/lib/booking-rules";
+import { CALENDAR_WORDS as CW } from "@/lib/availability-words";
 import {
   HOUR_STEP,
   addDays,
@@ -167,7 +168,7 @@ export function AvailabilityCalendar({
               className="btn btn-secondary btn-sm size-11 p-0"
               onClick={() => setMonth((m) => m - 1)}
               disabled={month === 0}
-              aria-label="Previous month"
+              aria-label={CW.previous}
             >
               <Chevron dir="left" />
             </button>
@@ -176,7 +177,7 @@ export function AvailabilityCalendar({
               className="btn btn-secondary btn-sm size-11 p-0"
               onClick={() => setMonth((m) => m + 1)}
               disabled={month >= calendarMonths(firstDate, lastDate) - 1}
-              aria-label="Next month"
+              aria-label={CW.next}
             >
               <Chevron dir="right" />
             </button>
@@ -190,7 +191,7 @@ export function AvailabilityCalendar({
               type="button"
               onClick={() => toggleWeekday(i)}
               className="min-h-11 rounded-[10px] text-tag font-semibold text-ink-2 hover:bg-blush-100 hover:text-ink"
-              aria-label={`Choose every ${w} in ${monthName(first)}`}
+              aria-label={CW.everyWeekday(w, monthName(first))}
             >
               {w.slice(0, 3)}
             </button>
@@ -206,14 +207,12 @@ export function AvailabilityCalendar({
             const taken = bookedByDate.get(d) ?? [];
             const isOpen = open(d);
             const isSelected = selected.includes(d);
-            const label = [
+            const label = CW.dateLabel(
               longDate(d),
-              d === today ? "today" : null,
-              free.length ? `free ${free.map((b) => `${clockLabel(b.start_min)} to ${clockLabel(b.end_min)}`).join(" and ")}` : null,
-              taken.length ? `${taken.length} booked session${taken.length === 1 ? "" : "s"}` : null,
-            ]
-              .filter(Boolean)
-              .join(", ");
+              d === today,
+              free.map((b) => `${clockLabel(b.start_min)} to ${clockLabel(b.end_min)}`),
+              taken.length,
+            );
             return (
               <button
                 key={d}
@@ -248,21 +247,24 @@ export function AvailabilityCalendar({
 
         {/* The key: just the dot, on a small copy of a date in the calendar (the user, 2026-12-11: "i just want 2
             indicators - no dot (not booked); dot (booked)"). */}
-        <ul role="list" aria-label="Key" className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-label text-ink-2">
+        <ul role="list" aria-label={CW.key} className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-label text-ink-2">
           <li className="inline-flex items-center gap-2">
             <KeyDate />
-            Not booked
+            {CW.notBooked}
           </li>
           <li className="inline-flex items-center gap-2">
             <KeyDate booked />
-            Booked
+            {CW.booked}
           </li>
         </ul>
         {/* Always in view, so artists know which dates they can set (the user, 2026-12-11: "the artists should know they
             can only set their availability for the next 4 weeks at every time"; 14 days since 2026-12-12). */}
         <p className="mt-4 rounded-[14px] bg-blush-100 px-4 py-3 text-small text-ink">
-          You can set hours from <span className="font-semibold">{shortDate(firstDate)}</span> to{" "}
-          <span className="font-semibold">{shortDate(lastDate)}</span>, the dates learners can book. A new date opens every day.
+          {CW.range.before}
+          <span className="font-semibold">{shortDate(firstDate)}</span>
+          {CW.range.middle}
+          <span className="font-semibold">{shortDate(lastDate)}</span>
+          {CW.range.after}
         </p>
       </div>
 
@@ -370,10 +372,8 @@ function HoursPanel({
   if (!selected.length) {
     return (
       <div className={box}>
-        <h3 className="text-title font-semibold text-ink">Choose dates</h3>
-        <p className="mt-2 text-small text-ink-2">
-          Tap the dates you’re free, then set the hours for each one. Tap a weekday to choose all its open dates this month.
-        </p>
+        <h3 className="text-title font-semibold text-ink">{CW.chooseTitle}</h3>
+        <p className="mt-2 text-small text-ink-2">{CW.chooseText}</p>
         {!zoneSet && <ZoneNotice className="mt-4" />}
         {notice && (
           <p className="notice notice-success mt-4" role="status">
@@ -397,22 +397,20 @@ function HoursPanel({
       return out;
     });
     const others = selected.length - 1;
-    setCopied(`Copied ${shortDate(from)}’s hours to the other ${others} date${others === 1 ? "" : "s"}.`);
+    setCopied(CW.copied(shortDate(from), others));
   }
 
   return (
     <div ref={panel} className={box}>
       <div className="flex-none">
         <div className="flex items-center justify-between gap-3">
-          <h3 className="text-title font-semibold text-ink">Your hours</h3>
+          <h3 className="text-title font-semibold text-ink">{CW.hoursTitle}</h3>
           <button type="button" onClick={onUnselect} className="btn btn-ghost btn-sm -mr-3 whitespace-nowrap">
-            {selected.length > 1 ? "Unselect all" : "Unselect"}
+            {CW.unselect(selected.length)}
           </button>
         </div>
         {selected.length > 1 && (
-          <p className="text-small text-ink-2">
-            {selected.length} dates. Tap one to change its hours.
-          </p>
+          <p className="text-small text-ink-2">{CW.dates(selected.length)}</p>
         )}
       </div>
       <p className="sr-only" role="status">
@@ -471,17 +469,17 @@ function HoursPanel({
           {dirty ? (
             <>
               <span aria-hidden className="size-2 rounded-full bg-rose-700" />
-              Not saved yet
+              {CW.notSaved}
             </>
           ) : (
             <>
               <CheckMark />
-              Saved
+              {CW.saved}
             </>
           )}
         </p>
         <button className="btn btn-primary w-full" disabled={saving || !dirty || !zoneSet}>
-          {saving ? "Saving…" : "Save hours"}
+          {saving ? CW.saving : CW.save}
         </button>
         {error && (
           <p className="notice notice-error" role="alert">
@@ -497,9 +495,9 @@ function HoursPanel({
 function ZoneNotice({ className = "" }: { className?: string }) {
   return (
     <p className={`notice notice-warn ${className}`} role="status">
-      Confirm your time zone before you save, so learners see your hours at the right times.{" "}
+      {CW.zoneFirst}{" "}
       <a href="#timezone" className="link font-semibold">
-        Confirm it
+        {CW.confirmIt}
       </a>
     </p>
   );
@@ -580,7 +578,7 @@ function DayHours({
             >
               {day}
               <Chevron dir="up" />
-              <span className="sr-only">, close</span>
+              <span className="sr-only">{CW.close}</span>
             </button>
           ) : (
             day
@@ -588,26 +586,23 @@ function DayHours({
         </h4>
         {others > 0 && rows.length > 0 && (
           <button type="button" onClick={onCopy} className="btn btn-ghost btn-sm -mr-3 text-rose-700">
-            Copy to all<span className="sr-only"> dates: {day}’s hours</span>
+            {CW.copyAll}<span className="sr-only">{CW.copyAllNamed(day)}</span>
           </button>
         )}
       </div>
       {tooSoonBefore > 0 && (
-        <p className="mb-1 text-label text-ink-2">
-          Learners book at least {MIN_NOTICE_HOURS} hours ahead, so they can’t book times before {clockLabel(tooSoonBefore)} on this
-          date.
-        </p>
+        <p className="mb-1 text-label text-ink-2">{CW.tooSoon(clockLabel(tooSoonBefore))}</p>
       )}
 
       {rows.length ? (
         <ul role="list" className="mt-2 flex flex-col gap-3">
           {rows.map((r, i) => {
-            const which = rows.length > 1 ? `${day}, time ${i + 1}` : day;
+            const which = CW.which(day, i, rows.length);
             return (
               <li key={r.key} data-row={r.key}>
                 <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-2">
                   <select
-                    aria-label={`From, ${which}`}
+                    aria-label={CW.from(which)}
                     className="input input-time tabular-nums"
                     value={clockValue(r.start)}
                     onChange={(e) => change(r.key, { start: toMin(e.target.value) })}
@@ -619,10 +614,10 @@ function DayHours({
                     ))}
                   </select>
                   <span aria-hidden className="text-small text-ink-2">
-                    to
+                    {CW.toWord}
                   </span>
                   <select
-                    aria-label={`To, ${which}`}
+                    aria-label={CW.to(which)}
                     className="input input-time tabular-nums"
                     value={clockValue(r.end)}
                     onChange={(e) => change(r.key, { end: toMin(e.target.value) })}
@@ -637,31 +632,29 @@ function DayHours({
                     type="button"
                     onClick={() => onChange(rows.filter((x) => x.key !== r.key))}
                     className="btn btn-ghost size-11 shrink-0 p-0 text-ink-2 hover:text-danger"
-                    aria-label={`Remove ${clockLabel(r.start)} to ${clockLabel(r.end)}, ${day}`}
+                    aria-label={CW.remove(clockLabel(r.start), clockLabel(r.end), day)}
                   >
                     <TrashCan />
                   </button>
                 </div>
                 {sessionsIn({ start_min: r.start, end_min: r.end }, sessionMinutes) === 0 && (
-                  <p className="mt-1.5 text-label text-danger">Too short for a session ({lengthWords(sessionMinutes)}).</p>
+                  <p className="mt-1.5 text-label text-danger">{CW.tooShort(lengthWords(sessionMinutes))}</p>
                 )}
               </li>
             );
           })}
         </ul>
       ) : (
-        <p className="mt-1 text-small text-ink-2">No hours on this date.</p>
+        <p className="mt-1 text-small text-ink-2">{CW.noHours}</p>
       )}
 
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <button type="button" onClick={add} className="btn btn-ghost btn-sm -ml-3 text-rose-700">
           <PlusMark />
-          Add a time<span className="sr-only">, {day}</span>
+          {CW.addTime}<span className="sr-only">, {day}</span>
         </button>
         {room > 0 && (
-          <span className="text-label text-ink-2">
-            Room for {room} session{room === 1 ? "" : "s"}
-          </span>
+          <span className="text-label text-ink-2">{CW.room(room)}</span>
         )}
       </div>
 
@@ -669,12 +662,10 @@ function DayHours({
         <div className="mt-3 rounded-[14px] bg-blush-100 px-4 py-3">
           <ul role="list" className="flex flex-col gap-1 text-small text-ink">
             {booked.map((t) => (
-              <li key={t.start_min}>
-                Booked {clockLabel(t.start_min)} to {clockLabel(t.end_min)}, {t.name}
-              </li>
+              <li key={t.start_min}>{CW.bookedAt(clockLabel(t.start_min), clockLabel(t.end_min), t.name)}</li>
             ))}
           </ul>
-          <p className="mt-1 text-label text-ink-2">Booked sessions stay booked, whatever you change here.</p>
+          <p className="mt-1 text-label text-ink-2">{CW.bookedStay}</p>
         </div>
       )}
     </section>
@@ -719,7 +710,7 @@ function DaySummary({
           {changed && (
             <>
               <span aria-hidden className="size-2 shrink-0 rounded-full bg-rose-700" />
-              <span className="sr-only">, not saved yet,</span>
+              <span className="sr-only">{CW.notSavedShort}</span>
             </>
           )}
         </span>
@@ -730,9 +721,9 @@ function DaySummary({
                   {clockLabel(r.start)} to {clockLabel(r.end)}
                 </span>
               ))
-            : "No hours"}
-          {tooShort && <span className="block">Too short for a session</span>}
-          {booked > 0 && <span className="block text-ink-2">{booked} booked</span>}
+            : CW.noHoursShort}
+          {tooShort && <span className="block">{CW.tooShortShort}</span>}
+          {booked > 0 && <span className="block text-ink-2">{CW.bookedCount(booked)}</span>}
         </span>
         <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-2 group-hover:text-ink">
           <Chevron dir="down" />

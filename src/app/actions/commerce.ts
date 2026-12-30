@@ -2,10 +2,10 @@
 
 import { suspendedNote } from "@/lib/admin-moderate";
 import { redirect } from "next/navigation";
-import { requireUser } from "@/lib/auth";
+import { IN_APP_BUY, openedByApp, requireUser } from "@/lib/auth";
 import { one } from "@/lib/db";
 import { authorizePayment, buyerBlock, closeCheckouts, createPayment, createSettlement, failPayment, fulfillPayment, getPayment, learnerOwes, needsTaxPlace, stillPayable } from "@/lib/payments";
-import { formatUsd } from "@/lib/money";
+import { formatUsd, tutorialShownCents } from "@/lib/money";
 import { run, nowIso } from "@/lib/db";
 import { logEvent } from "@/lib/events";
 import { CANCEL_POLICY_VERSION } from "@/lib/legal";
@@ -41,6 +41,8 @@ export async function buyLook(lookId: string, formData: FormData) {
   if (!look.sell_tutorial || !look.video_file) redirect(`/looks/${lookId}`);
   // Paying waits until the email is confirmed; the look page says so and offers the link again.
   if (await hasPurchased(user.id, lookId) || look.expert_id === user.id || !user.email_verified_at) redirect(`/looks/${lookId}`);
+  // Opened inside the iPhone app: bought through Apple there, never with a card here; the look page says so.
+  if (await openedByApp()) redirect(`/looks/${lookId}`);
   // The box agreeing to start straight away (and so giving up the right to cancel) must be ticked.
   if (formData.get("startNow") !== "yes") redirect(`/looks/${lookId}?agree=1#buy-h`);
   // Owing after a bank dispute our team ruled wasn't valid: that's paid first (the user, 2026-12-12).
@@ -51,9 +53,10 @@ export async function buyLook(lookId: string, formData: FormData) {
   // A checkout they already have open for it (another tab, or Back and Buy again), at today's price, is the one they
   // pay: two open at once could both be paid (payments.markPaid gives the second back, but better not to take it).
   const open = await one<{ id: string }>(
-    `SELECT id FROM payments WHERE user_id = ? AND kind = 'video' AND ref_id = ? AND status = 'pending' AND price_cents = ?
+    `SELECT id FROM payments WHERE user_id = ? AND kind = 'video' AND ref_id = ? AND status = 'pending' AND price_cents = ? AND user_fee_cents = ?
         AND (provider_ref IS NULL OR provider_ref <> 'card-on-file') AND created_at > ? ORDER BY created_at DESC LIMIT 1`,
-    user.id, look.id, look.price_cents, new Date(Date.now() - 23 * 3_600_000).toISOString(),
+    // At today's fees too (money.tutorialShownCents, since 2026-12-28): one opened at older fees is closed below, not opened again.
+    user.id, look.id, look.price_cents, tutorialShownCents(look.price_cents) - look.price_cents, new Date(Date.now() - 23 * 3_600_000).toISOString(),
   );
   // The look as it is now is what they're buying (lib/snapshots.ts): kept with the payment, and brought up to date on
   // a checkout they open again, since they've just seen it as it is now.
@@ -145,6 +148,7 @@ export async function payWithTestCard(paymentId: string, _prev: CheckoutState, f
   const user = await requireUser();
   const p = await getPayment(paymentId);
   if (!p || p.user_id !== user.id || p.provider !== "test") return { error: "This checkout isn’t available." };
+  if (p.kind !== "live" && p.kind !== "settle" && await openedByApp()) return { error: IN_APP_BUY };
   if (needsTaxPlace(p)) return { error: "Add your billing address first, for sales tax." };
   if (p.status !== "pending") {
     return {

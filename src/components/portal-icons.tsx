@@ -16,6 +16,7 @@ import {
   PlusCircle,
   Receipt,
   Shield,
+  Sparkle,
   Swap,
   UserCircle,
 } from "@/components/icons";
@@ -40,4 +41,5 @@ export const PORTAL_ICONS: Record<PortalIcon, (p: { className?: string }) => Rea
   shield: Shield,
   swap: Swap,
   plus: PlusCircle,
+  tour: Sparkle,
 };

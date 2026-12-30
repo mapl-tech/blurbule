@@ -6,6 +6,8 @@ import { DeckPhone } from "@/components/DeckDemo";
 import { ShuffleCards } from "@/components/ShuffleCards";
 import { HeroCtaWatch } from "@/components/HeroCtaWatch";
 import { HomeMotion } from "@/components/HomeMotion";
+import { SITE_URL } from "@/lib/site-url";
+import { organizationLd } from "@/lib/site-nav";
 // The hero photo (2026-12-21): seen over a learner's shoulder at her makeup desk, she follows a makeup artist on her
 // laptop, one hand on the keys and a powder brush in the other, while the artist on the screen smiles and holds up a
 // blush palette. The user picked it over the vanity photo ("use version 1 on the home page instead of option 2") and
@@ -207,9 +209,13 @@ function Checks({ items }: { items: string[] }) {
   );
 }
 
+/** Who Blurbule is and its own social accounts, for search engines. */
+const ORGANIZATION = JSON.stringify({ "@context": "https://schema.org", ...organizationLd(SITE_URL) }).replace(/</g, "\\u003c");
+
 export default function Home() {
   return (
     <div className="sorbet-page">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ORGANIZATION }} />
 
       {/* The sections in the user's order (2026-12-20): hero, How it works, Swipe right, Why it works, Skin tones,
           Learn and teach, and nothing after it: "Asking for a friend?" left for the FAQ page (its six answers were

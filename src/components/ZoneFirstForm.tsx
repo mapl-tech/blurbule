@@ -6,6 +6,7 @@ import { confirmTimezone } from "@/app/actions/timezone";
 import { canonicalZone, zoneChoices, zoneLabel, type ZoneChoice } from "@/lib/zones";
 import { useIsClient } from "./AuthForms";
 import { Clock } from "./icons";
+import { ZONE_WORDS as ZW } from "@/lib/availability-words";
 
 /** The zone the device is set to, once in the browser (empty while rendering on the server). */
 function useDeviceZone() {
@@ -57,10 +58,12 @@ export function ZoneFirstForm({
         <p id="timezone" className="flex scroll-mt-24 flex-wrap items-center gap-x-2 gap-y-1 text-small text-ink-2">
           <Clock className="size-[18px] text-rose-700" />
           <span>
-            Times are in <strong className="font-semibold text-ink">{zoneLabel(current)}</strong>.
+            {ZW.timesIn.before}
+            <strong className="font-semibold text-ink">{zoneLabel(current)}</strong>
+            {ZW.timesIn.after}
           </span>
           <button type="button" className="link font-semibold" onClick={() => setConfirmed(false)}>
-            Change
+            {ZW.change}
           </button>
         </p>
         {children}
@@ -87,13 +90,13 @@ export function ZoneFirstForm({
       }}
     >
       <div>
-        <h2 className="text-title font-semibold text-ink">First, your time zone</h2>
-        <p className="mt-1 max-w-[36rem] text-small text-ink-2">Check it’s where you’ll be {before}. Every time here is shown in it.</p>
+        <h2 className="text-title font-semibold text-ink">{ZW.title}</h2>
+        <p className="mt-1 max-w-[36rem] text-small text-ink-2">{ZW.intro(before)}</p>
       </div>
       <div className="flex flex-col items-start gap-3">
         <div className="w-full max-w-[40rem]">
           <label htmlFor="zone-first" className="field-label">
-            Your time zone
+            {ZW.label}
           </label>
           <select
             id="zone-first"
@@ -103,9 +106,9 @@ export function ZoneFirstForm({
             className="input"
             aria-describedby={places ? "zone-first-places" : undefined}
           >
-            {value ? null : <option value="">Choose your time zone…</option>}
+            {value ? null : <option value="">{ZW.choose}</option>}
             {value && !named.some((z) => z.value === value) && !(client && other.some((z) => z.value === value)) ? <option value={value}>{value === canonicalZone(current) ? currentLabel : zoneLabel(value)}</option> : null}
-            <optgroup label="Time zones">
+            <optgroup label={ZW.named}>
               {named.map((z) => (
                 <option key={z.value} value={z.value}>
                   {z.label}
@@ -113,7 +116,7 @@ export function ZoneFirstForm({
               ))}
             </optgroup>
             {client && (
-              <optgroup label="Other places, by UTC offset">
+              <optgroup label={ZW.other}>
                 {other.map((z) => (
                   <option key={z.value} value={z.value}>
                     {z.label}
@@ -124,19 +127,19 @@ export function ZoneFirstForm({
           </select>
           {places ? (
             <p id="zone-first-places" className="field-hint mt-1.5">
-              Includes {places}
+              {ZW.places(places)}
             </p>
           ) : null}
         </div>
         <button className="btn btn-primary" disabled={!value || pending}>
-          {pending ? "Saving…" : "Use this time zone"}
+          {pending ? ZW.saving : ZW.use}
         </button>
       </div>
       {device && canonicalZone(device) !== value && (
         <p className="text-label text-ink-2">
-          Your device is set to {zoneLabel(device)}.{" "}
+          {ZW.device(zoneLabel(device))}{" "}
           <button type="button" className="link font-semibold" onClick={() => setPicked(canonicalZone(device))}>
-            Use that
+            {ZW.useThat}
           </button>
         </p>
       )}

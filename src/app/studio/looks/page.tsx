@@ -2,8 +2,8 @@ import Link from "next/link";
 import { firstName } from "@/lib/names";
 import { Suspense } from "react";
 import { requireArtist } from "@/lib/artist-gate";
-import { all, one } from "@/lib/db";
-import { CARD_LOOK_ORDER } from "@/lib/queries";
+import { IN_APP_BUY, openedByApp } from "@/lib/auth";
+import { all } from "@/lib/db";
 import { CardLookBadge, CardLookStar } from "@/components/CardLookStar";
 import { formatUsd, withCardFee } from "@/lib/money";
 import { createLook } from "@/app/actions/studio";
@@ -11,31 +11,33 @@ import { Plus } from "@/components/icons";
 import { SlideIntoView } from "@/components/SlideIntoView";
 import { AfterPhoto, EmptyState, PageSkeleton } from "@/components/ui";
 import { LookStatusTags, LookStatusWords } from "@/components/LookStatusTags";
-import { BADGE_SQL } from "@/lib/badge";
-import { isFullLook, lookKindLabel } from "@/lib/look-kinds";
-import { lengthWords } from "@/lib/booking-rules";
 import { PaymentNote } from "@/components/PaymentNote";
 import { ACCOUNT_ISSUES } from "@/lib/payment-issues";
-import { COUNTS_SQL, FREE_LOOKS, LOOK_WEIGHT_SQL, SPOT_CENTS, draftOf, looksWords, renewalQuote, renewalQuotes, spotHistory, spotQuotes, spotsOf, type SpotRow } from "@/lib/look-spots";
-import { artistCard, artistDebt, settleCharge, usableCard } from "@/lib/payments";
+import { COUNTS_SQL, FREE_LOOKS, LOOK_WEIGHT_SQL, SPOT_CENTS, draftOf, looksWords, renewalQuotes, spotQuotes, type SpotRow } from "@/lib/look-spots";
+import { allLooksIntro, cardLookOf, dayIn, lookLines, spotSummary, starrable, studioLooksOf, type LookLineKind } from "@/lib/studio-looks";
+import { artistCard, artistDebt, settleCharge } from "@/lib/payments";
 import { taxLabel } from "@/lib/sales-tax";
 import { orderNumber } from "@/lib/order-number";
 import { formatDay } from "@/lib/learner-payments";
-import { BuySpotsForm, PayOwedForm, RenewChoiceForm, SpotActions, type RenewQuoteView, type SpotQuoteView } from "@/components/LookSpotsForms";
+import { BuySpotsForm, PayOwedForm, RenewAgreeForm, RenewChoiceForm, SpotActions, type RenewQuoteView, type SpotQuoteView } from "@/components/LookSpotsForms";
+import { coversSpotsAndChecks } from "@/lib/legal";
 import { CheckNudge, VerifyLook, type CheckOfferView } from "@/components/CheckNudge";
 import { LookKindFilter } from "@/components/LookKindFilter";
 import { checkOffer } from "@/lib/look-checks";
 
 export const metadata = { title: "Your looks" };
 
-/** "January 12", in the artist's own time zone. */
-const dayIn = (iso: string, tz: string) => new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "long", day: "numeric" }).format(new Date(iso));
-/** "Jan 12": for a chip, which has less room. */
-
-/** "“Glow”, “Soft glam” and “Bold brow”". */
-const titles = (looks: { title: string }[]) => {
-  const t = looks.map((l) => `“${l.title}”`);
-  return t.length < 2 ? t.join("") : `${t.slice(0, -1).join(", ")} and ${t[t.length - 1]}`;
+/** How each line under a look's title looks (lib/studio-looks.ts lookLines): how it's taught in plain words, what it
+ * has earned in green, and what it needs in red. */
+const LINE_CLASS: Record<LookLineKind, string> = {
+  kind: "mt-1.5 text-small text-ink-2",
+  tutorial: "mt-1.5 text-small text-ink-2",
+  live: "mt-1 text-small text-ink-2",
+  unset: "mt-1.5 text-small text-ink-2",
+  verified: "mt-1 text-small font-semibold text-sage",
+  checklist: "mt-1 text-small font-semibold text-rose-700",
+  checking: "mt-1 text-small font-semibold text-ink-2",
+  changes: "mt-1 text-small font-semibold text-rose-700",
 };
 
 /**
@@ -115,27 +117,26 @@ function historyWords(r: SpotHistory, tz: string) {
  * where it's acted on: the card fee, any applicable taxes, the monthly renewal and no refunds where spots are bought
  * (BuySpotsForm), what happens to a look that doesn't renew where that's chosen (RenewChoiceForm), and all of it in the FAQ.
  */
-async function LookSpots({ userId, tz, asked, className = "" }: { userId: string; tz: string; asked: boolean; className?: string }) {
-  const s = await spotsOf(userId);
+async function LookSpots({ userId, tz, asked, inApp, className = "" }: { userId: string; tz: string; asked: boolean; inApp: boolean; className?: string }) {
+  // Where they stand, in the words the iPhone app's Looks tab shows too (lib/studio-looks.ts).
+  const { s, card, history: spotRows, renewing, choosing, usedFree, usedPaid, spots, room, renews, twoWays, ending, owed, app, agreeToRenew } = await spotSummary(userId, tz);
+  // A card saved in the iPhone app under its shorter agreement: the website's is asked once before it's charged for look
+  // spots (the user approved the card agreement proposal, 2026-12-29), never on a page the app opens.
+  const agree = !!card && !coversSpotsAndChecks(card.debit_consent_version);
+  const history: SpotHistory[] = spotRows;
   const quotes = await spotQuotes(userId);
-  const card = await usableCard(userId);
   const saved = card ?? (await artistCard(userId));
-  const renewal = s.until && s.extra ? await renewalQuote(userId, s.extra) : null;
+  // Opened inside the iPhone app (inApp, read by the page): look spots are bought there through Apple, never with the card
+  // here (auth.openedByApp).
   const owe = s.owed ? await artistDebt(userId) : 0;
   // Paying it now by card: the card fee, and GST/HST on it for an artist in Canada (payments.settleCharge).
   const oweCharge = owe > 0 ? await settleCharge(userId, owe) : null;
-  const history: SpotHistory[] = await spotHistory(userId);
-  // Free for the month running (they had looks above the free ones before look spots began).
-  const free = !!s.until && history.some((r) => r.cycle_end === s.until && r.kind === "grace");
   const views: SpotQuoteView[] = quotes.map((q) => ({
     n: q.n, cents: q.cents, taxLabel: q.tax ? taxLabel(q.tax.province) : null, taxCents: q.tax?.cents ?? 0,
     cardFee: q.cardFee, total: q.total, prorated: q.prorated, raised: q.raised, days: q.days, until: dayIn(q.end, tz), singleCents: q.singleCents,
   }));
-  // Above the free ones with no spot: only for a moment, while a month that just ended renews.
-  const renewing = !s.owed && !s.until && s.extra > 0;
   // Choosing which looks renew (the user, 2026-12-18: "the cancel renewal button would mean they can choose how many looks
   // they want to renew"): while a month runs and something renews, or they've chosen already.
-  const choosing = !s.owed && !!s.until && (s.extra > 0 || s.ending.length > 0);
   const choice = choosing
     ? await all<{ id: string; title: string; weight: number; off: number }>(
         `SELECT l.id, l.title, ${LOOK_WEIGHT_SQL()} AS weight, (l.renew_off_until IS NOT NULL) AS off FROM looks l
@@ -154,40 +155,18 @@ async function LookSpots({ userId, tz, asked, className = "" }: { userId: string
       looks={choice.map((l) => ({ id: l.id, title: l.title, weight: Number(l.weight), renews: !Number(l.off) }))}
       quotes={renewViews}
       day={dayIn(s.until!, tz)}
-      last4={card?.card_last4 ?? null}
+      // Not said to be charged to a card saved in the app until they agree to the website's (2026-12-29).
+      last4={agree ? null : card?.card_last4 ?? null}
     />
   ) : null;
-  // One taught both as a tutorial and live counts as 2 (the user, 2026-12-18): the pans and words count that way.
-  const usedFree = Math.min(s.looks, FREE_LOOKS);
-  const usedPaid = Math.min(Math.max(0, s.looks - FREE_LOOKS), s.paid);
-  // Room to publish: drafts are free, one at a time (the user, 2026-12-19), so a look takes its room when it's published.
-  const room = s.room
-    ? `room for ${s.room} more ${s.room === 1 ? "look" : "looks"}`
-    : s.owed
-      ? "nothing more can be published until what you owe is paid"
-      : "buy a look spot to publish another";
-  const day = s.until ? dayIn(s.until, tz) : null;
-  const held = `${s.paid === 1 ? "Your look spot is" : `Your ${s.paid} look spots are`} ${free ? "free" : "paid"} until ${day}`;
-  // What renews and when, only while something does (what's owed has its own box below).
-  const renews = renewing
-    ? "Your look spots are renewing now: check back in a few minutes."
-    : s.owed || !day
-      ? null
-      : renewal
-        ? `${s.paid ? `${held}. Then` : `On ${day},`} ${looksWords(s.extra)} above ${FREE_LOOKS} ${s.extra === 1 ? "renews" : "renew"} for ` +
-          `${formatUsd(renewal.total)}${card ? `, charged to your card ending ${card.card_last4}` : ""}.`
-        : s.paid
-          ? `${held}, and nothing renews then${s.ending.length ? ": the looks you keep are all free" : ""}.`
-          : null;
-
   return (
     <section id="spots" aria-labelledby="spots-h" className={`card mt-8 scroll-mt-24 p-5 md:mt-10 md:p-8 ${className}`.trim()}>
       <h2 id="spots-h" className="display display-4 text-ink">
         Look spots
       </h2>
       <p className="mt-2 max-w-[40rem] text-ink-2">
-        Your first {FREE_LOOKS} published looks are free. Each one after that takes a look spot: {formatUsd(SPOT_CENTS)} a month, or
-        less in a bundle.
+        Your first {FREE_LOOKS} published looks are free. Each one after that takes a look spot: from {formatUsd(SPOT_CENTS)} a month,
+        or less each in a bundle.
       </p>
 
       {/* Sent here to buy a look spot (?spot=1): the page slides down to this box (the user, 2026-12-19: "it could slide
@@ -199,55 +178,43 @@ async function LookSpots({ userId, tz, asked, className = "" }: { userId: string
             ? "Pay what you owe for your look spots first: then you can publish more looks."
             : s.room
               ? `You have room to publish ${s.room === 1 ? "1 more look" : `${s.room} more looks`} now.`
-              : `You’re using all ${s.paid ? "your free looks and look spots" : `${FREE_LOOKS} free looks`}. Buy a look spot below to publish another.`}
+              : s.app
+                ? `You’re using all your free looks and look spots. Choose more room on the Looks tab in the Blurbule app to publish another.`
+                : `You’re using all ${s.paid ? "your free looks and look spots" : `${FREE_LOOKS} free looks`}. Buy a look spot below to publish another.`}
         </p>
       )}
 
       {/* Where they stand: the palette, and the same in words beside it. */}
       <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-3">
-        <SpotPalette looks={s.looks} paid={s.paid} />
+        <SpotPalette looks={s.looks} paid={spots} />
         <div className="min-w-[14rem] flex-1">
           <p className="text-ink">
             <span className="font-semibold tabular-nums">
               {usedFree} of {FREE_LOOKS}
             </span>{" "}
             free looks
-            {s.paid ? (
+            {spots ? (
               <>
-                {" "}and <span className="font-semibold tabular-nums">{usedPaid} of {s.paid}</span> look {s.paid === 1 ? "spot" : "spots"}
+                {" "}and <span className="font-semibold tabular-nums">{usedPaid} of {spots}</span> look {spots === 1 ? "spot" : "spots"}
               </>
             ) : null}{" "}
             used, {room}.
           </p>
-          {s.twoWays > 0 && (
-            <p className="mt-0.5 text-small text-ink-2">
-              {s.twoWays === 1 ? "1 look is taught both ways, so it counts twice." : `${s.twoWays} looks are taught both ways, so each counts twice.`}
-            </p>
-          )}
+          {twoWays && <p className="mt-0.5 text-small text-ink-2">{twoWays}</p>}
           {renews && <p className="mt-1.5 text-small text-ink-2">{renews}</p>}
-          {!s.owed && day && s.ending.length > 0 && (
-            <p className="mt-0.5 text-small text-ink-2">
-              {s.ending.length === 1 ? "1 look you chose not to renew is deleted" : `${s.ending.length} looks you chose not to renew are deleted`} on {day}.
-            </p>
-          )}
+          {app && <p className="mt-1.5 text-small text-ink-2">{app}</p>}
+          {ending && <p className="mt-0.5 text-small text-ink-2">{ending}</p>}
         </div>
       </div>
 
-      {s.owed ? (
+      {s.owed && owed ? (
         // A renewal their card couldn't pay: what's hidden, when it's deleted, and the way to pay now.
         <section aria-labelledby="owed-h" className="mt-6 rounded-[20px] border-2 border-danger bg-white p-5 md:p-6">
           <h3 id="owed-h" className="text-title font-semibold text-ink">
-            We couldn’t charge your card for your look spots
+            {owed.title}
           </h3>
-          <p className="mt-2 max-w-[40rem] text-ink-2">
-            {s.hidden.length
-              ? `Until it’s paid, ${s.hidden.length === 1 ? "this look is" : "these looks are"} hidden: ${titles(s.hidden)}. ` +
-                `If it isn’t paid by ${dayIn(s.owed.cycle_end, tz)}, ${s.hidden.length === 1 ? "it’s" : "they’re"} deleted, and learners ` +
-                `who bought or booked ${s.hidden.length === 1 ? "it keep it" : "one keep it"}. `
-              : ""}
-            It’s on your balance meanwhile, so it also comes off your future earnings.
-          </p>
-          {card ? (
+          <p className="mt-2 max-w-[40rem] text-ink-2">{owed.body}</p>
+          {card && agree && inApp ? null : card ? (
             <PayOwedForm
               owe={owe}
               total={oweCharge!.total}
@@ -255,6 +222,7 @@ async function LookSpots({ userId, tz, asked, className = "" }: { userId: string
               raised={oweCharge!.total > withCardFee(owe + (oweCharge!.tax?.cents ?? 0))}
               last4={card.card_last4!}
               more={owe > s.owed.cents + s.owed.tax_cents}
+              agree={agree}
             />
           ) : (
             <p className="mt-5">
@@ -264,11 +232,15 @@ async function LookSpots({ userId, tz, asked, className = "" }: { userId: string
             </p>
           )}
         </section>
-      ) : renewing ? null : card ? (
+      ) : renewing || app ? null : card ? (
         // Buttons that open their forms (the user, 2026-12-18: "the 'buy look spot' is a button and that should be
         // obvious"), with Cancel renewal beside Buy look spots (the user, 2026-12-18).
         <div className="mt-6">
-          <SpotActions open={asked && !s.room ? "buy" : null} buy={<BuySpotsForm quotes={views} last4={card.card_last4!} />} renew={renewForm} />
+          {inApp && <p className="notice notice-info mb-4">{IN_APP_BUY}</p>}
+          <SpotActions open={asked && !s.room && !inApp ? "buy" : null} buy={inApp ? null : <BuySpotsForm quotes={views} last4={card.card_last4!} agree={agree} />} renew={renewForm} />
+          {/* Before a renewal it would charge to a card saved in the app: the website's agreement, asked once. Kept in
+              place while it isn't needed (show), so its thanks stays once they've agreed and the page refreshes. */}
+          {!inApp && <RenewAgreeForm show={agreeToRenew} />}
         </div>
       ) : (
         <div className="mt-6">
@@ -326,36 +298,20 @@ async function LookSpots({ userId, tz, asked, className = "" }: { userId: string
 async function Looks({ searchParams }: { searchParams: PageProps<"/studio/looks">["searchParams"] }) {
   const user = await requireArtist("/studio/looks");
   const sp = await searchParams;
-  const looks = await all<{
-    id: string; title: string; status: string; kind: string; badge: number; price_cents: number; photo_before: string | null;
-    photo_front: string | null; removed_at: string | null; held_at: string | null; hidden_at: string | null;
-    unpaid_at: string | null; ticked: number; sell_tutorial: number; sell_live: number; live_minutes: number | null;
-    live_price_cents: number | null; renew_off_until: string | null; checking: string | null;
-  }>(
-    `SELECT l.id, l.title, l.status, l.kind, ${BADGE_SQL} AS badge, l.price_cents, l.photo_before, l.photo_front, l.removed_at, l.held_at,
-            l.hidden_at, l.unpaid_at, l.sell_tutorial, l.sell_live, l.live_minutes, l.live_price_cents, l.renew_off_until,
-            EXISTS (SELECT 1 FROM checklists c WHERE c.kind = 'tutorial' AND c.look_id = l.id AND c.video_file = l.video_file) AS ticked,
-            (SELECT k.status FROM look_checks k WHERE k.look_id = l.id AND k.status IN ('pending','waiting','changes')
-              ORDER BY k.created_at DESC LIMIT 1) AS checking
-       FROM looks l WHERE l.expert_id = ? AND l.deleted_at IS NULL ORDER BY l.created_at DESC`,
-    user.id,
-  );
-  // The look learners see on their card in the decks, with the gold star (lib/queries.ts CARD_LOOK_ORDER): the published
-  // full look they starred, else the one chosen for them. Their other published full looks can be starred instead.
-  const cardLook = await one<{ id: string }>(
-    `SELECT l.id FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id
-      WHERE l.expert_id = ? AND l.status = 'published' AND l.kind = 'full' ORDER BY ${CARD_LOOK_ORDER} LIMIT 1`,
-    user.id,
-  );
-  const starrable = (l: { status: string; kind: string }) => l.status === "published" && l.kind === "full";
+  // Whether the page was opened inside the iPhone app is read here, with the rest of the request, and handed to LookSpots:
+  // read further down, it could come after the page was sent, where Next.js refuses it.
+  const inApp = await openedByApp();
+  const looks = await studioLooksOf(user.id);
+  const cardLook = await cardLookOf(user.id);
   const first = firstName(user.name);
   const tz = user.timezone || "UTC";
   // Published tutorials our team could check now: offered under the list of looks (CheckNudge), and each under its own
   // card (VerifyLook), for that look alone.
-  const toCheck = await checkOffer(user.id);
+  // Our team's check isn't offered for the card in a page opened inside the iPhone app (auth.openedByApp).
+  const toCheck = inApp ? null : await checkOffer(user.id);
   const checkOne = (id: string): CheckOfferView | null => {
     const look = toCheck?.looks.find((x) => x.id === id);
-    return toCheck && look ? { looks: [look], quotes: toCheck.quotes.slice(0, 1), last4: toCheck.last4, expired: toCheck.expired } : null;
+    return toCheck && look ? { looks: [look], quotes: toCheck.quotes.slice(0, 1), last4: toCheck.last4, expired: toCheck.expired, agree: toCheck.agree } : null;
   };
   // Their draft: one at a time (the user, 2026-12-19: "any unpublished draft has to be deleted or published to clear up
   // room to create another draft"). New look, pressed with a draft, comes back here saying so (createLook, ?draft=1), and
@@ -393,7 +349,7 @@ async function Looks({ searchParams }: { searchParams: PageProps<"/studio/looks"
           the look spots too narrow below that. Otherwise the check stays under the looks (the user, 2026-12-19:
           "put the verified sooner thing below the white box holding all the looks"). */}
       <div className={toCheck ? "min-[1360px]:grid min-[1360px]:grid-cols-[minmax(0,1fr)_minmax(0,21rem)] min-[1360px]:gap-x-8" : undefined}>
-      <LookSpots userId={user.id} tz={tz} asked={sp.spot === "1"} className={toCheck ? "min-[1360px]:col-start-1 min-[1360px]:row-start-1" : ""} />
+      <LookSpots userId={user.id} tz={tz} asked={sp.spot === "1"} inApp={inApp} className={toCheck ? "min-[1360px]:col-start-1 min-[1360px]:row-start-1" : ""} />
       {looks.length === 0 ? (
         <div className="mt-8 md:mt-10">
           <EmptyState
@@ -412,12 +368,7 @@ async function Looks({ searchParams }: { searchParams: PageProps<"/studio/looks"
             All your looks
           </h2>
           <p className="mt-2 max-w-[40rem] text-small text-ink-2">
-            Drafts and published, newest first. Open a look to change it or publish it.
-            {cardLook
-              ? looks.filter(starrable).length > 1
-                ? " Learners see your starred look first on your card as they swipe through artists, and can tap through more of your full looks. To put another first, tap its star."
-                : " Learners see your starred look on your card as they swipe through artists."
-              : ""}
+            {allLooksIntro(cardLook, looks)}
           </p>
           <div className="mt-4 sm:hidden">{newLook}</div>
           {/* New look pressed while they have a draft (createLook): said here, by the button, and the page slides down to it. */}
@@ -458,35 +409,16 @@ async function Looks({ searchParams }: { searchParams: PageProps<"/studio/looks"
                         {l.title}
                       </h3>
                       <LookStatusWords look={l} tz={tz} />
-                      {/* How it's taught (the user, 2026-12-12): one line each, with its own price. */}
-                      {!isFullLook(l.kind) && <p className="mt-1.5 text-small text-ink-2">{lookKindLabel(l.kind)}</p>}
-                      {l.sell_tutorial ? (
-                        <p className="mt-1.5 text-small text-ink-2">
-                          {/* Its price only, not how many sold (the user, 2026-12-20: "remove number sold"). */}
-                          Tutorial: {l.price_cents ? formatUsd(l.price_cents) : "no price yet"}
+                      {/* How it's taught, each with its own price, then what it has earned or needs (lib/studio-looks.ts lookLines). */}
+                      {lookLines(l).map((line) => (
+                        <p key={line.kind} className={LINE_CLASS[line.kind]}>
+                          {line.text}
                         </p>
-                      ) : null}
-                      {l.sell_live ? (
-                        <p className="mt-1 text-small text-ink-2">
-                          Live: {l.live_minutes && l.live_price_cents ? `${lengthWords(l.live_minutes)}, ${formatUsd(l.live_price_cents)}` : "no length and price yet"}
-                        </p>
-                      ) : null}
-                      {!l.sell_tutorial && !l.sell_live && <p className="mt-1.5 text-small text-ink-2">Not set up yet</p>}
-                      {/* The Verified badge, earned by a learner's checklist or our team's check (lib/badge.ts). */}
-                      {l.status === "published" && l.badge ? <p className="mt-1 text-small font-semibold text-sage">Verified</p> : null}
-                      {/* On sale since before checklists began (lib/checklists.ts): it stays on sale, and its artist is asked. */}
-                      {l.status === "published" && l.sell_tutorial && !l.ticked ? <p className="mt-1 text-small font-semibold text-rose-700">Tick the checklist for your video</p> : null}
-                      {/* Our team's check under way, in the words of its page (VerifiedBox in [id]/page.tsx). */}
-                      {l.status === "published" && !l.badge && (l.checking === "waiting" || l.checking === "pending") ? (
-                        <p className="mt-1 text-small font-semibold text-ink-2">With our team for its check</p>
-                      ) : null}
-                      {l.status === "published" && !l.badge && l.checking === "changes" ? (
-                        <p className="mt-1 text-small font-semibold text-rose-700">What to change for the Verified badge</p>
-                      ) : null}
+                      ))}
                     </Link>
                     {/* The star in the photo's corner: gold on the look learners see on the card, a button on the other published
                         full looks (CardLookStar.tsx). */}
-                    {l.id === cardLook?.id ? <CardLookBadge title={l.title} /> : starrable(l) ? <CardLookStar lookId={l.id} title={l.title} /> : null}
+                    {l.id === cardLook ? <CardLookBadge title={l.title} /> : starrable(l) ? <CardLookStar lookId={l.id} title={l.title} /> : null}
                     {/* Its own button to have our team check it (the user, 2026-12-19: "Each unveirfied tutorial should have a
                         'verify' something that they can click to pay to verify that particular look"), outside the card's
                         link, at its foot. */}

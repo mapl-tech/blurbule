@@ -25,6 +25,11 @@ const eslintConfig = defineConfig([
     // Third-party runtimes served as they come: MediaPipe's face landmarker and the speech model's ONNX runtime.
     "public/mediapipe/**",
     "public/speech/**",
+    // The iPhone app's copy of the same face landmarker (its own reader's scripts beside it are still checked), and what
+    // Swift's builds put out.
+    "ios/Sources/BlurbuleUI/FaceReader/mediapipe/**",
+    "ios/Sources/BlurbuleUI/FaceReader/vision_bundle.mjs",
+    "ios/.build/**",
   ]),
 ]);
 

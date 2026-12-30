@@ -37,7 +37,7 @@ export async function pickArtist(expertId: string, choice: PickChoice, lookId?: 
   return { ok: true };
 }
 
-/** Undo on the deck, or "Put back in my matches" on the Saved page: the artist is back in the deck. */
+/** Undo on the deck, or the artist page's Save pressed again (SaveArtist): the artist is back in the deck. */
 export async function unpickArtist(expertId: string): Promise<PickResult> {
   const user = await requireUser(["learner"], "/matches");
   if (typeof expertId !== "string") return { error: "We couldn’t find that artist. Refresh the page and try again." };
@@ -46,11 +46,13 @@ export async function unpickArtist(expertId: string): Promise<PickResult> {
   return { ok: true };
 }
 
-/** The Saved page's buttons: save, pass (Remove), or put back in the deck. */
+/**
+ * The Saved page's buttons: Save (on Passed) or Remove (on Saved, which passes them). No putting back in the deck from
+ * there (the user, 2026-12-29: "Should the website's Saved page also lose "Put back in my deck"? -> yes").
+ */
 export async function changePick(formData: FormData): Promise<PickResult> {
   const expertId = String(formData.get("expert") ?? "");
   const to = String(formData.get("to") ?? "");
-  if (to === "deck") return unpickArtist(expertId);
   if (to === "saved" || to === "passed") return pickArtist(expertId, to);
-  return { error: "Choose save, remove or put back." };
+  return { error: "Choose save or remove." };
 }

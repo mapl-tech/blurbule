@@ -20,7 +20,7 @@ import { LookFavorite } from "@/components/LookFavorite";
 import { StickyAction } from "@/components/StickyAction";
 import { FaceGate } from "@/components/FaceGate";
 import { Check, CheckCircle, ChevronRight } from "@/components/icons";
-import { BackLink, BeforeAfter, PageSkeleton, VerifiedBadge, formatAllIn } from "@/components/ui";
+import { BackLink, BeforeAfter, PageSkeleton, VerifiedBadge, formatLearnerPrice, formatTutorialPrice } from "@/components/ui";
 import { lengthWords } from "@/lib/booking-rules";
 import { sampleLearner } from "@/lib/sample-learner";
 
@@ -95,7 +95,7 @@ async function ExpertProfile({ params, searchParams }: { params: PageProps<"/exp
     ? published.filter((l) => l.sell_live && l.live_minutes && l.live_price_cents).sort((a, b) => a.live_price_cents! - b.live_price_cents!)
     : [];
 
-  const live = liveLooks.length ? { fromCents: splitFees(liveLooks[0].live_price_cents!).totalCents } : null;
+  const live = liveLooks.length ? { fromCents: splitFees(liveLooks[0].live_price_cents!).shownCents } : null;
   // Learners and visitors book; an artist who doesn't learn, or the artist themselves, can't. Nor anyone, while hidden.
   const canBook = !!live && !expert.hidden_at && (!viewer || (viewer.learns && !self));
   // The same people can unlock a look: its card says so (the user, 2026-12-11: "shouldnt there be something here to
@@ -323,7 +323,7 @@ async function ExpertProfile({ params, searchParams }: { params: PageProps<"/exp
                       </span>
                     ) : (
                       <span className="text-base text-ink-2">
-                        <span className="artist-price">{formatAllIn(l.price_cents)}</span>
+                        <span className="artist-price">{formatTutorialPrice(l.price_cents)}</span>
                         {canUnlock ? " to unlock" : ""}
                       </span>
                     )}
@@ -398,7 +398,7 @@ async function ExpertProfile({ params, searchParams }: { params: PageProps<"/exp
                   <h3 className="look-title display text-[23px] leading-tight text-ink">{l.title}</h3>
                   <p className="text-base text-ink-2">Live session, {lengthWords(l.live_minutes!)}</p>
                   <div className="artist-look-foot">
-                    <span className="artist-price">{formatAllIn(l.live_price_cents!)}</span>
+                    <span className="artist-price">{formatLearnerPrice(l.live_price_cents!)}</span>
                     <span id={i === 0 ? "live-cta" : undefined} className={`btn btn-sm ${canBook ? "btn-primary" : "btn-secondary"}`}>
                       {canBook ? "Choose a time" : "See the look"}
                       <ChevronRight className="-mr-1 size-4" />

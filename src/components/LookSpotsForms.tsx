@@ -2,9 +2,10 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useActionForm } from "./useActionForm";
-import { buyLookSpots, payOwedNow, saveRenewalChoice, type FormState } from "@/app/actions/studio";
+import { agreeCardForSpots, buyLookSpots, payOwedNow, saveRenewalChoice, type FormState } from "@/app/actions/studio";
+import { CardAgreementBox } from "./CardAgreement";
 import { MIN_CARD_CHARGE_CENTS, formatUsd } from "@/lib/money";
-import { FREE_LOOKS, SPOT_BUNDLES, SPOT_CENTS, looksWords } from "@/lib/look-spot-rules";
+import { FREE_LOOKS, SPOT_BUNDLES, SPOT_CENTS, looksWords, spotsMonthCents } from "@/lib/look-spot-rules";
 
 function Status({ state }: { state: FormState }) {
   if (state?.error) return <p className="notice notice-error mt-4" role="alert">{state.error}</p>;
@@ -41,9 +42,10 @@ const closePopup = (e: React.MouseEvent<HTMLButtonElement>) => e.currentTarget.c
 /**
  * Buying look spots (the user, 2026-12-12: any number, the card fee itemised): how many, what it comes to line by line,
  * and the total on the button, charged at once to the artist's saved card. One spot is chosen to start with. Bundles
- * cost less (look-spot-rules.SPOT_BUNDLES; the user, 2026-12-19): one tap chooses one, and the saving shows.
+ * cost less (look-spot-rules.SPOT_BUNDLES; the user, 2026-12-19): one tap chooses one, and the saving shows. `agree`:
+ * the card was saved in the iPhone app, so the website's card agreement is asked once here (2026-12-29).
  */
-export function BuySpotsForm({ quotes, last4 }: { quotes: SpotQuoteView[]; last4: string }) {
+export function BuySpotsForm({ quotes, last4, agree = false }: { quotes: SpotQuoteView[]; last4: string; agree?: boolean }) {
   const max = quotes.length;
   const [raw, setRaw] = useState("1");
   const n = Math.min(max, Math.max(1, Math.floor(Number(raw)) || 1));
@@ -88,7 +90,7 @@ export function BuySpotsForm({ quotes, last4 }: { quotes: SpotQuoteView[]; last4
             aria-pressed={n === b.spots}
             onClick={() => setRaw(String(b.spots))}
           >
-            {b.spots} for {formatUsd(b.cents)}
+            {b.spots} for {formatUsd(spotsMonthCents(b.spots))}
           </button>
         ))}
       </div>
@@ -124,6 +126,7 @@ export function BuySpotsForm({ quotes, last4 }: { quotes: SpotQuoteView[]; last4
           </p>
         )
       )}
+      {agree && !state?.ok && <CardAgreementBox error={state?.fieldErrors?.agree_card} />}
       <Status state={state} />
       {/* In its popup (SpotActions): Cancel beside Pay, as in the site's other popup (CheckNudge), and Done once it's paid. */}
       {state?.ok ? (
@@ -152,10 +155,33 @@ export function BuySpotsForm({ quotes, last4 }: { quotes: SpotQuoteView[]; last4
 }
 
 /**
- * Paying what the artist owes now with their saved card (actions/studio.ts payOwedNow), after a renewal of their look
- * spots couldn't be charged: their hidden looks come back once it's paid. Everything they owe is paid at once.
+ * The website's card agreement, ticked before a renewal of their look spots, for a card saved in the iPhone app under
+ * its shorter agreement (the user approved the card agreement proposal, 2026-12-29): until then the renewal isn't
+ * charged to it, and the looks it pays for are hidden until it's paid (lib/look-spots.ts renewalUnpaid). Always on the
+ * page where it may be needed (`show`: it's needed now), so once they've agreed and the page refreshes without it, its
+ * thanks stays on screen in its place.
  */
-export function PayOwedForm({ owe, total, tax, raised, last4, more }: {
+export function RenewAgreeForm({ show }: { show: boolean }) {
+  const [state, onSubmit, pending] = useActionForm<FormState, FormData>(agreeCardForSpots, undefined);
+  if (state?.ok) return <p className="notice notice-success mt-5" role="status">{state.ok}</p>;
+  if (!show) return null;
+  return (
+    <form onSubmit={onSubmit} className="mt-5 max-w-[40rem]">
+      <CardAgreementBox error={state?.fieldErrors?.agree_card} className="" />
+      <Status state={state} />
+      <button className="btn btn-primary mt-4 w-full sm:w-auto" disabled={pending}>
+        {pending ? "Saving…" : "Agree"}
+      </button>
+    </form>
+  );
+}
+
+/**
+ * Paying what the artist owes now with their saved card (actions/studio.ts payOwedNow), after a renewal of their look
+ * spots couldn't be charged: their hidden looks come back once it's paid. Everything they owe is paid at once. `agree`:
+ * the card was saved in the iPhone app, so the website's card agreement is asked once here (2026-12-29).
+ */
+export function PayOwedForm({ owe, total, tax, raised, last4, more, agree = false }: {
   owe: number;
   total: number;
   /** GST/HST on the card fee, for an artist who lives in Canada (payments.settleCharge): "HST (Ontario, 13%)". */
@@ -164,6 +190,7 @@ export function PayOwedForm({ owe, total, tax, raised, last4, more }: {
   raised: boolean;
   last4: string;
   more: boolean;
+  agree?: boolean;
 }) {
   const [state, onSubmit, pending] = useActionForm<FormState, FormData>(payOwedNow, undefined);
   return (
@@ -191,6 +218,7 @@ export function PayOwedForm({ owe, total, tax, raised, last4, more }: {
       {raised && (
         <p className="mt-2 text-small text-ink-2">Rounded up to {formatUsd(MIN_CARD_CHARGE_CENTS)} in all, the least a card can be charged.</p>
       )}
+      {agree && !state?.ok && <CardAgreementBox error={state?.fieldErrors?.agree_card} />}
       <button className="btn btn-primary mt-6 w-full sm:w-auto" disabled={pending}>
         {pending ? "Paying…" : `Pay ${formatUsd(total)} now`}
       </button>

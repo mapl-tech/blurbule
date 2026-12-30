@@ -146,7 +146,10 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
   const iso = (d: DateTime) => d.toUTC().toISO()!;
   const f = await cashFigures(iso(monthStart), now);
   const before = await cashFigures(iso(monthStart.minus({ months: 1 })), iso(monthStart.minus({ months: 1 }).plus(zoned.diff(monthStart))));
-  const diff = f.kept - before.kept;
+  // What Blurbule kept on the website and its share of the app's sales, together (the Cash flow tab's headline).
+  const diff = f.keptAll - before.keptAll;
+  // Sales and sessions: on the website, and tutorials sold in the app.
+  const salesN = f.sales + f.app.tutorialsN;
 
   const booked = (await one<{ n: number; c: number }>(
     `SELECT COUNT(*) AS n, COALESCE(SUM(p.total_cents - p.refunded_cents), 0) AS c
@@ -242,13 +245,13 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
           },
           {
             label: "Collected this month",
-            value: formatUsd(f.collected),
-            note: f.sales === 1 ? "1 sale or session" : `${f.sales} sales and sessions`,
+            value: formatUsd(f.collected + f.app.tutorials),
+            note: `${salesN === 1 ? "1 sale or session" : `${salesN} sales and sessions`}${f.app.tutorialsN ? `, ${f.app.tutorialsN} of them in the app` : ""}`,
             href: "/admin/cash-flow",
           },
           {
             label: "Blurbule kept this month",
-            value: signedUsd(f.kept),
+            value: signedUsd(f.keptAll),
             // An estimate: card processing counts the card fee charged, not what Stripe took (the Cash flow tab says so).
             note: `Estimated. ${diff === 0 ? "The same as the same days last month" : `${diff < 0 ? "Down" : "Up"} ${formatUsd(Math.abs(diff))} on the same days last month`}`,
             href: "/admin/cash-flow",

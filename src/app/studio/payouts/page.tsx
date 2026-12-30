@@ -1,10 +1,13 @@
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 import { requireArtist } from "@/lib/artist-gate";
+import { openedByApp } from "@/lib/auth";
+import { appCardWords } from "@/lib/card-words";
 import { all } from "@/lib/db";
 import { artistDebt, STRIPE_PUBLISHABLE_KEY } from "@/lib/payments";
 import { accountProblem, accountWords, bankWords, payoutAccount } from "@/lib/payout-account";
 import { artistCard, cardWords } from "@/lib/artist-card";
+import { coversSpotsAndChecks } from "@/lib/legal";
 import { paymentIssues, type PaymentIssue } from "@/lib/payment-issues";
 import { isCurrentTaxForm, taxProfile, taxReady, taxWords } from "@/lib/tax";
 import { countryName } from "@/lib/payout-countries";
@@ -53,7 +56,11 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
   const account = await payoutAccount(user.id);
   const tax = await taxProfile(user.id);
   const card = await artistCard(user.id);
-  const issues = await paymentIssues(user.id);
+  // Opened inside the iPhone app (auth.openedByApp), which sends them here to save the card (the US and Canadian App
+  // Stores; the user, 2026-12-28): look spots and team checks are bought in the app through Apple, so the card's words
+  // say only what it pays here, what's owed (lib/card-words.ts).
+  const inApp = await openedByApp();
+  const issues = (await paymentIssues(user.id)).map((i) => (inApp ? { ...i, body: appCardWords(i.body) } : i));
   const owed = await artistDebt(user.id);
   // Fees charged, and pay taken back for a sale refunded after it was sent (as payments.artistDebtItems counts them).
   const charges = await all<Charge>(
@@ -279,7 +286,9 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
               the user, 2026-12-17: the blurb that was here said it again). What's really charged is under What you owe. */}
           {card ? (
             <>
-              <Saved title={cardWords(card)} detail="For your look spots, team checks and anything you owe Blurbule" />
+              {/* A card saved in the app under its shorter agreement is for what's owed until they agree to the website's
+                  (the user approved the card agreement proposal, 2026-12-29). */}
+              <Saved title={cardWords(card)} detail={inApp || !coversSpotsAndChecks(card.debit_consent_version) ? "For anything you owe Blurbule" : "For your look spots, team checks and anything you owe Blurbule"} />
               <Problem issue={issue("card")} />
               <details className="group mt-6 border-t border-line pt-5" open={!!issue("card")?.urgent}>
                 <summary className={FOLD}>
@@ -287,14 +296,14 @@ async function Payouts({ searchParams }: { searchParams: PageProps<"/studio/payo
                   <ChevronDown className={FOLD_ARROW} />
                 </summary>
                 <div className="mt-4">
-                  <CardForm stripeKey={STRIPE_PUBLISHABLE_KEY} replacing />
+                  <CardForm stripeKey={STRIPE_PUBLISHABLE_KEY} replacing inApp={inApp} />
                 </div>
               </details>
             </>
           ) : (
             <div className="mt-6">
               <Problem issue={issue("card")} className="mb-6" />
-              <CardForm stripeKey={STRIPE_PUBLISHABLE_KEY} replacing={false} />
+              <CardForm stripeKey={STRIPE_PUBLISHABLE_KEY} replacing={false} inApp={inApp} />
             </div>
           )}
 

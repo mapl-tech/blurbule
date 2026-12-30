@@ -1,4 +1,5 @@
-import { getCurrentUser } from "@/lib/auth";
+// Signed in on the site (cookie) or in the iPhone app (key): lib/app-auth.ts.
+import { requestUser } from "@/lib/app-auth";
 import { getFile, canAccessFile, isReadyVideo } from "@/lib/files";
 import { headObject, presignGet } from "@/lib/storage";
 import { SEGMENT_NAME, SPEECH, folderOf } from "@/lib/storage-keys";
@@ -22,7 +23,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/media/[id]/[seg
   const { id, segment } = await ctx.params;
   const named = SEGMENT_NAME.exec(segment);
   if (!named && segment !== SPEECH) return notFound();
-  const [file, viewer] = await Promise.all([getFile(id), getCurrentUser()]);
+  const [file, viewer] = await Promise.all([getFile(id), requestUser()]);
   if (!file || !isReadyVideo(file)) return notFound();
 
   if (!named) {

@@ -19,6 +19,7 @@
     "storage-setup": "node --env-file-if-exists=.env --conditions=react-server --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/storage-setup.ts"
   },
   "dependencies": {
+    "@apple/app-store-server-library": "^4.0.0",
     "@cloudflare/realtimekit": "2.2.0",
     "@gsap/react": "^2.1.2",
     "@huggingface/transformers": "^4.3.2",

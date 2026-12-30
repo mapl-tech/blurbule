@@ -6,7 +6,7 @@
 
 // Fees an artist might owe are named by their percentages, never in dollars (the user, 2026-12-15: "keep this simple,
 // it shouldnt have exact numbers, percentages and stuff are fine"); taken from the fee rules, so they always match.
-import { CANCEL_PERCENT, LEARNER_SERVICE_PERCENT } from "./booking-rules";
+import { ARTIST_SERVICE_PERCENT, CANCEL_PERCENT, LEARNER_EARLY_FEE_WORDS, LEARNER_LATE_FEE_WORDS } from "./booking-rules";
 import { FREE_LOOKS, SPOT_BUNDLE_WORDS, SPOT_PRICE_WORDS } from "./look-spot-rules";
 
 export type FaqItem = {
@@ -131,7 +131,7 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "cancel",
         q: "Can I cancel or move a live session?",
-        a: `More than 24 hours before it starts, you can move it once, to one of your artist’s free times, or cancel and get back what you paid, less the ${LEARNER_SERVICE_PERCENT}% platform fee, the card processing fee and any applicable taxes on them. Within 24 hours it can’t be moved, but you can have your artist record the session for you to watch whenever you like, with no refund, or cancel and get back what you paid, less ${CANCEL_PERCENT}% of the session price, the card processing fee and any applicable taxes on them. If you don’t join within 15 minutes of the start, your artist records it for you, with no refund. If your artist can’t make it, they can ask for the times you’re free and pick one, or cancel. If you’re not free at another time, your booked time stands, and it’s up to them to keep it or cancel it. If they cancel, at any time, you get all your money back. The same goes if they don’t show when you join. If neither of you joins, or you asked for a recording and they don’t join, or nothing is recorded for you, the session doesn’t go ahead, and you get back what you paid, less the platform fee, the card processing fee and any applicable taxes on them.`,
+        a: `More than 24 hours before it starts, you can move it once, to one of your artist’s free times, or cancel and get back what you paid, less ${LEARNER_EARLY_FEE_WORDS}, the card processing fee and any applicable taxes on them. Within 24 hours it can’t be moved, but you can have your artist record the session for you to watch whenever you like, with no refund, or cancel and get back what you paid, less ${LEARNER_LATE_FEE_WORDS}, the card processing fee and any applicable taxes on them. If you don’t join within 15 minutes of the start, your artist records it for you, with no refund. If your artist can’t make it, they can ask for the times you’re free and pick one, or cancel. If you’re not free at another time, your booked time stands, and it’s up to them to keep it or cancel it. If they cancel, at any time, you get all your money back. The same goes if they don’t show when you join. If neither of you joins, or you asked for a recording and they don’t join, or nothing is recorded for you, the session doesn’t go ahead, and you get back what you paid, less ${LEARNER_EARLY_FEE_WORDS}, the card processing fee and any applicable taxes on them.`,
       },
       {
         id: "charged",
@@ -157,7 +157,7 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "cost",
         q: "How much does it cost?",
-        a: "Seeing your matches is free. Each artist sets the price of their tutorials and live sessions. Prices include all platform and processing fees, and any applicable taxes are added at checkout.",
+        a: "Seeing your matches is free. Each artist sets the price of their tutorials and live sessions. The card processing fee and any applicable taxes are added at checkout.",
       },
       {
         id: "how-pay",
@@ -167,7 +167,7 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "subscription",
         q: "Is there a subscription?",
-        a: `Not for learners: you pay once for each tutorial you unlock and each live session you book, and nothing renews. Artists publish their first ${FREE_LOOKS} looks for free, and pay ${SPOT_PRICE_WORDS} a month for each look above that, or less in bundles.`,
+        a: `Not for learners: you pay once for each tutorial you unlock and each live session you book, and nothing renews. Artists publish their first ${FREE_LOOKS} looks for free, and each look above that takes a look spot, from ${SPOT_PRICE_WORDS} a month.`,
       },
       {
         id: "ads",
@@ -200,7 +200,7 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "earn",
         q: "How much do I earn?",
-        a: "You set your own prices. From each tutorial or live session you sell, we deduct a 10% platform fee and your share of the card processing fee (the learner pays the other share), and any applicable taxes on our fees. The rest is what you earn. Wise’s fee comes off each transfer to you.",
+        a: `You set your own prices. From each tutorial or live session you sell, we deduct a ${ARTIST_SERVICE_PERCENT}% platform fee and your share of the card processing fee (the learner pays the other share), and any applicable taxes on our fees. The rest is what you earn. Wise’s fee comes off each transfer to you.`,
       },
       {
         id: "payouts",
@@ -210,12 +210,17 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "look-spots",
         q: "Does it cost anything to list my looks?",
-        a: `Your first ${FREE_LOOKS} published looks are free, and a look you teach both as a tutorial and live counts as 2. Drafts are free: you can have one at a time, so publish or delete it to start another. Each look above 3 takes a look spot: ${SPOT_PRICE_WORDS} a month, or less in bundles (${SPOT_BUNDLE_WORDS}), charged to your card on file with the card processing fee and any applicable taxes. Any number costs the cheapest mix of bundles and single look spots. Look spots renew on the same date each month for each look above 3 you have then, and we remind you 3 days before. They aren’t refunded, used or not. To stop paying for a look, cancel its renewal on your Looks page: it stays until they renew, then it’s deleted. Learners who bought or booked it keep it. If a renewal can’t be charged, it’s owed, your newest looks above 3 are hidden until it’s paid, and they’re deleted if it’s still unpaid when the next month starts.`,
+        a: `Your first ${FREE_LOOKS} published looks are free, and a look you teach both as a tutorial and live counts as 2. Drafts are free: you can have one at a time, so publish or delete it to start another. Each look above 3 takes a look spot: from ${SPOT_PRICE_WORDS} a month, or less each in bundles (${SPOT_BUNDLE_WORDS}), charged to your card on file with the card processing fee and any applicable taxes. Any number costs the same a month as in the Blurbule app, and you see the price before you pay. Look spots renew on the same date each month for each look above 3 you have then, and we remind you 3 days before. They aren’t refunded, used or not. To stop paying for a look, cancel its renewal on your Looks page: it stays until they renew, then it’s deleted. Learners who bought or booked it keep it. If a renewal can’t be charged, it’s owed, your newest looks above 3 are hidden until it’s paid, and they’re deleted if it’s still unpaid when the next month starts.`,
+      },
+      {
+        id: "look-spots-app",
+        q: "How do look spots work in the Blurbule app?",
+        a: "In the app for iPhone and iPad, look spots are an App Store subscription: choose room for 1 to 20 more looks on your Looks tab, at the price the App Store shows. Apple charges your Apple Account each month and adds any applicable taxes, and it renews until you cancel it in your Apple subscriptions. Apple decides any refund. More room starts at once. Less room, or cancelling, starts when your month ends, and before then you choose which looks to keep: the others are deleted that day, and learners who bought or booked one keep it. If your room ends because Apple couldn’t take a payment, your newest looks above what fits are saved as drafts and go back on sale by themselves when there’s room again. You can’t pay for look spots on the website and in the app at the same time. Deleting your account doesn’t cancel the subscription.",
       },
       {
         id: "team-check",
         q: "Can your team check my tutorial for the Verified badge?",
-        a: "Yes. A Verified badge gives learners more confidence to buy your look, and you don’t have to wait for a learner’s checklist. Open a published tutorial in your studio and choose to have it checked: it’s $1.99, charged to your card on file with the card processing fee and any applicable taxes. Our team watches it and ticks the same checklist learners do. If every item is met, it gets the badge. If not, we tell you what to change, and check it again for free once you ask. While a check is waiting for us, or for your changes, learners’ checklists don’t give it the badge: only our check can. The badge goes with the video, so a new video needs its own check or a learner’s fully ticked checklist. A check isn’t refunded, even if you delete the look before it’s checked.",
+        a: "Yes. A Verified badge gives learners more confidence to buy your look, and you don’t have to wait for a learner’s checklist. Open a published tutorial in your studio and choose to have it checked: it’s $2.59, charged to your card on file with the card processing fee and any applicable taxes. Our team watches it and ticks the same checklist learners do. If every item is met, it gets the badge. If not, we tell you what to change, and check it again for free once you ask. While a check is waiting for us, or for your changes, learners’ checklists don’t give it the badge: only our check can. The badge goes with the video, so a new video needs its own check or a learner’s fully ticked checklist. A check isn’t refunded, even if you delete the look before it’s checked.",
       },
       {
         id: "running-over",

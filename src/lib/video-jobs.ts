@@ -127,9 +127,10 @@ export async function settleVideoJobs(only?: { lookId: string }): Promise<{ done
  * another call finished it first.
  */
 async function finish(job: VideoJob): Promise<boolean> {
-  const look = await one<{ video_file: string | null; expert_id: string }>("SELECT video_file, expert_id FROM looks WHERE id = ?", job.look_id);
-  if (!look || !job.output_file || !job.output_path) {
-    // The look was deleted while its video was being processed (or the worker left out where it put it).
+  const look = await one<{ video_file: string | null; expert_id: string; deleted_at: string | null }>("SELECT video_file, expert_id, deleted_at FROM looks WHERE id = ?", job.look_id);
+  if (!look || look.deleted_at || !job.output_file || !job.output_path) {
+    // The look was deleted while its video was being processed (gone, or kept for its buyers, who keep the video they
+    // bought), or the worker left out where it put it.
     const claimed = await run("UPDATE video_jobs SET status = 'cancelled', finished_at = ? WHERE id = ? AND status = 'encoded'", nowIso(), job.id);
     if (claimed.changes && job.output_path) await removeStored({ id: job.output_file ?? "", kind: "video", path: job.output_path, mime: HLS_MIME });
     if (claimed.changes) await deleteFile(job.source_file);

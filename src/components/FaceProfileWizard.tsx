@@ -112,12 +112,17 @@ export function FaceProfileWizard({
       setNudge(true);
       return;
     }
+    // A warning about the last photo (or about having none) goes when a new one is chosen.
+    setError(null);
     const mine = ++job.current;
     const latest = () => mine === job.current;
     setSkin(null);
     setSpot(null);
     setSpotShades(null);
     setSkinNote(null);
+    // What an earlier photo measured goes with it: a new photo that can't be read never carries the old one's.
+    setMeasurements(null);
+    setDetected({});
     setPhoto((p) => ({ ...p, status: { tone: "working", message: "Reading your photo…" } }));
     let prepared;
     try {

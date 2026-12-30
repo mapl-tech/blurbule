@@ -4,7 +4,8 @@ import { all, one, run, tx, newId, nowIso } from "./db";
 import { MIN_CARD_CHARGE_CENTS, formatUsd } from "./money";
 import { artistCardCharge } from "./sales-tax";
 import { sellerTax } from "./tax";
-import { artistCard, chargeArtistFee, chargeSpotsCard, chargeStillOwed, feeKeys, usableCard } from "./payments";
+import { artistCard, cardCoversSpots, chargeArtistFee, chargeSpotsCard, chargeStillOwed, feeKeys, usableCard } from "./payments";
+import { coversSpotsAndChecks, tickToUseCardFor } from "./legal";
 import { notifyPayout } from "./notifications";
 import { lookLeftSale } from "./off-sale";
 import { lookTaken, publishProblems } from "./studio";
@@ -16,6 +17,7 @@ import { closeChecks } from "./look-checks";
 import { claimReminder, forgetUnsent } from "./reminders";
 import { timeUp } from "./job-runs";
 import { FREE_LOOKS, SPOT_BUNDLE_WORDS, SPOT_CENTS, SPOT_REMIND_DAYS, SPOTS_MAX_BUY, looksWords, spotsMonthCents } from "./look-spot-rules";
+import { PLAN_GIVES_ROOM_SQL, appPlanOf, appRoomOf } from "./app-spot-room";
 
 // ---------------------------------------------------------------------------------------------
 // Look spots (the user, 2026-12-15: "the looks should have 3 maximum free (tutorials and live sessions combined)", and
@@ -25,7 +27,7 @@ import { FREE_LOOKS, SPOT_BUNDLE_WORDS, SPOT_CENTS, SPOT_REMIND_DAYS, SPOTS_MAX_
 // 2026-12-19: "the draft should not take up a look spot. it should be free to save a draft, however an artist cant have
 // more than 1 draft - any unpublished draft has to be deleted or published to clear up room to create another draft";
 // they counted before): publishing is when a look takes a free look or a spot (noRoomToPublish). Each look above that
-// takes a spot, $0.99 (SPOT_CENTS) a month, on the card they saved:
+// takes a spot, $1.29 (SPOT_CENTS) a month, on the card they saved:
 //   - Bought as they need them, any number, on their Looks page. The first starts their month, which ends on the same
 //     date the next month (the user, 2026-12-18: "every calendar month not 28days (e.g Feb 14 to Mar 14)"; monthEnd);
 //     one bought later costs its share of what's left of it. The card fee is added and shown apart, and GST/HST for an
@@ -41,6 +43,10 @@ import { FREE_LOOKS, SPOT_BUNDLE_WORDS, SPOT_CENTS, SPOT_REMIND_DAYS, SPOTS_MAX_
 //     they're told, and their newest looks beyond the free ones are hidden until it's paid. Still owed when the next
 //     month begins, those looks are deleted (learners who bought or booked one keep it); it stays owed.
 //   - Artists who had more looks than are free before look spots began get their first month free, and are told.
+// Room can also be paid for in the iPhone app, as an App Store subscription (the user, 2026-12-25; lib/app-spots.ts): its
+// room counts like spots bought here, and the site neither sells spots nor renews for looks it covers while it runs, so
+// nobody pays twice. When it ends, the newest looks that no longer fit go back to drafts, which are free, and come back
+// on sale by themselves when there's room again (fitLooksToRoom).
 // An artist can delete any look of theirs: one learners bought or booked goes from their studio and stops counting,
 // and those learners keep it, with its records (the user, 2026-12-15: "they can delete it but people that already bought
 // it keep it (records of it remains)").
@@ -122,6 +128,12 @@ export async function noRoomToPublish(lookId: string): Promise<string | null> {
   const need = Number(l.weight);
   if (s.room >= need) return null;
   if (s.owed) return "Pay what you owe for your look spots on your Looks page, then publish it.";
+  // Their room is an App Store subscription: more is added in the app.
+  if (s.app) {
+    return need === 2 && s.room
+      ? "Taught both ways, it counts as 2 looks, and you have room for 1. Choose more room on the Looks tab in the Blurbule app to publish it, or teach it one way."
+      : "Choose more room on the Looks tab in the Blurbule app to publish it: you’re using all your free looks and your room for more looks.";
+  }
   if (need === 2) {
     return `Taught both ways, it counts as 2 looks${s.room ? ", and you have room for 1" : ""}. Buy ${s.room ? "a look spot" : "2 look spots"} on your Looks page to publish it, or teach it one way.`;
   }
@@ -155,6 +167,8 @@ export type Spots = {
   hidden: { id: string; title: string }[];
   /** Looks they chose not to renew (chooseRenewals), deleted when the running month ends: they count until then. */
   ending: Unrenewed[];
+  /** Room for more looks their App Store subscription gives now (lib/app-spot-room.ts): 0 without one. */
+  app: number;
 };
 
 /** A look its artist chose not to renew, and what it counts as (LOOK_WEIGHT_SQL). */
@@ -224,9 +238,11 @@ export async function spotsOf(expertId: string, now = Date.now()): Promise<Spots
   const hidden = await all<{ id: string; title: string }>("SELECT id, title FROM looks WHERE expert_id = ? AND unpaid_at IS NOT NULL ORDER BY created_at, id", expertId);
   // Looks they chose not to renew still count, and take room, until they go; the next renewal doesn't charge for them.
   const ending = await unrenewed(expertId);
+  // Room paid for in the app counts like spots bought here; renewals here charge only for looks above it.
+  const app = await appRoomOf(expertId, now);
   return {
-    looks, twoWays, paid, until, room: owed ? 0 : Math.max(0, FREE_LOOKS + paid - looks), extra: Math.max(0, looks - weightOf(ending) - FREE_LOOKS),
-    owed, hidden, ending,
+    looks, twoWays, paid, until, room: owed ? 0 : Math.max(0, FREE_LOOKS + app + paid - looks), extra: Math.max(0, looks - weightOf(ending) - FREE_LOOKS - app),
+    owed, hidden, ending, app,
   };
 }
 
@@ -322,11 +338,18 @@ export async function buySpots(expertId: string, n: number): Promise<{ ok: strin
   if (await one("SELECT 1 FROM users WHERE id = ? AND suspended_at IS NOT NULL", expertId)) {
     return { error: "Your account is suspended, so you can’t buy look spots for now. Reply to our email if you’d like to tell us your side." };
   }
+  // Room paid for in the app: changed there, so it's never paid for twice.
+  if (await appPlanOf(expertId)) {
+    return { error: "Your room for more looks is an App Store subscription: change it on the Looks tab in the Blurbule app, so you never pay twice." };
+  }
   // A month that has just ended is settled first, so a new purchase never crosses a renewal.
   await renewDue(expertId);
   if (!(await usableCard(expertId))) {
     return { error: (await artistCard(expertId)) ? "Your card on file has expired. Save a new one on the Payouts page first." : "Save a card on the Payouts page first: look spots are charged to it." };
   }
+  // A card saved in the iPhone app is charged for look spots once they agree to the website's card agreement, ticked in
+  // the form (actions/studio.ts; the user approved the card agreement proposal, 2026-12-29).
+  if (!(await cardCoversSpots(expertId))) return { error: tickToUseCardFor("look spots") };
   const claim = await tx<{ error: string } | { id: string; q: SpotQuote; newCycle: boolean }>(async () => {
     // One purchase at a time for each artist.
     await one("SELECT 1 FROM expert_profiles WHERE user_id = ? FOR UPDATE", expertId);
@@ -368,7 +391,9 @@ export async function buySpots(expertId: string, n: number): Promise<{ ok: strin
       error:
         r.kind === "declined"
           ? `Your card was declined: ${r.why.replace(/\.$/, "")}. Nothing was charged. You can save a new card on the Payouts page.`
-          : "Save a card on the Payouts page first: look spots are charged to it.",
+          : r.kind === "no-agreement"
+            ? tickToUseCardFor("look spots")
+            : "Save a card on the Payouts page first: look spots are charged to it.",
     };
   }
   const tz = await zoneOf(expertId);
@@ -383,6 +408,8 @@ export async function buySpots(expertId: string, n: number): Promise<{ ok: strin
     }
   });
   await mailSpotsReceipt(r.paymentId).catch((err) => console.error(`[look spots] Couldn't send the receipt for payment ${r.paymentId}.`, err));
+  // Looks that went back to drafts when room paid for in the app ended come back on sale, as many as now fit.
+  await fitLooksToRoom(expertId).catch((err) => console.error(`[look spots] Couldn't bring artist ${expertId}'s looks back on sale.`, err));
   return { ok: `Paid ${formatUsd(r.total)}. You can add ${n === 1 ? "1 more look" : `${n} more looks`} until ${dayIn(claim.q.end, tz)}.` };
 }
 
@@ -417,7 +444,8 @@ export async function renewDue(expertId: string, now = Date.now()): Promise<void
     if (!cur || cur.spots_until !== ended) return null;
     // The looks they chose not to renew go now (below), so the renewal doesn't count them.
     const ending = await unrenewed(expertId, ended ?? new Date(now).toISOString());
-    const extra = Math.max(0, (await lookCount(expertId)) - weightOf(ending) - FREE_LOOKS);
+    // Looks the room paid for in the app covers aren't charged here.
+    const extra = Math.max(0, (await lookCount(expertId)) - weightOf(ending) - FREE_LOOKS - (await appRoomOf(expertId, now)));
     if (!ended && !extra) return null;
     // The next month follows on from the last one, on the date their months began on, unless the last ended longer ago
     // than a month: then a new one starts now, on today's date.
@@ -444,7 +472,7 @@ export async function renewDue(expertId: string, now = Date.now()): Promise<void
       title: `Your ${looksWords(extra)} above ${FREE_LOOKS} are free until ${dayIn(end, tz)}`,
       body:
         `Your first ${FREE_LOOKS} published looks are free, and one you teach both as a tutorial and live counts as 2. Drafts are free. ` +
-        `Each look above that now takes a look spot: ${formatUsd(SPOT_CENTS)} a month, or less in bundles (${SPOT_BUNDLE_WORDS}), ` +
+        `Each look above that now takes a look spot: from ${formatUsd(SPOT_CENTS)} a month, or less each in bundles (${SPOT_BUNDLE_WORDS}), ` +
         `charged to your card on file with the card processing fee and any applicable taxes. Yours are free until ${dayIn(end, tz)}. ` +
         `Then we’ll charge ${formatUsd(q.total)} for the looks above ${FREE_LOOKS} you keep. To pay less, choose which looks renew with Cancel renewal on your Looks page: ` +
         "the ones you don’t renew are deleted then, and learners who bought or booked one keep it.",
@@ -483,15 +511,18 @@ async function chargeRenewal(row: SpotRow) {
   await renewalUnpaid(
     { ...row, cents: q.cents, tax_cents: q.tax?.cents ?? 0 },
     r.kind === "declined" ? { paymentId: r.paymentId, total: r.total, why: r.why } : null,
+    r.kind === "no-agreement" ? r.last4 : null,
   );
 }
 
 /**
  * A renewal the card couldn't pay (`declined`: its payment, total and why; null when there's no card to charge). Owed,
  * on their balance like their other charges (with GST/HST for an artist who lives in Canada), and their newest looks
- * beyond the free ones hidden until it's paid. The card isn't tried again now: it was just declined.
+ * beyond the free ones hidden until it's paid. The card isn't tried again now: it was just declined. `appCard`: the last
+ * 4 digits of a card saved in the iPhone app, not charged for look spots until they agree to the website's card
+ * agreement (the user approved the card agreement proposal, 2026-12-29), which paying on their Looks page asks for.
  */
-async function renewalUnpaid(row: SpotRow, declined: { paymentId: string; total: number; why: string } | null) {
+async function renewalUnpaid(row: SpotRow, declined: { paymentId: string; total: number; why: string } | null, appCard: string | null = null) {
   const { expert_id: expertId, id, spots: extra } = row;
   const tz = await zoneOf(expertId);
   const key = `spots:${id}`;
@@ -506,12 +537,12 @@ async function renewalUnpaid(row: SpotRow, declined: { paymentId: string; total:
   const hidden = await hideExtras(expertId);
   const owedCents = row.cents + row.tax_cents;
   await notifyPayout(expertId, {
-    title: declined ? `We couldn’t charge your card ${formatUsd(declined.total)} for your look spots` : "We couldn’t charge you for your look spots",
+    title: declined ? `We couldn’t charge your card ${formatUsd(declined.total)} for your look spots` : appCard ? "Your look spots weren’t paid" : "We couldn’t charge you for your look spots",
     body:
-      `${declined ? `${declined.why.replace(/\.?$/, ".")} ` : "You have no card saved that we can charge. "}` +
+      `${declined ? `${declined.why.replace(/\.?$/, ".")} ` : appCard ? `Your card ending ${appCard} was saved in the Blurbule app, where it’s only for what you owe, so it wasn’t charged for your look spots. ` : "You have no card saved that we can charge. "}` +
       `What you owe for your ${looksWords(extra)} above ${FREE_LOOKS} (${formatUsd(owedCents)}) is on your balance, and comes off your future earnings. ` +
       `Until it’s paid, ${hidden.length === 1 ? "this look is" : "these looks are"} hidden: ${hidden.map((l) => `“${l.title}”`).join(", ")}. ` +
-      `Pay it from your Looks page, or save a new card on the Payouts page. If it isn’t paid by ${dayIn(row.cycle_end, tz)}, ${hidden.length === 1 ? "it’s" : "they’re"} deleted. Learners who bought or booked ${hidden.length === 1 ? "it keep it" : "one keep it"}.`,
+      `${appCard ? "Agree to use your card for look spots and pay it on your Looks page." : "Pay it from your Looks page, or save a new card on the Payouts page."} If it isn’t paid by ${dayIn(row.cycle_end, tz)}, ${hidden.length === 1 ? "it’s" : "they’re"} deleted. Learners who bought or booked ${hidden.length === 1 ? "it keep it" : "one keep it"}.`,
     path: "/studio/looks#spots",
   }).catch((err) => console.error(`[look spots] Couldn't tell artist ${expertId} their renewal is owed.`, err));
 }
@@ -613,8 +644,10 @@ async function hideExtras(expertId: string) {
     `SELECT l.id, l.title, l.status, l.sell_tutorial, l.sell_live FROM looks l WHERE l.expert_id = ? AND ${COUNTS_SQL()} ORDER BY l.created_at, l.id`,
     expertId,
   );
+  // Room paid for in the app covers looks too: only those beyond it and the free ones are hidden.
+  const covered = FREE_LOOKS + (await appRoomOf(expertId));
   let counted = 0;
-  const extra = looks.filter((l) => (counted += l.sell_tutorial && l.sell_live ? 2 : 1) > FREE_LOOKS);
+  const extra = looks.filter((l) => (counted += l.sell_tutorial && l.sell_live ? 2 : 1) > covered);
   const at = nowIso();
   for (const l of extra) {
     await run("UPDATE looks SET unpaid_at = ?, unpaid_published = ?, status = 'draft' WHERE id = ? AND unpaid_at IS NULL", at, l.status === "published" ? 1 : 0, l.id);
@@ -622,6 +655,79 @@ async function hideExtras(expertId: string) {
     if (l.status === "published") await lookLeftSale(l.id);
   }
   return extra;
+}
+
+/**
+ * Fits an artist's looks to their room for more looks, after the room paid for in the app changed (lib/app-spots.ts) or
+ * spots bought here added some: the looks they chose not to keep whose day has come are deleted first (endUnrenewed);
+ * then, with more looks than room, their newest published ones go back to drafts, which are free and don't count, marked
+ * (unpaid_app) to come back; with room to spare, those come back on sale, oldest first, as many as fit and are still
+ * ready. Nothing while a renewal here is owed: its own hiding stands. What went and what came back.
+ */
+export async function fitLooksToRoom(expertId: string, now = Date.now()): Promise<{ off: string[]; back: string[] }> {
+  const none = { off: [] as string[], back: [] as string[] };
+  const due = await unrenewed(expertId, new Date(now).toISOString());
+  if (due.length) await endUnrenewed(expertId, due);
+  const s = await spotsOf(expertId, now);
+  if (s.owed) return none;
+  const room = FREE_LOOKS + s.app + s.paid;
+  // Under a lock on the artist's row, so two changes at once never both take looks off, or both bring them back.
+  const r = await tx(async () => {
+    await one("SELECT 1 FROM expert_profiles WHERE user_id = ? FOR UPDATE", expertId);
+    let looks = await lookCount(expertId);
+    const off: { id: string; title: string }[] = [];
+    const back: { id: string; title: string }[] = [];
+    if (looks > room) {
+      // Newest first, published ones only: those our team hid or held stay as they are.
+      for (const l of await all<{ id: string; title: string; weight: number }>(
+        `SELECT l.id, l.title, ${LOOK_WEIGHT_SQL()} AS weight FROM looks l
+          WHERE l.expert_id = ? AND l.status = 'published' AND ${COUNTS_SQL()} ORDER BY l.created_at DESC, l.id DESC`,
+        expertId,
+      )) {
+        if (looks <= room) break;
+        if (Number((await run("UPDATE looks SET status = 'draft', unpaid_app = 1, renew_off_until = NULL WHERE id = ? AND status = 'published'", l.id)).changes)) {
+          looks -= Number(l.weight);
+          off.push(l);
+        }
+      }
+    } else {
+      for (const l of await all<{ id: string; title: string; weight: number }>(
+        `SELECT l.id, l.title, ${LOOK_WEIGHT_SQL()} AS weight FROM looks l
+          WHERE l.expert_id = ? AND l.unpaid_app = 1 AND ${DRAFT_SQL()} ORDER BY l.created_at, l.id`,
+        expertId,
+      )) {
+        if (looks + Number(l.weight) > room) continue;
+        // On sale again only if it still has everything it needs (its artist may have changed it meanwhile).
+        if ((await publishProblems(l.id)).length) continue;
+        if (Number((await run("UPDATE looks SET status = 'published', unpaid_app = 0 WHERE id = ? AND status = 'draft' AND unpaid_app = 1", l.id)).changes)) {
+          looks += Number(l.weight);
+          back.push(l);
+        }
+      }
+    }
+    return { off, back };
+  });
+  // Requests waiting for an answer are declined and checkouts closed; sessions already confirmed go ahead.
+  for (const l of r.off) await lookLeftSale(l.id);
+  if (r.off.length) {
+    const n = r.off.length;
+    await notifyPayout(expertId, {
+      title: n === 1 ? "One of your looks is off sale for now" : `${n} of your looks are off sale for now`,
+      body:
+        `Your room for more looks ended, so ${n === 1 ? "this look is" : "these looks are"} saved as ${n === 1 ? "a draft" : "drafts"}: ${r.off.map((l) => `“${l.title}”`).join(", ")}. ` +
+        `${n === 1 ? "It goes" : "They go"} back on sale by ${n === 1 ? "itself" : "themselves"} when there’s room again. Learners who bought or booked one keep it.`,
+      path: "/studio/looks",
+    }).catch((err) => console.error(`[look spots] Couldn't tell artist ${expertId} their looks went off sale.`, err));
+  }
+  if (r.back.length) {
+    const n = r.back.length;
+    await notifyPayout(expertId, {
+      title: n === 1 ? "Your look is back on sale" : `${n} of your looks are back on sale`,
+      body: `There’s room again, so ${n === 1 ? "this look is" : "these looks are"} back on sale: ${r.back.map((l) => `“${l.title}”`).join(", ")}.`,
+      path: "/studio/looks",
+    }).catch((err) => console.error(`[look spots] Couldn't tell artist ${expertId} their looks are back on sale.`, err));
+  }
+  return { off: r.off.map((l) => l.title), back: r.back.map((l) => l.title) };
 }
 
 /** A renewal that was owed is paid (by card, or off their earnings): its looks come back, on sale again if they were. */
@@ -838,9 +944,13 @@ async function remindRenewals(now: number) {
           });
         } else {
           const q = await renewalQuote(a.user_id, s.extra);
-          const card = await usableCard(a.user_id);
+          const usable = await usableCard(a.user_id);
+          // A card saved in the iPhone app isn't charged for look spots until they agree to the website's card agreement
+          // (the user approved the card agreement proposal, 2026-12-29), so the reminder asks for that first.
+          const appCard = usable && !coversSpotsAndChecks(usable.debit_consent_version) ? usable : null;
+          const card = appCard ? null : usable;
           // Without a card that works, nothing can be charged on the day, so the reminder doesn't say "we'll charge".
-          const expired = !card && !!(await artistCard(a.user_id));
+          const expired = !usable && !!(await artistCard(a.user_id));
           await notifyPayout(a.user_id, {
             title: `Your look spots renew on ${day}`,
             body:
@@ -853,7 +963,9 @@ async function remindRenewals(now: number) {
               (going ? ` ${going}` : "") +
               (card
                 ? ""
-                : expired
+                : appCard
+                  ? ` Your card ending ${appCard.card_last4} was saved in the Blurbule app, where it’s only for what you owe: agree to use it for look spots on your Looks page first, or those looks will be hidden until it’s paid.`
+                  : expired
                   ? " Your card on file has expired, so save a new one on the Payouts page first, or those looks will be hidden until it’s paid."
                   : " Save a card on the Payouts page first, or those looks will be hidden until it’s paid."),
             path: "/studio/looks#spots",
@@ -881,8 +993,9 @@ export async function settleLookSpots(now = Date.now()) {
     `SELECT e.user_id FROM expert_profiles e
       WHERE (e.spots_until IS NOT NULL AND e.spots_until <= ?)
          OR (e.spots_until IS NULL AND e.left_at IS NULL
-             AND (SELECT COALESCE(SUM(${LOOK_WEIGHT_SQL()}), 0) FROM looks l WHERE l.expert_id = e.user_id AND ${COUNTS_SQL()}) > ?)`,
-    new Date(now).toISOString(), FREE_LOOKS,
+             AND (SELECT COALESCE(SUM(${LOOK_WEIGHT_SQL()}), 0) FROM looks l WHERE l.expert_id = e.user_id AND ${COUNTS_SQL()})
+               > ? + (SELECT COALESCE(MAX(p.spots), 0) FROM app_spot_plans p WHERE p.expert_id = e.user_id AND ${PLAN_GIVES_ROOM_SQL("p", "?")}))`,
+    new Date(now).toISOString(), FREE_LOOKS, new Date(now).toISOString(), new Date(now).toISOString(),
   );
   for (const a of due) {
     if (timeUp()) break;

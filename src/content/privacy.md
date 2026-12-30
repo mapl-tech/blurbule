@@ -20,7 +20,7 @@ Our representative in the European Union is [EU REPRESENTATIVE]. In the United K
 ### Information you give us
 
 - **Account details:** your first and last name. Other people only ever see your first name; your last name is seen only by you and our team. We also keep whether you’re a learner or an artist, and your time zone, so session times show correctly.
-- **Login details:** your email address, which we ask you to confirm, and your password, stored only in scrambled form. If you sign up or log in with Google, Google tells us your name, your email address, that Google has confirmed it, and the ID of your Google account, nothing else. We never see your Google password, and you don’t need a Blurbule password until you choose one.
+- **Login details:** your email address, which we ask you to confirm, and your password, stored only in scrambled form. If you sign up or log in with Google, Google tells us your name, your email address, that Google has confirmed it, and the ID of your Google account, nothing else. If you sign up or log in with Apple, Apple tells us your name the first time (if you choose to share it), your email address, or with Hide My Email an address of Apple’s that forwards to yours, that Apple has confirmed it, and an ID Apple gives your Apple Account for Blurbule, nothing else. We may also keep a token from Apple, encrypted, used only to end your Apple sign-in for Blurbule when you disconnect Apple or delete your account. We never see your Apple or Google password, and you don’t need a Blurbule password until you choose one.
 - **Your face profile:** a bare-face photo and what’s measured from it. See [Biometric data](/privacy#biometric-data).
 - **Artist details:** your bio, experience and specialties, your prices and available hours.
 - **Payout details, if you’re an artist:** the bank account or Wise account we pay you into: the account holder’s name and address, the account’s currency, the bank’s details (such as its routing number, sort code or bank code), the account number and the account type. We keep only the last four characters of the account number; the whole number goes to Wise. For an account in Argentine pesos, Wise also asks for your CUIL or CUIT: we pass it to Wise and don’t keep it.
@@ -151,6 +151,7 @@ We share information only with companies that help us run Blurbule, and only wha
 
 - **Stripe** handles card payments, and keeps the cards artists save for fees and the cards learners save for checkout. We tell Stripe what you’re buying, the price and your email address, and you give it your card details directly. For artists, we also give Stripe your name. Stripe’s [privacy policy](https://stripe.com/privacy) applies.
 - **Wise** sends artists their payouts. For each payout, we give Wise your name, address and the account details you gave us, and the amount. Wise’s [privacy policy](https://wise.com/legal/privacy-notice) applies.
+- **Apple,** only if you choose to sign up or log in with Apple. When you do, Apple confirms who you are and sends us your name (the first time, if you share it), your email address or Hide My Email address, and an ID for your Apple Account. We don’t send Apple anything about what you do on Blurbule; we only tell Apple to end your Apple sign-in for Blurbule when you disconnect Apple or delete your account. If you use Hide My Email, the emails we send you pass through Apple’s relay, which forwards them to you. Apple’s [privacy policy](https://www.apple.com/legal/privacy/) applies.
 - **Google,** only if you choose to sign up or log in with Google. When you do, Google confirms who you are and sends us your name, email address and Google account ID. We don’t send Google anything about what you do on Blurbule. Google’s [privacy policy](https://policies.google.com/privacy) applies.
 - **Hosting:** Netlify runs our website, Supabase keeps our database and Cloudflare stores our files.
 - **Email:** Resend sends our emails, so it receives your email address and what each email says.
@@ -176,7 +177,7 @@ Only the learner, the artist and our staff can watch a recording. Our team watch
 
 ## Cookies and device storage
 
-We use a cookie called mmu_session, which keeps you logged in for 30 days or until you log out. Blurbule can’t work without it, so we don’t ask for consent to use it. If you both learn and teach, a second cookie, mmu_side, remembers which portal you used last, Learner or Artist, so Blurbule opens where you left off. It holds nothing else and lasts a year. If you sign up or log in with Google, two short-lived cookies, mmu_google and mmu_google_signup, hold your place while you’re at Google and while you finish signing up. They last 10 and 30 minutes at most, and go once you’re signed in. We don’t use advertising or analytics cookies. On the pages where you pay or save a card, Stripe’s payment form sets Stripe’s own cookies, which it uses to prevent fraud; Stripe’s [privacy policy](https://stripe.com/privacy) explains them. No other company sets cookies on our pages. Our fonts come from our own site, so no font service sees your visit.
+We use a cookie called mmu_session, which keeps you logged in for 30 days or until you log out. Blurbule can’t work without it, so we don’t ask for consent to use it. If you both learn and teach, a second cookie, mmu_side, remembers which portal you used last, Learner or Artist, so Blurbule opens where you left off. It holds nothing else and lasts a year. If you sign up or log in with Apple or Google, a few short-lived cookies hold your place while you’re there and while you finish signing up: mmu_apple and mmu_google hold your sign-in, mmu_apple_zone and mmu_google_zone hold your device’s time zone so a new account starts in it, mmu_apple_answer carries Apple’s answer onto our site, and mmu_apple_signup and mmu_google_signup hold your sign-up while you add your name. They last 30 minutes at most, and go once you’re signed in. We don’t use advertising or analytics cookies. On the pages where you pay or save a card, Stripe’s payment form sets Stripe’s own cookies, which it uses to prevent fraud; Stripe’s [privacy policy](https://stripe.com/privacy) explains them. No other company sets cookies on our pages. Our fonts come from our own site, so no font service sees your visit.
 
 Your browser also keeps:
 
@@ -202,7 +203,7 @@ Your browser also keeps:
 - **Email links:** a week after they expire or are used.
 - **Newsletter:** while you’re subscribed. When you unsubscribe, we stop sending it straight away and keep your address with the dates you subscribed and unsubscribed, as a record that you asked us to stop, until you ask us to delete it or delete your account. If you don’t confirm a subscription from our newsletter form, we delete it after a week. One you asked for when making your account waits until you confirm your email address.
 - **Records of login attempts:** one day.
-- **Google sign-ins in progress:** 30 minutes at most. The link between your Google account and your Blurbule account stays while your account is open, or until you disconnect it.
+- **Apple and Google sign-ins in progress:** 30 minutes at most. The link between your Apple Account or Google account and your Blurbule account stays while your account is open, or until you disconnect it.
 - **Technical logs:** [SECURITY LOG RETENTION PERIOD].
 - **Backups:** [BACKUP RETENTION PERIOD].
 
@@ -211,7 +212,7 @@ Your browser also keeps:
 ### Things you can do yourself
 
 - Change or delete your face data on your [face profile](/profile) page.
-- Change your names, email address and password on your [Account](/account) page, and connect or disconnect Google there.
+- Change your names, email address and password on your [Account](/account) page, and connect or disconnect Apple and Google there.
 - Turn push notifications on or off on your [Notifications](/notifications) page.
 - Remove a card you saved for checkout on your [Payments](/payments#cards) page.
 - Unsubscribe from the newsletter with the Unsubscribe button in any newsletter.

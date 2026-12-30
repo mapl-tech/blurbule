@@ -34,7 +34,7 @@ export async function POST(_req: Request, ctx: RouteContext<"/api/rooms/[id]/joi
   if (role === "expert" && !await readyToTeach(b.id)) return Response.json({ error: "Say you’re ready on the session’s page before you join." }, { status: 409 });
   if (!callsReady()) {
     console.error("[rooms] Live sessions can't run: the Cloudflare settings are missing.");
-    return Response.json({ error: "We couldn’t open this session. Reload this page to try again, or tell our team." }, { status: 503 });
+    return Response.json({ error: "We couldn’t open this session. Try again in a moment, or tell our team." }, { status: 503 });
   }
   const me = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", user.id))!;
   let pass: string;
@@ -42,7 +42,7 @@ export async function POST(_req: Request, ctx: RouteContext<"/api/rooms/[id]/joi
     pass = await callPass(b, { id: user.id, name: me.name, role: role === "expert" ? "artist" : "learner" });
   } catch (err) {
     console.error(`[rooms] Couldn't get a pass to session ${id}'s meeting.`, err);
-    return Response.json({ error: "We couldn’t connect you to the session. Reload this page to try again." }, { status: 503 });
+    return Response.json({ error: "We couldn’t connect you to the session. Try again in a moment." }, { status: 503 });
   }
   // Joining counts from the start (2026-12-15): the room opens a few minutes before, but being in it then isn't joining.
   // Someone who came early and is still there at the start has joined then (notePresence).

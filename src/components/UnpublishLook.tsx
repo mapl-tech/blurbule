@@ -1,3 +1,4 @@
+import { UNPUBLISH_WORDS as W } from "@/lib/look-editor-words";
 import { unpublishLook } from "@/app/actions/studio";
 
 /**
@@ -10,24 +11,17 @@ export function UnpublishLook({ lookId, waiting, confirmed }: { lookId: string; 
   if (!waiting && !confirmed) {
     return (
       <form action={action}>
-        <button className="btn btn-ghost w-full">Unpublish</button>
+        <button className="btn btn-ghost w-full">{W.unpublish}</button>
       </form>
     );
   }
-  const requests = waiting
-    ? `The ${waiting === 1 ? "request" : `${waiting} requests`} waiting for your answer ${waiting === 1 ? "is" : "are"} declined, and ${waiting === 1 ? "the learner is" : "the learners are"} told. Nothing is charged. `
-    : "";
-  const sessions =
-    confirmed === 1
-      ? "The session you’ve confirmed for it still goes ahead: join it as booked."
-      : confirmed > 1
-        ? `The ${confirmed} sessions you’ve confirmed for it still go ahead: join them as booked.`
-        : "Sessions you’ve confirmed still go ahead.";
+  const requests = W.requests(waiting);
+  const sessions = W.sessions(confirmed);
   return (
     <details className="group">
       <summary className="btn btn-ghost w-full list-none [&::-webkit-details-marker]:hidden">
-        <span className="group-open:hidden">Unpublish</span>
-        <span className="hidden group-open:inline">Keep it published</span>
+        <span className="group-open:hidden">{W.unpublish}</span>
+        <span className="hidden group-open:inline">{W.keep}</span>
       </summary>
       <div className="mt-2 flex flex-col items-start gap-3 rounded-[16px] bg-amber-soft px-4 py-3">
         <p className="text-small text-ink">
@@ -35,7 +29,7 @@ export function UnpublishLook({ lookId, waiting, confirmed }: { lookId: string; 
           {sessions}
         </p>
         <form action={action}>
-          <button className="btn btn-secondary btn-sm">{waiting ? "Unpublish and decline" : "Unpublish"}</button>
+          <button className="btn btn-secondary btn-sm">{waiting ? W.andDecline : W.unpublish}</button>
         </form>
       </div>
     </details>

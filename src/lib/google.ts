@@ -19,6 +19,9 @@ import { firstStepAfterGoogle, fullName, insertAccount, validTimezone } from "./
 // then, as a learner (the user, 2026-12-18: "If someone logs in with Google without creating a profile, assign them as a
 // Learner by default", and "then they can choose to become an artist from the profile page").
 //
+// The iPhone app signs in the same way, through iOS's sign-in sheet (ASWebAuthenticationSession), and is handed a
+// one-time code at the end instead of a cookie ("The iPhone app", below).
+//
 // Setting up: a Google Cloud OAuth client of type "Web application", with SITE_URL + /api/auth/google/callback as an
 // authorised redirect URI, then GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in the environment. Without both, the Google
 // button doesn't show.
@@ -75,6 +78,8 @@ type Trip = {
   shades: string | null;
   /** The device's time zone, from the button (components/GoogleButton.tsx); kept in a cookie, not with the trip. */
   timezone?: string | null;
+  /** A trip the iPhone app started: its challenge, the SHA-256 of a secret only the app holds (appSignIn, below). */
+  app_challenge: string | null;
 };
 
 const token = (bytes = 32) => randomBytes(bytes).toString("base64url");
@@ -110,7 +115,7 @@ export function googleStartHref(o: {
  * Starts a trip: remembers it (state, PKCE verifier, nonce and what it's for), sets the cookie that ties it to this
  * browser, and returns Google's sign-in address to send them to.
  */
-export async function beginGoogleTrip(t: Omit<Trip, "code_verifier" | "nonce"> & { loginHint?: string }) {
+export async function beginGoogleTrip(t: Omit<Trip, "code_verifier" | "nonce" | "app_challenge"> & { loginHint?: string; app_challenge?: string | null }) {
   const state = token();
   const verifier = token();
   const nonce = token(16);
@@ -119,9 +124,9 @@ export async function beginGoogleTrip(t: Omit<Trip, "code_verifier" | "nonce"> &
   await run("DELETE FROM oauth_states WHERE expires_at < ?", nowIso());
   await run("DELETE FROM oauth_signups WHERE expires_at < ?", nowIso());
   await run(
-    `INSERT INTO oauth_states (state_hash, provider, intent, user_id, code_verifier, nonce, redirect_uri, from_page, next, sides, shades, expires_at)
-     VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    sha256Hex(state), t.intent, t.user_id, verifier, nonce, t.redirect_uri, t.from_page, t.next, t.sides, t.shades, inMinutes(STATE_MINUTES),
+    `INSERT INTO oauth_states (state_hash, provider, intent, user_id, code_verifier, nonce, redirect_uri, from_page, next, sides, shades, app_challenge, expires_at)
+     VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    sha256Hex(state), t.intent, t.user_id, verifier, nonce, t.redirect_uri, t.from_page, t.next, t.sides, t.shades, t.app_challenge ?? null, inMinutes(STATE_MINUTES),
   );
   const jar = await cookies();
   const tripCookie = { httpOnly: true, sameSite: "lax" as const, secure: secure(), path: GOOGLE_STATE_PATH, maxAge: STATE_MINUTES * 60 };
@@ -244,20 +249,29 @@ export const googleLinkOf = async (userId: string) =>
 
 export const unlinkGoogle = async (userId: string) => await run("DELETE FROM sign_in_links WHERE provider = 'google' AND user_id = ?", userId);
 
-/** Where a problem is shown: back on the page the trip started from, with a short message (googleProblemText). */
-export function problemPath(trip: Pick<Trip, "from_page" | "next">, reason: GoogleProblem) {
+/**
+ * Where a problem is shown: back on the page the trip started from, with a short message (googleProblemText). A trip the
+ * iPhone app started goes back to the app, with the message.
+ */
+export function problemPath(trip: Pick<Trip, "from_page" | "next"> & { app_challenge?: string | null }, reason: GoogleProblem) {
+  if (trip.app_challenge) return appProblem(reason);
   if (trip.from_page === "account") return `/account?google=${reason}#sign-in`;
   const next = sitePathOrNull(trip.next);
   return `/${trip.from_page === "signup" ? "signup" : "login"}?google=${reason}${next ? `&next=${encodeURIComponent(next)}` : ""}`;
 }
 
 /** What each problem says, in the site's voice. `email`: the account's address, `google`: the connected Google account's. */
-export function googleProblemText(reason: string | undefined | null, ctx: { email?: string; google?: string } = {}): string | null {
+export function googleProblemText(
+  reason: string | undefined | null,
+  ctx: { email?: string; google?: string } = {},
+  where: "site" | "app" = "site",
+): string | null {
   switch (reason) {
     case "cancelled":
       return "Signing in with Google was cancelled. Try again, or use your email address and password.";
     case "expired":
-      return "That took too long, or started in another tab. Try again.";
+      // The app has no tabs: its sign-in sheet starts every trip.
+      return where === "app" ? "That took too long. Try again." : "That took too long, or started in another tab. Try again.";
     case "failed":
       return "Google didn’t answer just now. Try again in a minute.";
     case "unverified":
@@ -277,7 +291,9 @@ export function googleProblemText(reason: string | undefined | null, ctx: { emai
     case "wrong-account":
       return `That isn’t the Google account connected to Blurbule. Choose ${ctx.google ?? "the one you connected"}.`;
     case "log-in-first":
-      return "There’s already a Blurbule account with that email address. Log in with your password, then connect Google on your Account page.";
+      return where === "app"
+        ? "There’s already a Blurbule account with that email address. Log in with your password, then connect Google on your Account page on blurbule.com."
+        : "There’s already a Blurbule account with that email address. Log in with your password, then connect Google on your Account page.";
     default:
       return null;
   }
@@ -308,15 +324,31 @@ export async function spendConfirmation(userId: string) {
 async function startSignup(trip: Trip, profile: GoogleProfile) {
   const signup = token();
   await run(
-    `INSERT INTO oauth_signups (token_hash, provider, subject, email, first_name, last_name, next, sides, shades, expires_at)
-     VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, ?)`,
-    sha256Hex(signup), profile.sub, profile.email, profile.firstName, profile.lastName, trip.next, trip.sides, trip.shades, inMinutes(SIGNUP_MINUTES),
+    `INSERT INTO oauth_signups (token_hash, provider, subject, email, first_name, last_name, next, sides, shades, app_challenge, expires_at)
+     VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    sha256Hex(signup), profile.sub, profile.email, profile.firstName, profile.lastName, trip.next, trip.sides, trip.shades, trip.app_challenge, inMinutes(SIGNUP_MINUTES),
   );
+  // The app asks for the name on its own screen, and finishes with its secret (appPendingSignup).
+  if (trip.app_challenge) return appReturn({ signup, email: profile.email, first: profile.firstName, last: profile.lastName });
   (await cookies()).set(GOOGLE_SIGNUP_COOKIE, signup, { httpOnly: true, sameSite: "lax", secure: secure(), path: "/", maxAge: SIGNUP_MINUTES * 60 });
   return "/signup/google";
 }
 
-export type PendingSignup = { token_hash: string; subject: string; email: string; first_name: string; last_name: string; next: string | null; sides: string | null; shades: string | null };
+export type PendingSignup = {
+  token_hash: string;
+  subject: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  next: string | null;
+  sides: string | null;
+  shades: string | null;
+  /** Google's unless it says otherwise: the iPhone app also signs up with Apple (lib/apple.ts). */
+  provider?: "google" | "apple";
+  /** Apple's refresh token, sealed, when there is one, and the client it came from: the app or the website (lib/apple.ts). */
+  refresh_token?: string | null;
+  refresh_client?: string | null;
+};
 
 /** The sign-up this browser is finishing, while it's current. */
 export async function pendingSignup(): Promise<PendingSignup | undefined> {
@@ -328,10 +360,44 @@ export async function pendingSignup(): Promise<PendingSignup | undefined> {
   );
 }
 
-/** Ends a finished (or abandoned) sign-up. */
-export async function dropPendingSignup(tokenHash: string) {
+/** Ends a finished (or abandoned) sign-up. The app's has no cookie to clear. */
+export async function dropPendingSignup(tokenHash: string, o: { cookie?: boolean } = {}) {
   await run("DELETE FROM oauth_signups WHERE token_hash = ?", tokenHash);
-  (await cookies()).delete(GOOGLE_SIGNUP_COOKIE);
+  if (o.cookie !== false) (await cookies()).delete(GOOGLE_SIGNUP_COOKIE);
+}
+
+/**
+ * Makes the account a Google sign-up was waiting on, with the name they added (/signup/google, or the app's own screen):
+ * a learner, like every account made with Google, with the address Google confirmed and no password until they choose
+ * one. A sign-up with Apple in the app finishes here too, with the Apple Account connected (lib/apple.ts). Null when
+ * that address, or that Google account or Apple Account, has an account by now (made in another tab, or in the app).
+ */
+export async function finishPendingSignup(
+  pending: PendingSignup,
+  a: { firstName: string; lastName: string; timezone?: string | null; newsletter: boolean; fromApp?: boolean },
+): Promise<string | null> {
+  const provider = pending.provider === "apple" ? "apple" : "google";
+  if (await one("SELECT 1 FROM users WHERE email = ?", pending.email)) return null;
+  if (await one("SELECT 1 FROM sign_in_links WHERE provider = ? AND subject = ?", provider, pending.subject)) return null;
+  try {
+    const { id } = await insertAccount({
+      email: pending.email,
+      passwordHash: NO_PASSWORD,
+      firstName: a.firstName,
+      lastName: a.lastName,
+      sides: a.fromApp && pending.sides === "artist" ? ["learner", "artist"] : ["learner"],
+      timezone: a.timezone,
+      ...(provider === "apple"
+        ? { apple: { sub: pending.subject, email: pending.email, refreshToken: pending.refresh_token ?? null, refreshClient: pending.refresh_client ?? null } }
+        : { google: { sub: pending.subject, email: pending.email } }),
+      newsletter: a.newsletter,
+    });
+    return id;
+  } catch (err) {
+    // The same moment, somewhere else: the address is taken now, so that account is the one to open.
+    console.error(`[${provider}] Couldn't finish a sign-up.`, err);
+    return null;
+  }
 }
 
 type Person = { id: string; email: string; role: Role; learns: number; teaches: number; email_verified_at: string | null };
@@ -392,6 +458,8 @@ async function signIn(trip: Trip, profile: GoogleProfile): Promise<string> {
     await newsletterNow(user.id);
   }
   await clearAttempts(`login:${user.email.toLowerCase()}`);
+  // The app is told, too, why the face photo is gone (appNoticeText).
+  if (trip.app_challenge) return appSignIn(user.id, trip.app_challenge, fresh ? "fresh-google" : null);
   await startSession(user.id);
   const next = sitePathOrNull(trip.next) ?? (await homeFor({ role: user.role, learns: !!user.learns, teaches: !!user.teaches }));
   // The page they land on says why the face photo is gone (components/Flash.tsx).
@@ -415,7 +483,7 @@ async function signUp(trip: Trip, profile: GoogleProfile): Promise<string> {
       passwordHash: NO_PASSWORD,
       firstName: names.data.firstName,
       lastName: names.data.lastName,
-      sides: ["learner"],
+      sides: appTeaches(trip) ? ["learner", "artist"] : ["learner"],
       timezone: trip.timezone,
       google: { sub: profile.sub, email: profile.email },
     }));
@@ -428,6 +496,8 @@ async function signUp(trip: Trip, profile: GoogleProfile): Promise<string> {
     }
     id = made;
   }
+  // The app takes them to their first step itself (appSignIn).
+  if (trip.app_challenge) return appSignIn(id, trip.app_challenge, "new");
   await startSession(id);
   return firstStepAfterGoogle(trip);
 }
@@ -468,4 +538,103 @@ export function finishGoogleTrip(trip: Trip, profile: GoogleProfile): Promise<st
 /** Google confirmed the account's address: a newsletter asked for when signing up, waiting on that, starts. */
 async function newsletterNow(userId: string) {
   await accountEmailConfirmed(userId).catch((err) => console.error(`[google] Couldn't start the newsletter for account ${userId}.`, err));
+}
+
+// The iPhone app --------------------------------------------------------------------------------------------------------
+//
+// The app opens api/app/google/start in iOS's sign-in sheet (ASWebAuthenticationSession), sending its challenge in the
+// X-Blurbule-App header: the SHA-256 of a secret (its verifier) that never leaves the phone until the end. A link can't
+// add a header, so nobody can start a trip for the app from a web page and have someone else's Google answer land in it.
+// The trip runs as the site's does, cookie and all, in the sheet. At the end the sheet is sent to blurbule://google with
+// a one-time code (or a sign-up waiting for a name, or a problem), which only the app that opened the sheet receives;
+// the app then swaps the code, with its secret, for a sign-in key (api/app/google/session). iOS gives a sheet's answer
+// only to the app that opened it, and the secret makes a code worthless to anyone else.
+
+/** Where Google's answer reaches the app: the address its sign-in sheet waits for. */
+const APP_RETURN = "blurbule://google";
+/** How long the app has to swap its code: it does so the moment the sheet closes. */
+const APP_CODE_MINUTES = 5;
+
+/** What the app is told once it's in: why the face photo is gone, or that the account is new. */
+export type AppNotice = "fresh-google" | "new";
+
+/**
+ * Someone who ticked Teach makeup on the app's sign-up screen before Continue with Google. The site adds teaching on the
+ * page it opens next (/teach); the app has no such page, and they've already said they came to teach, so the account
+ * starts on both sides, as the sign-up form makes it with both boxes ticked.
+ */
+const appTeaches = (trip: Pick<Trip, "app_challenge" | "sides">) => !!trip.app_challenge && trip.sides === "artist";
+
+/** A challenge as the app sends it: the base64url SHA-256 of its verifier (RFC 7636, S256), 43 characters. */
+export const appChallengeOk = (c: unknown): c is string => typeof c === "string" && /^[A-Za-z0-9_-]{43}$/.test(c);
+
+/** The address that ends the app's sign-in sheet, with what the app needs to know. */
+export function appReturn(q: Record<string, string>) {
+  return `${APP_RETURN}?${new URLSearchParams(q)}`;
+}
+
+/** A problem, in the app's words (googleProblemText). */
+export function appProblem(reason: GoogleProblem) {
+  return appReturn({ problem: reason, message: googleProblemText(reason, {}, "app") ?? "" });
+}
+
+/**
+ * Whether a trip was the app's, asked before it's used up: a trip the app can't finish (too old, or its cookie gone)
+ * still ends the app's sheet, with why, rather than leaving the site's login page in it.
+ */
+export async function appTripOf(stateParam: string | null) {
+  if (!stateParam || stateParam.length > 200) return false;
+  return !!(await one("SELECT 1 FROM oauth_states WHERE state_hash = ? AND app_challenge IS NOT NULL", sha256Hex(stateParam)));
+}
+
+/** In from the app: a one-time code for it to swap, with its secret, for a sign-in key (takeAppSignIn). */
+async function appSignIn(userId: string, challenge: string, notice: AppNotice | null) {
+  const code = token();
+  await run("DELETE FROM app_sign_ins WHERE expires_at < ?", nowIso());
+  await run(
+    "INSERT INTO app_sign_ins (code_hash, user_id, challenge, notice, expires_at) VALUES (?, ?, ?, ?, ?)",
+    sha256Hex(code), userId, challenge, notice, inMinutes(APP_CODE_MINUTES),
+  );
+  return appReturn({ code });
+}
+
+/** Whether a verifier is the secret a challenge was made from (RFC 7636: 43 to 128 characters). */
+function madeFrom(verifier: unknown, challenge: string) {
+  if (typeof verifier !== "string" || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return false;
+  const a = Buffer.from(createHash("sha256").update(verifier).digest("base64url"));
+  const b = Buffer.from(challenge);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * Swaps the app's one-time code for the account it signs in to: once, within APP_CODE_MINUTES, and only with the
+ * secret its challenge was made from. A code is used up by any try, right or wrong.
+ */
+export async function takeAppSignIn(code: unknown, verifier: unknown): Promise<{ userId: string; notice: AppNotice | null } | null> {
+  if (typeof code !== "string" || !code || code.length > 100) return null;
+  const hash = sha256Hex(code);
+  const row = await tx(async () => {
+    const r = await one<{ user_id: string; challenge: string; notice: string | null; expires_at: string }>(
+      "SELECT user_id, challenge, notice, expires_at FROM app_sign_ins WHERE code_hash = ?",
+      hash,
+    );
+    if (r) await run("DELETE FROM app_sign_ins WHERE code_hash = ?", hash);
+    return r;
+  });
+  if (!row || row.expires_at <= nowIso() || !madeFrom(verifier, row.challenge)) return null;
+  return { userId: row.user_id, notice: (["fresh-google", "new"] as const).find((n) => n === row.notice) ?? null };
+}
+
+/**
+ * A sign-up the app is finishing (it waits for a name), with Google or, in the app, with Apple (lib/apple.ts): only
+ * with the app's secret, while it's current.
+ */
+export async function appPendingSignup(signup: unknown, verifier: unknown, provider: "google" | "apple" = "google"): Promise<PendingSignup | undefined> {
+  if (typeof signup !== "string" || !signup || signup.length > 100) return undefined;
+  const row = await one<PendingSignup & { app_challenge: string | null }>(
+    `SELECT token_hash, provider, subject, email, first_name, last_name, next, sides, shades, refresh_token, refresh_client, app_challenge
+       FROM oauth_signups WHERE token_hash = ? AND provider = ? AND expires_at > ?`,
+    sha256Hex(signup), provider, nowIso(),
+  );
+  return row?.app_challenge && madeFrom(verifier, row.app_challenge) ? row : undefined;
 }

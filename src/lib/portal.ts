@@ -1,6 +1,8 @@
 import { cache } from "react";
 import { one } from "@/lib/db";
 import { SIDE_HOME, type Side } from "@/lib/sides";
+import { openedByApp } from "@/lib/auth";
+import { TAX_GIVEN } from "@/lib/card-sql";
 
 /**
  * The two portals: everything a learner or an artist has on the site, in one menu. The side menu shows all of it on a
@@ -26,9 +28,11 @@ export type PortalIcon =
   | "person"
   | "shield"
   | "swap"
-  | "plus";
+  | "plus"
+  | "tour";
 
-export type PortalLink = { href: string; label: string; icon: PortalIcon; count?: number; countLabel?: string };
+/** A place in a portal's menu. `tour`: what the learner's first-time tour calls it (SiteTour), marked on its row. */
+export type PortalLink = { href: string; label: string; icon: PortalIcon; count?: number; countLabel?: string; tour?: "saved" | "library" | "sessions" };
 
 export type Portal = {
   kind: "learner" | "artist";
@@ -66,6 +70,19 @@ const ACCOUNT_NOTICE_SQL = "(n.kind = 'moderation' AND n.look_id IS NULL AND (CO
  */
 export const noticesSql = (side: Side, both: boolean) => (both ? `(${noticeSideSql("learner")} OR ${noticeSideSql("artist")})` : noticeSideSql(side));
 
+/**
+ * SQL: whether a notice can be shown (notices.ts noticeList): it's about a payout or our team's review, or its look is
+ * still there, or the other person is (the new match, or the other side of its session); and a new match only while
+ * that artist can be found (not hidden, their tax information given). The counts beside Notifications, on the website
+ * and in the app, count only these, so a notice the list leaves out can't keep "1 new" there with nothing new to see,
+ * which opening the list never cleared (2026-12-30).
+ */
+export const noticeVisibleSql = `((n.kind IN ('payout', 'moderation')
+    OR EXISTS (SELECT 1 FROM looks vl WHERE vl.id = n.look_id)
+    OR (n.kind = 'new_match' AND EXISTS (SELECT 1 FROM users vu WHERE vu.id = n.expert_id))
+    OR (n.kind <> 'new_match' AND EXISTS (SELECT 1 FROM bookings vb JOIN users vu ON vu.id = CASE WHEN vb.expert_id = n.user_id THEN vb.user_id ELSE vb.expert_id END WHERE vb.id = n.booking_id)))
+  AND NOT (n.kind = 'new_match' AND NOT EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = n.expert_id AND he.hidden_at IS NULL AND ${TAX_GIVEN("he")})))`;
+
 export const noticeSideSql = (side: Side) =>
   side === "artist"
     ? `((n.kind IN ('look_verified','look_changes','payout','look_video','moderation') AND NOT ${LEARNER_NOTICE_SQL}) OR EXISTS (SELECT 1 FROM bookings nb WHERE nb.id = n.booking_id AND nb.expert_id = n.user_id))`
@@ -93,7 +110,7 @@ export const getPortal = cache(async (userId: string, side: Side, both = false, 
   if (side === "artist") {
     const c = (await one<{ sessions: number; unread: number }>(
       `SELECT (SELECT COUNT(*) FROM bookings WHERE expert_id = ? AND status IN ('confirmed','requested') AND ends_at > ?) AS sessions,
-              (SELECT COUNT(*) FROM notifications n WHERE n.user_id = ? AND n.read_at IS NULL AND ${noticesSql("artist", both)}) AS unread`,
+              (SELECT COUNT(*) FROM notifications n WHERE n.user_id = ? AND n.read_at IS NULL AND ${noticesSql("artist", both)} AND ${noticeVisibleSql}) AS unread`,
       userId,
       now,
       userId,
@@ -122,7 +139,7 @@ export const getPortal = cache(async (userId: string, side: Side, both = false, 
   }
   const c = (await one<{ sessions: number; unread: number }>(
     `SELECT (SELECT COUNT(*) FROM bookings WHERE user_id = ? AND status IN ('confirmed','requested') AND ends_at > ?) AS sessions,
-            (SELECT COUNT(*) FROM notifications n WHERE n.user_id = ? AND n.read_at IS NULL AND ${noticesSql("learner", both)}) AS unread`,
+            (SELECT COUNT(*) FROM notifications n WHERE n.user_id = ? AND n.read_at IS NULL AND ${noticesSql("learner", both)} AND ${noticeVisibleSql}) AS unread`,
     userId,
     now,
     userId,
@@ -132,6 +149,9 @@ export const getPortal = cache(async (userId: string, side: Side, both = false, 
     { href: "/notifications", label: "Notifications", icon: "bell", count: c.unread, countLabel: "new" },
     { href: "/account", label: "Account", icon: "account" },
   ];
+  // The first-time tour again (SiteTour), from the learner's own settings, as in the app; not in a page the app opened,
+  // which has the app's own tour.
+  if (!(await openedByApp())) you.push({ href: "/matches?tour=1", label: "Take the tour", icon: "tour" });
   if (staff) you.push({ href: "/admin", label: "Admin", icon: "shield" });
   return {
     kind: "learner",
@@ -141,9 +161,9 @@ export const getPortal = cache(async (userId: string, side: Side, both = false, 
       { href: "/portal", label: "Overview", icon: "home" },
       { href: "/matches", label: "Matches", icon: "matches" },
       { href: "/browse", label: "Browse", icon: "browse" },
-      { href: "/saved", label: "Saved", icon: "saved" },
-      { href: "/library", label: "Library", icon: "library" },
-      { href: "/sessions", label: "Live sessions", icon: "sessions", count: c.sessions, countLabel: "upcoming" },
+      { href: "/saved", label: "Saved", icon: "saved", tour: "saved" },
+      { href: "/library", label: "Library", icon: "library", tour: "library" },
+      { href: "/sessions", label: "Live sessions", icon: "sessions", count: c.sessions, countLabel: "upcoming", tour: "sessions" },
       { href: "/payments", label: "Payments", icon: "payments" },
     ],
     you,

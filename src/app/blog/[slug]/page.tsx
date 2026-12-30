@@ -6,6 +6,7 @@ import { livePost, livePosts, postDate } from "@/lib/blog";
 import { parseBody, readingTime } from "@/lib/blog-markdown";
 import { parseJson } from "@/lib/db";
 import { SITE_URL } from "@/lib/site-url";
+import { organizationLd } from "@/lib/site-nav";
 import { BlogBody } from "@/components/BlogBody";
 import { BackLink } from "@/components/ui";
 import { BlogCoverImage } from "@/components/BlogCover";
@@ -78,8 +79,8 @@ async function Post({ params }: { params: PageProps<"/blog/[slug]">["params"] })
     image: cover ? [`${SITE_URL}${cover.src.src}`] : undefined,
     url,
     keywords: parseJson<string[]>(post.tags, []).join(", "),
-    author: { "@type": "Organization", name: "Blurbule", url: SITE_URL },
-    publisher: { "@type": "Organization", name: "Blurbule", url: SITE_URL },
+    author: organizationLd(SITE_URL),
+    publisher: organizationLd(SITE_URL),
     citation: refs.filter((r) => r.url).map((r) => r.url),
   };
 

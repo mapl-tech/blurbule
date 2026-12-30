@@ -1,7 +1,7 @@
 "use server";
 
 import { refresh } from "@/lib/refresh";
-import { requireUser } from "@/lib/auth";
+import { IN_APP_BUY, openedByApp, requireUser } from "@/lib/auth";
 import { siteOrigin } from "@/lib/site";
 import { run } from "@/lib/db";
 import { getPayment, needsTaxPlace, setLearnerPlace, stillPayable, stripeClientSecret, type Payment } from "@/lib/payments";
@@ -33,6 +33,9 @@ function closedReason(p: Payment | null) {
 export async function openCardCheckout(paymentId: string): Promise<Answer<{ clientSecret?: string }>> {
   const p = await ownPayment(paymentId);
   if (!p || !await stillPayable(p)) return { error: closedReason(p) };
+  // A tutorial (or anything else digital) isn't paid for with a card in a page opened inside the iPhone app; a live
+  // session or what's owed still is (Apple's rules 3.1.1 and 3.1.3(d); auth.openedByApp).
+  if (p.kind !== "live" && p.kind !== "settle" && await openedByApp()) return { error: IN_APP_BUY };
   if (needsTaxPlace(p)) return { error: "Add your billing address first, for sales tax." };
   try {
     const clientSecret = await stripeClientSecret(p.id, await siteOrigin());

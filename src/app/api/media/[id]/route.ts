@@ -1,4 +1,5 @@
-import { getCurrentUser } from "@/lib/auth";
+// Signed in on the site (cookie) or in the iPhone app (key): lib/app-auth.ts.
+import { requestUser } from "@/lib/app-auth";
 import { getFile, canAccessFile, isReadyVideo, type StoredFile } from "@/lib/files";
 import { isPhotoWidth, pickFormat, photoVariant } from "@/lib/photo-variants";
 import { getBytes, getObject, listAll, presignGet } from "@/lib/storage";
@@ -31,7 +32,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/media/[id]">) {
   if (!file) return notFound();
   // A published look's photos are for everyone, so nobody's session needs looking up for them.
   const open = file.kind === "look_photo" && (await canAccessFile(file, null));
-  if (!open && !(await canAccessFile(file, await getCurrentUser()))) return notFound();
+  if (!open && !(await canAccessFile(file, await requestUser()))) return notFound();
   // What's sent is added up for the admin page's traffic figures (lib/traffic.ts): totals by kind, not by person.
   const kind: TrafficKind = file.kind === "recording" ? "recording" : file.kind === "video" ? "video" : "photo";
   saveTrafficSoon();

@@ -1,14 +1,14 @@
 import "server-only";
 import { all, one } from "./db";
 import { sendEmail } from "./email";
-import { formatUsd } from "./money";
+import { formatUsd, itemised } from "./money";
 import { orderNumber } from "./order-number";
 import { receiptTax, SELLER_NAME, gstHstNumber, provincialLabel, provincialNumber, taxLabel } from "./sales-tax";
 import { artistTaxNumberFor } from "./tax";
 import { siteOrigin } from "./site";
 import { formatInZone } from "./zones";
 import { CONTACT_EMAIL, inboxFor, ORDERS_EMAIL, CONTACT_TOPICS, describeBrowser, type ContactTopic } from "./contact";
-import { CANCEL_PERCENT, CONFIRM_HOURS, CUTOFF_HOURS, JOIN_EARLY_MINUTES, JOIN_GRACE_MINUTES, LEARNER_SERVICE_PERCENT, REPORT_HOURS, lengthWords } from "./booking-rules";
+import { CONFIRM_HOURS, CUTOFF_HOURS, JOIN_EARLY_MINUTES, JOIN_GRACE_MINUTES, REPORT_HOURS, learnerFeeWords, lengthWords } from "./booking-rules";
 import { FREE_LOOKS, looksWords } from "./look-spot-rules";
 
 // The emails that follow something happening: receipts, refunds, booking notices and Contact us messages. Each is
@@ -33,6 +33,12 @@ type Person = { email: string; display_name: string; timezone: string };
 const person = async (id: string) => await one<Person>("SELECT email, display_name, timezone FROM users WHERE id = ? AND password_hash != 'deleted'", id);
 /** The payment a booking was paid with. */
 const paymentOf = async (bookingId: string) => (await one<{ id: string | null }>("SELECT payment_id AS id FROM bookings WHERE id = ?", bookingId))?.id;
+/** A learner's cancellation fees in words, by the prices their session was paid at (booking-rules.learnerFeeWords). */
+const feeWordsOf = async (bookingId: string) =>
+  learnerFeeWords(await one<{ user_fee_cents: number; price_cents: number }>(
+    "SELECT p.user_fee_cents, p.price_cents FROM bookings b JOIN payments p ON p.id = b.payment_id WHERE b.id = ?",
+    bookingId,
+  ));
 /** Someone's first and last name, for a receipt or a credit note made out to them. */
 const fullName = async (id: string) => (await one<{ name: string }>("SELECT name FROM users WHERE id = ?", id))?.name || "you";
 
@@ -162,10 +168,10 @@ export async function mailReceipt(paymentId: string) {
   const p = await one<{
     user_id: string; expert_id: string; kind: "video" | "live" | "settle"; ref_id: string; total_cents: number; paid_at: string; instant_access_at: string | null;
     authorized_at: string | null; settle_side: string | null; provider_ref: string | null; tax_cents: number; tax_province: string | null;
-    tax_artist_cents: number; price_cents: number; created_at: string; ptax_cents: number; ptax_name: string | null;
+    tax_artist_cents: number; price_cents: number; user_fee_cents: number; created_at: string; ptax_cents: number; ptax_name: string | null;
   }>(
     `SELECT user_id, expert_id, kind, ref_id, total_cents, paid_at, instant_access_at, authorized_at, settle_side, provider_ref, tax_cents,
-            tax_province, tax_artist_cents, price_cents, created_at, ptax_cents, ptax_name FROM payments WHERE id = ? AND status = 'paid'`,
+            tax_province, tax_artist_cents, price_cents, user_fee_cents, created_at, ptax_cents, ptax_name FROM payments WHERE id = ? AND status = 'paid'`,
     paymentId,
   );
   const learner = p && await person(p.user_id);
@@ -184,9 +190,9 @@ export async function mailReceipt(paymentId: string) {
     ...(p.kind === "settle"
       ? [`What you owed Blurbule: ${formatUsd(p.price_cents)}`, ...(fees > 0 ? [`Card processing fee: ${formatUsd(fees)}`] : [])]
       : [
-          `${p.kind === "video" ? "Tutorial" : "Live session"}: ${formatUsd(p.price_cents)}`,
-          ...(fees > 0 ? [`Platform and processing fees: ${formatUsd(fees)}`] : []),
-          ...(tax ? [`Subtotal: ${formatUsd(p.price_cents + fees)}`] : []),
+          `${p.kind === "video" ? "Tutorial" : "Live session"}: ${formatUsd(itemised(p).itemCents)}`,
+          ...(itemised(p).feeCents > 0 ? [`${itemised(p).feeLabel}: ${formatUsd(itemised(p).feeCents)}`] : []),
+          ...(tax ? [`Subtotal: ${formatUsd(itemised(p).subtotalCents)}`] : []),
         ]),
     ...(tax
       ? [
@@ -295,7 +301,7 @@ export async function mailReceipt(paymentId: string) {
       `Hi ${learner.display_name},`,
       `${confirmed ? `${artist.name} confirmed it: you’re` : "You’re"} booked with ${artist.name} on ${sessionTime(b.starts_at, learner.timezone)}, for ${lengthWords(b.minutes)}. The look you booked is done on ${artist.name}’s face, by them or by someone they work with, one to one on a video call while you watch and ask questions.`,
       `Join from your session page in Blurbule: the Join button appears ${JOIN_EARLY_MINUTES} minutes before the start.`,
-      `More than ${CUTOFF_HOURS} hours before, you can move it once, or cancel and get back what you paid, less the ${LEARNER_SERVICE_PERCENT}% platform fee, the card processing fee and any applicable taxes on them. After that it can’t be moved: you can have ${artist.name} record it for you to watch later, with no refund, or cancel and get back what you paid, less ${CANCEL_PERCENT}% of the session price, the card processing fee and any applicable taxes on them. If you don’t join within ${JOIN_GRACE_MINUTES} minutes of the start, ${artist.name} records it for you, with no refund. If nothing is recorded, you get back what you paid, less the platform fee, the card processing fee and any applicable taxes on them. If ${artist.name} cancels, or doesn’t join when you do, you get everything back.`,
+      `More than ${CUTOFF_HOURS} hours before, you can move it once, or cancel and get back what you paid, less ${learnerFeeWords(p).early}, the card processing fee and any applicable taxes on them. After that it can’t be moved: you can have ${artist.name} record it for you to watch later, with no refund, or cancel and get back what you paid, less ${learnerFeeWords(p).late}, the card processing fee and any applicable taxes on them. If you don’t join within ${JOIN_GRACE_MINUTES} minutes of the start, ${artist.name} records it for you, with no refund. If nothing is recorded, you get back what you paid, less ${learnerFeeWords(p).missed}, the card processing fee and any applicable taxes on them. If ${artist.name} cancels, or doesn’t join when you do, you get everything back.`,
       `Trouble joining on the day? Tell us from your session page, and our team will help.`,
       lines,
     ],
@@ -560,10 +566,11 @@ export async function mailLearnerCancelled(bookingId: string) {
   const artist = b && await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", b.expert_id);
   if (!b || !learner || !artist) return;
   const { back, team, total } = await sessionRefunds(bookingId);
-  // Within CUTOFF_HOURS, the late cancellation fee: CANCEL_PERCENT of the price instead of the platform fee (the user,
-  // 2026-12-19: "they are not charged the platform fee").
+  // Within CUTOFF_HOURS, the late cancellation fee (CANCEL_PERCENT of the artist's price), else the early one (booking-rules,
+  // each as learners read it: a share of the price they saw).
   const late = b.status === "cancelled_by_user_late";
-  const fee = `${late ? `${CANCEL_PERCENT}% of the session price` : `the ${LEARNER_SERVICE_PERCENT}% platform fee`}, the card processing fee and any applicable taxes on them`;
+  const fw = await feeWordsOf(bookingId);
+  const fee = `${late ? fw.late : fw.early}, the card processing fee and any applicable taxes on them`;
   const feeName = late ? "late cancellation fee" : "cancellation fee";
   const note = back > 0 ? await creditNote(await paymentOf(bookingId), learner.timezone) : [];
   await sendEmail({
@@ -630,6 +637,7 @@ export async function mailMissedByBoth(bookingId: string) {
   // Nothing was recorded for the learner, who didn't join (the artist did) or asked for a recording (whether or not
   // the artist joined): it counts as neither joining (the user, 2026-12-15 and 2026-12-16).
   const unrecorded = !!b.expert_joined_at || !!b.learner_away_at;
+  const fw = await feeWordsOf(bookingId);
   await sendEmail({
     ref: bookingId,
     to: learner.email,
@@ -640,9 +648,9 @@ export async function mailMissedByBoth(bookingId: string) {
         ? `${b.learner_away_at ? "You couldn’t make" : "You didn’t join"} your session with ${artist.name} on ${sessionTime(b.starts_at, learner.timezone)}, and no recording of it was saved for you.`
         : `Neither you nor ${artist.name} joined your session on ${sessionTime(b.starts_at, learner.timezone)}, so it didn’t go ahead.`,
       back > 0
-        ? `${formatUsd(back)} of the ${formatUsd(total)} you paid is on its way back to your card: everything except the platform fee, the card processing fee${team > 0 ? `, any applicable taxes on them and the ${formatUsd(team)} our team already refunded you` : " and any applicable taxes on them"}. It can take 5 to 10 working days to show.`
+        ? `${formatUsd(back)} of the ${formatUsd(total)} you paid is on its way back to your card: everything except ${fw.missed}, the card processing fee${team > 0 ? `, any applicable taxes on them and the ${formatUsd(team)} our team already refunded you` : " and any applicable taxes on them"}. It can take 5 to 10 working days to show.`
         : team > 0
-          ? `There’s nothing more to refund: our team has already refunded you ${formatUsd(team)}, and you’d get back everything you paid except the platform fee, the card processing fee and any applicable taxes on them.`
+          ? `There’s nothing more to refund: our team has already refunded you ${formatUsd(team)}, and you’d get back everything you paid except ${fw.missed}, the card processing fee and any applicable taxes on them.`
           : "There was nothing to refund.",
       ...(back > 0 ? await creditNote(await paymentOf(bookingId), learner.timezone) : []),
     ],

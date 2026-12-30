@@ -1,13 +1,23 @@
 import Link from "next/link";
-import { formatUsd, splitFees } from "@/lib/money";
+import { formatUsd, splitFees, tutorialShownCents } from "@/lib/money";
 import { describeSkin, skinHex } from "@/lib/face";
 import { mediaUrl, photoSrcSet } from "@/lib/media";
 import { ChevronLeft } from "@/components/icons";
 import { formatInZone } from "@/lib/zones";
 
-/** What a learner actually pays for an artist's price: the price plus the 10% platform fee and their half of payment processing. */
-export const allInCents = (priceCents: number) => splitFees(priceCents).totalCents;
-export const formatAllIn = (priceCents: number) => formatUsd(allInCents(priceCents));
+/**
+ * The price learners see for a live session: its artist's price with a third added (money.ts; the user, 2026-12-24). The
+ * card processing fee and any taxes are added at checkout.
+ */
+export const learnerPriceCents = (priceCents: number) => splitFees(priceCents).shownCents;
+export const formatLearnerPrice = (priceCents: number) => formatUsd(learnerPriceCents(priceCents));
+
+/**
+ * The price learners see for a tutorial: a third added, rounded up to the next whole dollar, as the iPhone app sells it
+ * (money.tutorialShownCents; the user, 2026-12-28). The card processing fee and any taxes are added at checkout.
+ */
+export const tutorialPriceCents = (priceCents: number) => tutorialShownCents(priceCents);
+export const formatTutorialPrice = (priceCents: number) => formatUsd(tutorialShownCents(priceCents));
 
 /**
  * A look's finished photo, with the bare face small in its bottom-left corner (the user, 2026-12-19: "i like this

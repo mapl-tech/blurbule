@@ -8,7 +8,7 @@ import { CONTACT_EMAIL } from "@/lib/contact";
 import { changeWords, CONFIRM_LINK_MINUTES, faceDeleteDetail, pendingChange, storedAccountWords, type ChangeDetails } from "@/lib/confirmations";
 import { inSentence } from "@/lib/payout-account";
 import { currencyPlural } from "@/lib/payout-routes";
-import { deleteWords } from "@/lib/profile-delete";
+import { appRoomRenews, deleteWords } from "@/lib/profile-delete";
 import { ConfirmChangeForm } from "@/components/ConfirmChangeForm";
 
 // The link's token is in the address, so this page never tells other sites where a visitor came from.
@@ -73,7 +73,7 @@ async function Confirm({ searchParams }: { searchParams: PageProps<"/confirm">["
   const w = changeWords(d, person.email);
   const detail =
     d.kind === "delete"
-      ? deleteWords({ learns: !!person.learns, teaches: !!person.teaches, role: person.role }, d.choice).detail
+      ? deleteWords({ learns: !!person.learns, teaches: !!person.teaches, role: person.role }, d.choice, !!person.teaches && (await appRoomRenews(c.userId))).detail
       : d.kind === "payout"
         ? `We’ll send your payouts to your ${inSentence(storedAccountWords(d.account))}${d.account.bank?.bankName ? ` at ${d.account.bank.bankName}` : ""}, in the name of ${d.account.holderName}.${
             d.account.method === "local" && d.account.currency ? ` Wise changes them into ${currencyPlural(d.account.currency)} at the mid-market rate, and its fee comes off each payout.` : ""

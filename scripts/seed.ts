@@ -9,7 +9,7 @@ import { copyFileSync, mkdirSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { randomUUID, randomBytes, scryptSync } from "node:crypto";
 import { SCHEMA } from "../src/lib/schema.ts";
-import { splitFees } from "../src/lib/money.ts";
+import { tutorialFees } from "../src/lib/money.ts";
 
 const root = join(import.meta.dirname, "..");
 mkdirSync(join(root, "data"), { recursive: true });
@@ -402,7 +402,7 @@ EXPERTS.forEach((e, idx) => {
 {
   const look = db.prepare("SELECT id, expert_id, price_cents FROM looks WHERE title = ?").get("Statement red, no bleeding") as
     { id: string; expert_id: string; price_cents: number };
-  const f = splitFees(look.price_cents);
+  const f = tutorialFees(look.price_cents);
   const paymentId = randomUUID();
   const paidAt = new Date(Date.now() - 2 * 86400000).toISOString();
   run(

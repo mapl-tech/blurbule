@@ -6,14 +6,14 @@ import { all, one } from "@/lib/db";
 import { getExpertCard, LIVE_LOOK } from "@/lib/queries";
 import { liveLook, openSlots, settleBookings } from "@/lib/bookings";
 import { formatUsd, splitFees } from "@/lib/money";
-import { CANCEL_PERCENT, CONFIRM_HOURS, CUTOFF_HOURS, JOIN_GRACE_MINUTES, LEARNER_SERVICE_PERCENT, lengthWords } from "@/lib/booking-rules";
+import { CONFIRM_HOURS, CUTOFF_HOURS, JOIN_GRACE_MINUTES, LEARNER_EARLY_FEE_WORDS, LEARNER_LATE_FEE_WORDS, lengthWords } from "@/lib/booking-rules";
 import { canSeeArtistPage } from "@/lib/face-gate";
 import { FaceGate } from "@/components/FaceGate";
 import { SlotPicker } from "@/components/SlotPicker";
 import { ZoneFirst } from "@/components/ZoneFirst";
 import { ResendLinkForm } from "@/components/AccountForms";
 import { Camera, CheckCircle, ChevronRight, Clock } from "@/components/icons";
-import { BackLink, BeforeAfter, EmptyState, InlineEmail, PageSkeleton, formatAllIn } from "@/components/ui";
+import { BackLink, BeforeAfter, EmptyState, InlineEmail, PageSkeleton, formatLearnerPrice } from "@/components/ui";
 import { LookKindChip } from "@/components/LookKindChip";
 
 export const metadata = { title: "Book a live session" };
@@ -97,7 +97,7 @@ async function Book({ params, searchParams }: { params: PageProps<"/experts/[id]
                   <h2 className="look-title display text-[23px] leading-tight text-ink">{l.title}</h2>
                   <p className="text-small text-ink-2">Live session, {lengthWords(l.live_minutes)}</p>
                   <div className="mt-auto flex items-center justify-between gap-4 pt-4">
-                    <span className="text-title font-semibold text-ink tabular-nums">{formatAllIn(l.live_price_cents)}</span>
+                    <span className="text-title font-semibold text-ink tabular-nums">{formatLearnerPrice(l.live_price_cents)}</span>
                     <span className="btn btn-primary btn-sm">
                       Choose a time
                       <ChevronRight className="-mr-1 size-4" />
@@ -130,7 +130,7 @@ async function Book({ params, searchParams }: { params: PageProps<"/experts/[id]
   await settleBookings();
   // Times the learner has another session (as a learner, or as an artist if they teach too) aren't offered.
   const slots = await openSlots(id, look.live_minutes, user.id);
-  const total = formatUsd(splitFees(look.live_price_cents).totalCents);
+  const total = formatUsd(splitFees(look.live_price_cents).shownCents);
 
   // In three parts. Phones and tablets, one column: the heading, the price card with the look's photo in it, then the time
   // zone and the calendar (the user, 2026-12-20: "switch the boxes position around, so the bottom box is under the photo",
@@ -177,11 +177,10 @@ async function Book({ params, searchParams }: { params: PageProps<"/experts/[id]
             {lengthWords(look.live_minutes)}
           </li>
         </ul>
-        {/* Then the all-in price under the second hairline: what the learner pays, with nothing added later (the owner's
-            notes, 2026-12-16: the price shown is the price at checkout, taxes aside). */}
+        {/* Then the price under the second hairline, the card fee and taxes added at checkout (the user, 2026-12-24). */}
         <div className="mt-4 border-t border-line pt-5">
           <p className="display text-[40px] leading-none text-ink tabular-nums">{total}</p>
-          <p className="mt-2 text-small text-ink-2">Includes all platform and processing fees. Any applicable taxes are added at checkout.</p>
+          <p className="mt-2 text-small text-ink-2">The card processing fee and any applicable taxes are added at checkout.</p>
         </div>
         {/* How a booking works, in three lines. The cancellation and refund rules are in the box ticked before paying
             (SlotPicker), so they aren't repeated here (the user, 2026-12-12: "these should not be redundant"). */}
@@ -225,7 +224,7 @@ async function Book({ params, searchParams }: { params: PageProps<"/experts/[id]
             expertName={first}
             minutes={look.live_minutes}
             timezone={user.timezone}
-            policy={{ percent: CANCEL_PERCENT, servicePercent: LEARNER_SERVICE_PERCENT, cutoffHours: CUTOFF_HOURS, graceMinutes: JOIN_GRACE_MINUTES }}
+            policy={{ earlyFee: LEARNER_EARLY_FEE_WORDS, lateFee: LEARNER_LATE_FEE_WORDS, cutoffHours: CUTOFF_HOURS, graceMinutes: JOIN_GRACE_MINUTES }}
           />
         </ZoneFirst>
       </div>

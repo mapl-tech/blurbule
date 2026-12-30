@@ -95,6 +95,18 @@ export async function getFile(id: string | null | undefined): Promise<StoredFile
 export const isReadyVideo = (file: Pick<StoredFile, "path">) => isPlaylist(file.path);
 
 /**
+ * Whether a recording is kept whole, as one MP4 in its folder (storage-keys chunkKey at 0): one Cloudflare recorded
+ * (lib/call-recordings.ts), or the video worker's join of a session's parts. Both are marked shrunk when they're kept,
+ * so the worker never makes them a playlist, and they're watched as they are: the website joins them up through
+ * api/media, the iPhone app's player gets a link to the file (api/app/play). A recording still in the pieces an artist's
+ * browser sent (before 2026-12-18) isn't, until the worker has made it ready.
+ */
+export async function isWholeRecording(file: Pick<StoredFile, "id" | "kind" | "mime" | "path">): Promise<boolean> {
+  if (file.kind !== "recording" || file.mime !== "video/mp4" || isPlaylist(file.path)) return false;
+  return !!(await one<{ x: number }>("SELECT 1 AS x FROM recordings WHERE file_id = ? AND shrunk_at IS NOT NULL", file.id));
+}
+
+/**
  * What a page needs to play a stored video (components/StoredVideo.tsx): its address, and whether it's a playlist of
  * pieces. For a tutorial, also where its captions are drafted from: its sound on its own once it's ready to watch
  * (SPEECH), else the video file itself.

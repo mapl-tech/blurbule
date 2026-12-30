@@ -1,15 +1,18 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { hasPassword, requireUser } from "@/lib/auth";
+import { hasPassword, openedByApp, requireUser } from "@/lib/auth";
 import { pendingEmail } from "@/lib/account";
 import { CONFIRM_MINUTES, confirmedWithGoogle, googleConfigured, googleLinkOf, googleProblemText, googleStartHref } from "@/lib/google";
+import { appleLinkOf, appleWebConfigured } from "@/lib/apple";
+import { appleStartHref, appleWebProblemText, confirmedWithApple } from "@/lib/apple-web";
+import { signInWith } from "@/lib/sign-in-words";
 import { settleUp } from "@/app/actions/account";
 import { artistOwes } from "@/lib/payments";
-import { blockersFor, deleteChoices, deleteWords, type DeleteChoice } from "@/lib/profile-delete";
+import { appRoomRenews, blockersFor, deleteChoices, deleteWords, type DeleteChoice } from "@/lib/profile-delete";
 import { waitingChange } from "@/lib/confirmations";
 import {
   DeleteAccountForm,
-  DisconnectGoogleForm,
+  DisconnectForm,
   EmailForm,
   NamesForm,
   PasswordForm,
@@ -17,7 +20,9 @@ import {
   SetPasswordForm,
   type DeleteOption,
   type Identity,
+  type SignInChecks,
 } from "@/components/AccountForms";
+import { AppleButton } from "@/components/AppleButton";
 import { GoogleButton } from "@/components/GoogleButton";
 import { PageSkeleton } from "@/components/ui";
 import { InstallApp } from "@/components/InstallApp";
@@ -37,19 +42,48 @@ function Section({ id, title, children }: { id: string; title: string; children:
 
 async function Account({ searchParams }: { searchParams: PageProps<"/account">["searchParams"] }) {
   const user = await requireUser(undefined, "/account");
+  // Opened from the iPhone app: the person is in the app already, so no offer to add the site to the home screen.
+  const inApp = await openedByApp();
   const pending = await pendingEmail(user.id);
   const moving = pending && pending.toLowerCase() !== user.email.toLowerCase() ? pending : null;
-  // Signing in: a password, Google, or both (lib/google.ts). Without a password, changing the email address or deleting
-  // the account asks for a check with Google instead, which counts for a few minutes on this device.
-  const { google, deleted, settled } = await searchParams;
+  // Signing in: a password, Apple, Google, or any of them together (lib/apple-web.ts, lib/google.ts). Without a password,
+  // changing the email address or deleting the account asks for a check with Apple or Google instead, which counts for a
+  // few minutes on this device: with whichever is connected and offered on this site.
+  const { google, apple, deleted, settled } = await searchParams;
   const withPassword = await hasPassword(user.id);
   const link = await googleLinkOf(user.id);
-  const identity: Identity = withPassword ? "password" : (await confirmedWithGoogle(user.id)) ? "confirmed" : "google";
+  const appleLink = await appleLinkOf(user.id);
+  const confirmed = (await confirmedWithGoogle(user.id)) || (await confirmedWithApple(user.id));
+  const identity: Identity = withPassword ? "password" : confirmed ? "confirmed" : "check";
+  const checks = (section: "email" | "delete"): SignInChecks => ({
+    ...(appleLink && appleWebConfigured() ? { apple: appleStartHref({ intent: "confirm", section }) } : {}),
+    ...(link && googleConfigured() ? { google: googleStartHref({ intent: "confirm", section }) } : {}),
+  });
   const googleNote = googleProblemText(typeof google === "string" ? google : null, { email: user.email, google: link?.email });
+  const appleNote = appleWebProblemText(typeof apple === "string" ? apple : null, { linked: !!appleLink });
+  // The ways in this account has besides a password, and the ones the Account page shows: connected, or offered here.
+  const connected = { apple: !!appleLink, google: !!link };
+  const shown = { apple: connected.apple || appleWebConfigured(), google: connected.google || googleConfigured() };
+  const bothWays = shown.apple && shown.google;
+  // Just disconnected (app/actions/account.ts): how they log in now.
+  const loginNow = (other: string | null) =>
+    other ? `Log in with ${other}, or your email address and password, from now on.` : "Log in with your email address and password from now on.";
+  const disconnected =
+    apple === "disconnected" && !appleLink
+      ? `Apple is disconnected. ${loginNow(link ? "Google" : null)}`
+      : google === "disconnected" && !link
+        ? `Google is disconnected. ${loginNow(appleLink ? "Apple" : null)}`
+        : null;
+  // With a password, disconnecting one leaves the other way, and the password; without, a password comes first.
+  const afterDisconnect = (other: string | null) =>
+    `Disconnect it, and you’ll log in with ${other ? `${other}, or ` : ""}your email address and password.`;
+  const passwordFirst = (name: string, other: boolean) =>
+    other ? `To disconnect ${name}, first choose a password above.` : `To disconnect ${name}, choose a password first, so you can still log in.`;
   // Deleting (lib/profile-delete.ts): with both profiles, either one or everything; with one, the account.
   const choices = deleteChoices(user);
   const both = choices.length > 1;
-  const options: DeleteOption[] = choices.map((choice: DeleteChoice) => ({ choice, ...deleteWords(user, choice) }));
+  const appRenews = user.teaches && (await appRoomRenews(user.id));
+  const options: DeleteOption[] = choices.map((choice: DeleteChoice) => ({ choice, ...deleteWords(user, choice, appRenews) }));
   // A move to a new address waits for the current one to approve it first (lib/confirmations.ts).
   const approving = await waitingChange(user.id, "email");
   const approvingTo = approving?.details.kind === "email" ? approving.details.newEmail : null;
@@ -104,7 +138,7 @@ async function Account({ searchParams }: { searchParams: PageProps<"/account">["
             )
           )}
         </div>
-        <EmailForm identity={identity} confirmHref={googleStartHref({ intent: "confirm", section: "email" })} minutes={CONFIRM_MINUTES} />
+        <EmailForm identity={identity} checks={checks("email")} minutes={CONFIRM_MINUTES} />
       </Section>
 
       <Section id="password" title="Password">
@@ -122,18 +156,30 @@ async function Account({ searchParams }: { searchParams: PageProps<"/account">["
         ) : (
           <>
             <p className="mb-5 max-w-[40rem] text-body text-ink-2">
-              You log in with Google, so there’s no password yet. Choose one if you’d like to log in with your email address too.
+              {connected.apple || connected.google ? `You log in with ${signInWith(connected)}, so there’s no password yet.` : "There’s no password on your account yet."}{" "}
+              Choose one if you’d like to log in with your email address too.
             </p>
             <SetPasswordForm />
           </>
         )}
       </Section>
 
-      {(link || googleConfigured()) && (
-        <Section id="sign-in" title="Google">
+      {(shown.apple || shown.google || disconnected) && (
+        // Apple, then Google, as on the login page. With both, each has its own heading under the section's.
+        <Section id="sign-in" title={signInWith(shown)}>
+          {appleNote && (
+            <p className="notice notice-error mb-6" role="alert">
+              {appleNote}
+            </p>
+          )}
           {googleNote && (
             <p className="notice notice-error mb-6" role="alert">
               {googleNote}
+            </p>
+          )}
+          {apple === "linked" && appleLink && (
+            <p className="notice notice-success mb-6" role="status">
+              Apple is connected. Next time, log in with Continue with Apple.
             </p>
           )}
           {google === "linked" && link && (
@@ -141,39 +187,86 @@ async function Account({ searchParams }: { searchParams: PageProps<"/account">["
               Google is connected. Next time, log in with Continue with Google.
             </p>
           )}
-          {link ? (
-            <>
-              <p className="mb-6 flex flex-wrap items-center gap-x-3 gap-y-2 text-body text-ink">
-                <span>
-                  You can log in with Google: <span className="font-semibold [overflow-wrap:anywhere]">{link.email}</span>
-                </span>
-                <span className="chip">Connected</span>
-              </p>
-              {withPassword ? (
+          {disconnected && (
+            <p className="notice notice-success mb-6" role="status">
+              {disconnected}
+            </p>
+          )}
+          {shown.apple && (
+            <div>
+              {bothWays && <h3 className="mb-4 text-title font-semibold text-ink">Apple</h3>}
+              {appleLink ? (
                 <>
-                  <p className="mb-5 max-w-[40rem] text-small text-ink-2">Disconnect it, and you’ll log in with your email address and password.</p>
-                  <DisconnectGoogleForm email={user.email} />
+                  <p className="mb-6 flex flex-wrap items-center gap-x-3 gap-y-2 text-body text-ink">
+                    <span>
+                      {/* The address Apple gives, which may be Apple's own forwarding one (Hide My Email): shown, as Apple asks, so they can see it. */}
+                      {appleLink.email ? (
+                        <>
+                          You can log in with Apple: <span className="font-semibold [overflow-wrap:anywhere]">{appleLink.email}</span>
+                        </>
+                      ) : (
+                        "You can log in with Apple."
+                      )}
+                    </span>
+                    <span className="chip">Connected</span>
+                  </p>
+                  {withPassword ? (
+                    <>
+                      <p className="mb-5 max-w-[40rem] text-small text-ink-2">{afterDisconnect(link ? "Google" : null)}</p>
+                      <DisconnectForm provider="apple" email={user.email} />
+                    </>
+                  ) : (
+                    <p className="max-w-[40rem] text-small text-ink-2">{passwordFirst("Apple", !!link)}</p>
+                  )}
                 </>
               ) : (
-                <p className="max-w-[40rem] text-small text-ink-2">To disconnect Google, choose a password first, so you can still log in.</p>
+                <>
+                  <p className="mb-5 max-w-[40rem] text-body text-ink-2">Log in with one tap, using your Apple Account.</p>
+                  <AppleButton href={appleStartHref({ intent: "link" })} className="sm:w-auto" />
+                </>
               )}
-            </>
-          ) : (
-            <>
-              <p className="mb-5 max-w-[40rem] text-body text-ink-2">
-                Log in with one tap, using the Google account for <span className="font-semibold text-ink [overflow-wrap:anywhere]">{user.email}</span>.
-              </p>
-              <GoogleButton href={googleStartHref({ intent: "link" })} className="sm:w-auto" />
-            </>
+            </div>
+          )}
+          {shown.google && (
+            <div className={bothWays ? "mt-8 border-t border-line pt-8" : undefined}>
+              {bothWays && <h3 className="mb-4 text-title font-semibold text-ink">Google</h3>}
+              {link ? (
+                <>
+                  <p className="mb-6 flex flex-wrap items-center gap-x-3 gap-y-2 text-body text-ink">
+                    <span>
+                      You can log in with Google: <span className="font-semibold [overflow-wrap:anywhere]">{link.email}</span>
+                    </span>
+                    <span className="chip">Connected</span>
+                  </p>
+                  {withPassword ? (
+                    <>
+                      <p className="mb-5 max-w-[40rem] text-small text-ink-2">{afterDisconnect(appleLink ? "Apple" : null)}</p>
+                      <DisconnectForm provider="google" email={user.email} />
+                    </>
+                  ) : (
+                    <p className="max-w-[40rem] text-small text-ink-2">{passwordFirst("Google", !!appleLink)}</p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p className="mb-5 max-w-[40rem] text-body text-ink-2">
+                    Log in with one tap, using the Google account for <span className="font-semibold text-ink [overflow-wrap:anywhere]">{user.email}</span>.
+                  </p>
+                  <GoogleButton href={googleStartHref({ intent: "link" })} className="sm:w-auto" />
+                </>
+              )}
+            </div>
           )}
         </Section>
       )}
 
-      <InstallApp
-        opensTo={
-          user.role === "admin" ? "the admin page" : user.learns && user.teaches ? "the portal you used last" : user.teaches ? "your Artist portal" : "your matches"
-        }
-      />
+      {!inApp && (
+        <InstallApp
+          opensTo={
+            user.role === "admin" ? "the admin page" : user.learns && user.teaches ? "the portal you used last" : user.teaches ? "your Artist portal" : "your matches"
+          }
+        />
+      )}
 
       {choices.length > 0 && (
         <section id="delete" className="border-t border-line pt-8" aria-labelledby="delete-h">
@@ -193,7 +286,7 @@ async function Account({ searchParams }: { searchParams: PageProps<"/account">["
               options={options}
               blockers={blockers}
               identity={identity}
-              confirmHref={googleStartHref({ intent: "confirm", section: "delete" })}
+              checks={checks("delete")}
               minutes={CONFIRM_MINUTES}
               settleAction={settleUp}
             />

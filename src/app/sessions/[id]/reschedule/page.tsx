@@ -3,7 +3,8 @@ import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { one } from "@/lib/db";
-import { getBooking, cancelPreview, canReschedule, moveCutoff, openSlots, BOOKING_WINDOW_DAYS, LEARNER_SERVICE_PERCENT } from "@/lib/bookings";
+import { getBooking, cancelPreview, canReschedule, moveCutoff, openSlots, BOOKING_WINDOW_DAYS } from "@/lib/bookings";
+import { learnerFeeWords } from "@/lib/booking-rules";
 import { getPayment } from "@/lib/payments";
 import { SlotPicker } from "@/components/SlotPicker";
 import { ZoneFirst } from "@/components/ZoneFirst";
@@ -55,8 +56,8 @@ async function Reschedule({ params }: { params: PageProps<"/sessions/[id]/resche
           {slots.length > 0 ? "None of these work?" : "What you can do"}
         </h2>
         <p className="mt-2 mb-5 max-w-[36rem] text-small text-ink-2">
-          Keep your session at {when(b.starts_at)}, or cancel it and get back what you paid, less the {LEARNER_SERVICE_PERCENT}% platform
-          fee, the card processing fee and any applicable taxes on them.
+          Keep your session at {when(b.starts_at)}, or cancel it and get back what you paid, less {learnerFeeWords(payment).early}, the card
+          processing fee and any applicable taxes on them.
         </p>
         <div className="flex flex-wrap items-start gap-3">
           <Link href={`/sessions/${id}`} className="btn btn-secondary">

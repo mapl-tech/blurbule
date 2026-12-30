@@ -30,7 +30,8 @@ export async function POST(req: Request) {
   const parsed = startSchema.safeParse(body);
   if (!parsed.success) return Response.json({ error: "Choose the video again." }, { status: 400 });
   const look = await getLook(parsed.data.lookId);
-  if (!look || look.expert_id !== user.id) return Response.json({ error: "We couldn’t find that look. Refresh the page and try again." }, { status: 404 });
+  // A look deleted on another screen (the website, or the app left open) takes no new video (2026-12-30).
+  if (!look || look.expert_id !== user.id || look.deleted_at) return Response.json({ error: "We couldn’t find that look. Refresh the page and try again." }, { status: 404 });
   // A video can be replaced even once the tutorial is bought: its buyers keep the one they bought (the user, 2026-12-17;
   // lib/snapshots.ts keepVideoForBuyers, run when the new one is ready).
   if (tickBeforeUpload(look)) {

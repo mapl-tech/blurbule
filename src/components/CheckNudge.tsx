@@ -7,6 +7,7 @@ import { ArrowRight, Heart, Sparkle } from "@/components/icons";
 import { useActionForm } from "./useActionForm";
 import { haveLooksChecked, type FormState } from "@/app/actions/studio";
 import type { CheckQuoteView } from "./LookCheckForms";
+import { CardAgreementBox } from "./CardAgreement";
 import { formatUsd } from "@/lib/money";
 import { photoSrcSet } from "@/lib/media";
 
@@ -19,6 +20,8 @@ export type CheckOfferView = {
   quotes: CheckQuoteView[];
   last4: string | null;
   expired: boolean;
+  /** The card was saved in the iPhone app: the website's card agreement is asked once in the form (2026-12-29). */
+  agree?: boolean;
 };
 
 /** The Verified badge's seal, as learners see it on a tutorial (ui.VerifiedBadge). */
@@ -218,11 +221,10 @@ function CheckChooser({ offer, ref }: { offer: CheckOfferView; ref: React.Ref<HT
           {alone ? `Have our team check “${offer.looks[0].title}”` : "Which tutorials should our team check?"}
         </h2>
         {/* What paying changes is said before it's paid, as the look's own page says it: while our check is open, learners'
-            checklists don't give the badge (lib/badge.ts OPEN_CHECK_SQL). */}
+            checklists don't give the badge (lib/badge.ts OPEN_CHECK_SQL). Shorter since the user approved the draft, 2026-12-28. */}
         <p className="mt-2 text-small text-ink-2">
-          We watch {alone ? "it" : "each one"} and tick the same checklist learners tick after buying a tutorial. Every item met, it gets the
-          Verified badge. If something needs changing, we tell you what, and check it again for free. Once you’ve paid, only our check can
-          give {alone ? "it" : "each one"} the badge, not learners’ checklists.
+          We watch {alone ? "it" : "each one"} and tick the same checklist learners do. All ticked? It gets the Verified badge. Anything to
+          fix, we’ll say what and check again for free. Once you’ve paid, the badge comes from our check alone.
         </p>
         {alone ? (
           // The one tutorial as a line with its price, its name at the start (the user, 2026-12-20: "soft glam shoould be
@@ -299,6 +301,7 @@ function CheckChooser({ offer, ref }: { offer: CheckOfferView; ref: React.Ref<HT
           </div>
         ) : offer.last4 ? (
           <>
+            {offer.agree && <CardAgreementBox error={state?.fieldErrors?.agree_card} />}
             <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end">
               <button type="button" className="btn btn-secondary w-full sm:w-auto" onClick={close}>
                 Cancel

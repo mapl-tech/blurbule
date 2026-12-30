@@ -6,6 +6,7 @@ import { CheckedForm, useEditChecklist } from "./EditChecklist";
 import { saveTranscript, deleteTranscript, type FormState } from "@/app/actions/studio";
 import { readSpeechAudio, SpeechAudioError } from "@/lib/speech/readAudio";
 import { TRANSCRIPT_LINE_MAX, spokenTime, videoTime } from "@/lib/video";
+import { CAPTION_WORDS as TW } from "@/lib/look-editor-words";
 
 type Line = { key: number; start: number; end: number; text: string };
 type Phase =
@@ -22,9 +23,9 @@ let nextKey = 1_000_000;
 const keyed = (lines: Omit<Line, "key">[]) => lines.map((l, i) => ({ ...l, key: i + 1 }));
 
 const REASONS: Record<SpeechAudioError["reason"], string> = {
-  "no-sound": "This video has no sound to write down.",
-  "too-large": "This video is too large to read on this device in its format. Upload it as an MP4 or MOV, which can be read at any size.",
-  unreadable: "The sound couldn’t be read from this video. Check your connection and try again.",
+  "no-sound": TW.errors.noSound,
+  "too-large": TW.errors.tooLarge,
+  unreadable: TW.errors.unreadable,
 };
 
 /**
@@ -34,6 +35,7 @@ const REASONS: Record<SpeechAudioError["reason"], string> = {
  */
 export function TranscriptEditor({
   lookId,
+  base,
   videoId,
   soundUrl,
   soundOnly,
@@ -41,6 +43,8 @@ export function TranscriptEditor({
   savedForOldVideo,
 }: {
   lookId: string;
+  /** The captions and their video as this page opened them, as a code (lib/studio.ts captionsBase). */
+  base: string;
   videoId: string | null;
   /** Where the video's sound is read from: the video's sound on its own once it's ready to watch, else the video file. */
   soundUrl: string | null;
@@ -66,15 +70,32 @@ export function TranscriptEditor({
   // After a save or a delete the page sends the new saved transcript: show it, unless there are edits in progress.
   const savedSig = useMemo(() => JSON.stringify(saved ?? []), [saved]);
   const [shownSig, setShownSig] = useState(savedSig);
+  // The code sent with a save is that of the captions shown: kept while edits are in progress, so a save over captions
+  // changed elsewhere is refused rather than putting the old ones back (actions/studio.ts saveTranscript).
+  const [shownBase, setShownBase] = useState(base);
+  // A delete from this page is its own change: edits still on it then save over the deleted captions, not refused.
+  const [deletedHere, setDeletedHere] = useState(false);
   if (savedSig !== shownSig) {
     setShownSig(savedSig);
-    if (!dirty) setLines(keyed(saved ?? []));
+    if (!dirty) {
+      setLines(keyed(saved ?? []));
+      setShownBase(base);
+    } else if (deletedHere) {
+      setShownBase(base);
+    }
+    if (deletedHere) setDeletedHere(false);
   }
 
   const action = useMemo(() => saveTranscript.bind(null, lookId), [lookId]);
   // On a tutorial on sale, the checklist comes first (EditChecklist.tsx).
   const ask = useEditChecklist();
-  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask("Save captions")));
+  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask(TW.save)));
+  // Each save hands back the code of what it saved.
+  const [answer, setAnswer] = useState(state);
+  if (state !== answer) {
+    setAnswer(state);
+    if (state?.ok && state.base) setShownBase(state.base);
+  }
   const busy = phase.name !== "idle";
 
   // An unsaved draft from an earlier visit comes back.
@@ -162,14 +183,14 @@ export function TranscriptEditor({
       else if (m.type === "progress") setPhase({ name: "writing", done: m.done, total: m.total });
       else if (m.type === "line") setLines((ls) => [...ls, { key: nextKey++, start: m.start, end: m.end, text: m.text }]);
       else if (m.type === "done" || m.type === "error") {
-        if (m.type === "error") setError("The captions couldn’t be drafted on this device. Try again, or use a computer with Chrome, Edge, Firefox or Safari.");
+        if (m.type === "error") setError(TW.errors.failed);
         w.terminate();
         worker.current = null;
         setPhase({ name: "idle" });
       }
     };
     w.onerror = () => {
-      setError("The captions couldn’t be drafted on this device. Try again, or use a computer with Chrome, Edge, Firefox or Safari.");
+      setError(TW.errors.failed);
       stop();
     };
     w.postMessage({ audio: sound }, [sound.buffer]);
@@ -206,17 +227,17 @@ export function TranscriptEditor({
     setError("");
   }
 
-  if (!soundUrl) return <p className="text-small text-ink-2">Upload your video first. The captions are drafted from its sound.</p>;
+  if (!soundUrl) return <p className="text-small text-ink-2">{TW.noVideo}</p>;
 
   const percent =
     phase.name === "reading" ? phase.fraction : phase.name === "loading" ? phase.loaded / phase.total : phase.name === "writing" ? phase.done / Math.max(phase.total, 1) : 0;
   const progressText =
     phase.name === "reading"
-      ? `Reading the sound from your video: ${Math.round(phase.fraction * 100)}%`
+      ? TW.reading(Math.round(phase.fraction * 100))
       : phase.name === "loading"
-        ? `Getting ready, the first time only: ${Math.round(phase.loaded / 1024 ** 2)} of ${Math.round(phase.total / 1024 ** 2)} MB`
+        ? TW.loading(Math.round(phase.loaded / 1024 ** 2), Math.round(phase.total / 1024 ** 2))
         : phase.name === "writing"
-          ? `Writing it down: ${videoTime(phase.done)} of ${videoTime(phase.total)}`
+          ? TW.writing(videoTime(phase.done), videoTime(phase.total))
           : "";
 
   return (
@@ -237,19 +258,16 @@ export function TranscriptEditor({
       />
 
       {savedForOldVideo && !dirty && (
-        <p className="notice notice-warn">
-          These captions were made from the video you had before, so learners don’t see them. Draft them again from the new
-          video, or delete them.
-        </p>
+        <p className="notice notice-warn">{TW.oldVideo}</p>
       )}
-      {restored && <p className="notice notice-info">Your unsaved draft from last time is back. Check it and save it when it’s ready.</p>}
+      {restored && <p className="notice notice-info">{TW.restored}</p>}
 
       {busy ? (
         <div className="flex flex-col gap-3" aria-live="polite">
           <p className="text-small font-semibold text-ink">{progressText}</p>
           <div
             role="progressbar"
-            aria-label="Drafting the captions"
+            aria-label={TW.progressLabel}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.round(percent * 100)}
@@ -257,20 +275,17 @@ export function TranscriptEditor({
           >
             <div className="h-full bg-rose-700 transition-[width]" style={{ width: `${Math.max(2, percent * 100)}%` }} />
           </div>
-          <p className="text-label text-ink-2">Keep this page open while it works. Lines appear below as they’re written.</p>
+          <p className="text-label text-ink-2">{TW.keepOpen}</p>
           <button type="button" className="btn btn-ghost btn-sm -ml-3.5 self-start" onClick={stop}>
-            Stop
+            {TW.stop}
           </button>
         </div>
       ) : lines.length === 0 ? (
         <div className="flex flex-col items-start gap-3">
           <button type="button" className="btn btn-secondary" onClick={draft}>
-            Draft captions
+            {TW.draft}
           </button>
-          <p className="field-hint max-w-[40rem]">
-            The sound is turned into text on this device: your video isn’t sent anywhere. The first time, this device downloads
-            about {DOWNLOAD_MB} MB to do it. A 20-minute video takes a few minutes, and a computer is quickest.
-          </p>
+          <p className="field-hint max-w-[40rem]">{TW.hint(DOWNLOAD_MB)}</p>
         </div>
       ) : null}
 
@@ -292,26 +307,24 @@ export function TranscriptEditor({
           data-dirty={dirty ? "" : undefined}
         >
           <input type="hidden" name="lines" />
+          <input type="hidden" name="base" value={shownBase} />
           {!busy && (
-            <p className="max-w-[40rem] text-small text-ink-2">
-              Check each line against what you said: product names and shades are the words most often heard wrong. Play a line to
-              hear it again.
-            </p>
+            <p className="max-w-[40rem] text-small text-ink-2">{TW.check}</p>
           )}
-          <ol role="list" className="max-h-[34rem] overflow-y-auto border-y border-line" aria-label="Caption lines">
+          <ol role="list" className="max-h-[34rem] overflow-y-auto border-y border-line" aria-label={TW.linesLabel}>
             {lines.map((l) => (
               <li key={l.key} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 border-b border-line py-3 last:border-b-0">
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm min-w-[5.5rem] justify-start tabular-nums"
                   onClick={() => listen(l)}
-                  aria-label={playing === l.key ? "Stop playing" : `Play the line at ${spokenTime(l.start)}`}
+                  aria-label={playing === l.key ? TW.stopPlaying : TW.play(spokenTime(l.start))}
                 >
                   <span aria-hidden className="text-[11px]">{playing === l.key ? "■" : "▶"}</span>
                   {videoTime(l.start)}
                 </button>
                 <label className="sr-only" htmlFor={`line-${l.key}`}>
-                  Line at {videoTime(l.start)}
+                  {TW.line(videoTime(l.start))}
                 </label>
                 <textarea
                   id={`line-${l.key}`}
@@ -326,10 +339,10 @@ export function TranscriptEditor({
                   type="button"
                   className="btn btn-ghost btn-sm text-danger"
                   onClick={() => remove(l.key)}
-                  aria-label={`Remove the line at ${videoTime(l.start)}`}
+                  aria-label={TW.removeLabel(videoTime(l.start))}
                   disabled={busy}
                 >
-                  Remove
+                  {TW.remove}
                 </button>
               </li>
             ))}
@@ -348,25 +361,25 @@ export function TranscriptEditor({
               )}
               <div className="flex flex-wrap items-center gap-x-2 gap-y-3">
                 <button className="btn btn-primary" disabled={pending || (!dirty && !!saved && !savedForOldVideo)}>
-                  {pending ? "Saving…" : "Save captions"}
+                  {pending ? TW.saving : TW.save}
                 </button>
                 {dirty && saved && (
                   <button type="button" className="btn btn-ghost" onClick={discard}>
-                    Undo changes
+                    {TW.undo}
                   </button>
                 )}
                 <button type="button" className="btn btn-ghost" onClick={() => setConfirmRedraft(true)} aria-expanded={confirmRedraft}>
-                  Draft again
+                  {TW.again}
                 </button>
               </div>
               {confirmRedraft && (
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-3 rounded-[16px] bg-blush-100 px-4 py-3">
-                  <p className="text-small text-ink">A new draft replaces these lines.</p>
+                  <p className="text-small text-ink">{TW.againAsk}</p>
                   <button type="button" className="btn btn-secondary btn-sm" onClick={draft}>
-                    Draft again
+                    {TW.again}
                   </button>
                   <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmRedraft(false)}>
-                    Keep these lines
+                    {TW.keep}
                   </button>
                 </div>
               )}
@@ -376,8 +389,16 @@ export function TranscriptEditor({
       )}
 
       {saved && !busy && (
-        <CheckedForm action={deleteTranscript.bind(null, lookId)} act="Delete captions" className="-ml-3.5" onGo={() => localStorage.removeItem(storageKey)}>
-          <button className="btn btn-ghost btn-sm text-danger">Delete captions</button>
+        <CheckedForm
+          action={deleteTranscript.bind(null, lookId)}
+          act={TW.delete}
+          className="-ml-3.5"
+          onGo={() => {
+            localStorage.removeItem(storageKey);
+            setDeletedHere(true);
+          }}
+        >
+          <button className="btn btn-ghost btn-sm text-danger">{TW.delete}</button>
         </CheckedForm>
       )}
     </div>

@@ -46,3 +46,8 @@ next-env.d.ts
 /public/mediapipe
 /public/speech
 !.env.example
+
+# The iPhone app's face reader, made by ios/Tools/face-assets.mjs
+/ios/Sources/BlurbuleUI/FaceReader/*
+!/ios/Sources/BlurbuleUI/FaceReader/README.md
+/ios/Tools/.face-build/

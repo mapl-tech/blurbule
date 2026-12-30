@@ -64,12 +64,12 @@ const TRUST: { title: string; body: string; icon: ReactNode }[] = [
 /**
  * What each side pays, in one sentence with the FAQ's prices and paying answers for the rest (the user, 2026-12-19: yes
  * to "Shorten the About page’s 'Clear prices' card to one sentence and an FAQ link"; it ran to 9–13 lines beside 2-line
- * cards). Keep it true of lib/money.ts: learners' prices include the platform and processing fees, taxes come at checkout.
+ * cards). Keep it true of lib/money.ts: the card processing fee and taxes are added to learners' prices at checkout.
  */
 const PRICES: ReactNode = (
   <>
-    Learners’ prices include every platform and processing fee, with any applicable taxes added at checkout, and we tell
-    artists every fee before they sell.{" "}
+    Learners see every price up front, with the card processing fee and any applicable taxes added at checkout, and we
+    tell artists every fee before they sell.{" "}
     {/* Kept on one line: it moves down whole rather than splitting (design B, 2026-12-19). */}
     <Link href="/faq#paying" className="whitespace-nowrap font-semibold text-tangerine-ink underline decoration-tangerine-ink/40 underline-offset-4 hover:decoration-tangerine-ink">
       How fees work

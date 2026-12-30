@@ -241,9 +241,9 @@ function eventWords(kind: string, d: Record<string, unknown>, t: (iso: string) =
     case "recorded_for_learner":
       return { title: "Session over: the learner wasn’t there, so the artist recorded it for them" };
     case "neither_joined":
-      return { title: "Neither joined within 15 minutes: the learner refunded, less the card and platform fees", tone: "bad" };
+      return { title: "Neither joined within 15 minutes: the learner refunded, less the card fee and 7.5% of the session’s price", tone: "bad" };
     case "not_recorded":
-      return { title: "Session over: the learner wasn’t there and nothing was recorded, so it counts as neither joining: the learner refunded, less the card and platform fees", tone: "bad" };
+      return { title: "Session over: the learner wasn’t there and nothing was recorded, so it counts as neither joining: the learner refunded, less the card fee and 7.5% of the session’s price", tone: "bad" };
     case "timezone_confirmed":
       return { title: `Confirmed their time zone: ${typeof d.timezone === "string" ? zoneLabel(d.timezone) : "?"}`, detail: typeof d.before === "string" && d.before !== d.timezone ? `It was ${zoneLabel(d.before)}.` : undefined };
     case "tutorial_watched":

@@ -15,13 +15,13 @@ import {
 import { prepareImage } from "./PhotoSlot";
 import { PhotoSource } from "./PhotoSource";
 import { cap } from "@/lib/text";
-import { EXPERT_FEE_RATE } from "@/lib/money";
 import { BIO_MAX, LOOK_TAGS_MAX, LOOK_TITLE_MAX, STYLES_MAX } from "@/lib/profile-limits";
 import { DEFAULT_LIVE_LENGTH, LIVE_LENGTHS } from "@/lib/look-kinds";
-import { GAP_MINUTES, lengthWords } from "@/lib/booking-rules";
-import { FREE_LOOKS } from "@/lib/look-spot-rules";
+import { lengthWords } from "@/lib/booking-rules";
+import { DETAILS_WORDS as DW, PRICE_WORDS, learnersSeeWords, PRODUCT_WORDS as PW, PUBLISH_WORDS, LOOK_PHOTOS, PHOTO_STATE_WORDS as PSW, pickUpToWords, problemTarget, stopWords, VIDEO_WORDS as VW } from "@/lib/look-editor-words";
 import { LENGTH_GRACE_SECONDS, VIDEO_LIMITS } from "@/lib/video-limits";
 import { CHAPTERS_PROBLEM, CHECKLIST_PROBLEM, tutorialChecklist } from "@/lib/checklist-items";
+import { CARD_PAGE, LIVE_SETTINGS_WORDS as LSW } from "@/lib/availability-words";
 import { ChecklistBoxes, useTicks } from "./Checklists";
 import { useEditChecklist } from "./EditChecklist";
 
@@ -40,7 +40,7 @@ function Err({ msg, id }: { msg?: string; id: string }) {
 }
 
 /**
- * A price an artist sets, with what's taken from it: the 10% platform fee and their share of card processing (the user,
+ * A price an artist sets, with what's taken from it: the platform fee (20% since 2026-12-24; it was 10%) and their share of card processing (the user,
  * 2026-12-12: "artists should know that we deduct 10% service fee and processing fees from how much they charge"; renamed
  * the platform fee on 2026-12-18: "change service fee everywhere to say platform fee").
  * Still no take-home amount (2026-12-11: "dont specify ANYWHERE how much they receive").
@@ -49,8 +49,11 @@ function Err({ msg, id }: { msg?: string; id: string }) {
  * A price, with what comes off it behind an ⓘ beside its label (the user, 2026-12-15: "B: behind an ⓘ icon"): shown on
  * a tap, and read out with the field by screen readers either way.
  */
-function PriceField({ id, name = "price", label, defaultValue, placeholder, error }: { id: string; name?: string; label: string; defaultValue: string; placeholder: string; error?: string }) {
+function PriceField({ id, name = "price", kind, label, defaultValue, placeholder, error }: { id: string; name?: string; kind: "tutorial" | "live"; label: string; defaultValue: string; placeholder: string; error?: string }) {
   const [why, setWhy] = useState(false);
+  // What learners see for the price typed, said after what we deduct (look-editor-words.learnersSeeWords).
+  const [typed, setTyped] = useState(defaultValue);
+  const sees = learnersSeeWords(typed, kind);
   return (
     <div>
       {/* The ⓘ follows the label's last word, even when a narrow column wraps the label onto two lines. */}
@@ -59,7 +62,7 @@ function PriceField({ id, name = "price", label, defaultValue, placeholder, erro
         <button
           type="button"
           onClick={() => setWhy((open) => !open)}
-          aria-label="What we deduct"
+          aria-label={PRICE_WORDS.why}
           aria-expanded={why}
           aria-controls={`${id}-hint`}
           // Drawn at 24px beside the label; the ::after makes it a 44px target for a finger (design review, 2026-12-19).
@@ -74,6 +77,7 @@ function PriceField({ id, name = "price", label, defaultValue, placeholder, erro
         id={id}
         name={name}
         defaultValue={defaultValue}
+        onChange={(e) => setTyped(e.currentTarget.value)}
         className="input tabular-nums"
         inputMode="decimal"
         placeholder={placeholder}
@@ -81,7 +85,8 @@ function PriceField({ id, name = "price", label, defaultValue, placeholder, erro
         aria-invalid={error ? true : undefined}
       />
       <p id={`${id}-hint`} className="field-hint" hidden={!why}>
-        We deduct a {Math.round(EXPERT_FEE_RATE * 100)}% platform fee, your half of the card processing fee, and any applicable taxes.
+        {PRICE_WORDS.deducted}
+        {sees && ` ${sees}`}
       </p>
       <Err id={`${id}-err`} msg={error} />
     </div>
@@ -173,13 +178,7 @@ function PickUpTo({ id, name, legend, options, initial, max, error }: { id: stri
     <fieldset aria-describedby={`${id}-hint ${id}-err`}>
       <legend className="field-label">{legend}</legend>
       <p id={`${id}-hint`} className="field-hint !mt-0 mb-3" aria-live="polite">
-        {picked.length > max
-          ? `Pick up to ${max}: untick ${picked.length - max} to save.`
-          : full
-            ? `That’s your ${max}. Untick one to choose another.`
-            : picked.length
-              ? `Pick up to ${max}. ${picked.length} chosen so far.`
-              : `Pick up to ${max}.`}
+        {pickUpToWords(picked.length, max)}
       </p>
       <div className="flex flex-wrap gap-2">
         {options.map((t) => {
@@ -223,12 +222,10 @@ function TeachOption({ name, checked, onChange, title, hint, children }: { name:
   );
 }
 
-/** What stopping live sessions does to the requests waiting for an answer, said before it's saved (lib/off-sale.ts). */
-const stopWords = (n: number) =>
-  `Saving this declines the ${n === 1 ? "request" : `${n} requests`} waiting for your answer, and ${n === 1 ? "the learner is" : "the learners are"} told. Nothing is charged. Sessions you’ve confirmed still go ahead: join them as booked.`;
 
 export function LookDetailsForm({
   lookId,
+  base,
   look,
   tags,
   kinds,
@@ -238,6 +235,8 @@ export function LookDetailsForm({
   inSteps = false,
 }: {
   lookId: string;
+  /** The details as this form opened them, as a code (lib/studio.ts detailsBase): a save is refused once they've changed elsewhere. */
+  base: string;
   look: { title: string; kind: string; difficulty: string; price: string; tags: string[]; sellTutorial: boolean; sellLive: boolean; liveMinutes: number | null; livePrice: string };
   /** In the step-by-step editor (LookSteps): its Save draft and Next buttons save the form, so it has none of its own. */
   inSteps?: boolean;
@@ -263,9 +262,12 @@ export function LookDetailsForm({
   // again once an answer says so.
   const [dirty, setDirty] = useState(false);
   const [answer, setAnswer] = useState(state);
+  // The fields keep what was typed, so the code is the one they opened with, then each save's (not the page's newest).
+  const [shownBase, setShownBase] = useState(base);
   if (state !== answer) {
     setAnswer(state);
     if (state?.ok) setDirty(false);
+    if (state?.ok && state.base) setShownBase(state.base);
   }
   return (
     <form
@@ -276,15 +278,16 @@ export function LookDetailsForm({
       data-dirty={dirty ? "" : undefined}
       className="@container flex flex-col gap-6"
     >
+      <input type="hidden" name="base" value={shownBase} />
       <div>
-        <label htmlFor="title" className="field-label">Name of the look</label>
+        <label htmlFor="title" className="field-label">{DW.title.label}</label>
         <input
           id="title"
           name="title"
           defaultValue={look.title === "Untitled look" ? "" : look.title}
           maxLength={LOOK_TITLE_MAX}
           onChange={(e) => setTitleLength(e.target.value.length)}
-          placeholder="e.g. Soft glam for a night out"
+          placeholder={DW.title.placeholder}
           className="input"
           aria-describedby="title-count title-err"
           aria-invalid={!!fe.title}
@@ -297,66 +300,63 @@ export function LookDetailsForm({
       </div>
       <div className="grid gap-5 @md:grid-cols-2">
         <div>
-          <label htmlFor="kind" className="field-label">What it covers</label>
+          <label htmlFor="kind" className="field-label">{DW.kind.label}</label>
           <select id="kind" name="kind" value={kind} onChange={(e) => setKind(e.target.value)} className="input" aria-describedby="kind-hint">
             {kinds.map((k) => (
               <option key={k.value} value={k.value}>{k.label}</option>
             ))}
           </select>
           <p id="kind-hint" className="field-hint">
-            {kind === "full"
-              ? "The whole face. Full looks are how learners who share your features find you."
-              : `${kinds.find((k) => k.value === kind)?.hint ?? ""} Sold the same way and shown on your page, but only full looks are used for matching.`}
+            {kind === "full" ? DW.kind.full : DW.kind.other(kinds.find((k) => k.value === kind)?.hint ?? "")}
           </p>
         </div>
         <div>
-          <label htmlFor="difficulty" className="field-label">Difficulty</label>
+          <label htmlFor="difficulty" className="field-label">{DW.difficulty.label}</label>
           <select id="difficulty" name="difficulty" defaultValue={look.difficulty} className="input">
-            <option value="beginner">Beginner</option>
-            <option value="intermediate">Intermediate</option>
-            <option value="advanced">Advanced</option>
+            {DW.difficulty.options.map((d) => (
+              <option key={d.value} value={d.value}>{d.label}</option>
+            ))}
           </select>
         </div>
       </div>
-      <PickUpTo id="tags" name="tags" legend="Style tags" options={tags} initial={look.tags} max={LOOK_TAGS_MAX} error={fe.tags} />
+      <PickUpTo id="tags" name="tags" legend={DW.tags.legend} options={tags} initial={look.tags} max={LOOK_TAGS_MAX} error={fe.tags} />
       <fieldset className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0" aria-describedby="teach-err">
-        <legend className="field-label mb-1">How you’ll teach it</legend>
+        <legend className="field-label mb-1">{DW.teach.legend}</legend>
         <TeachOption
           name="sellTutorial"
           checked={tutorial}
           onChange={setTutorial}
-          title="Video tutorial"
-          hint="Learners unlock your recorded video and keep it."
+          title={DW.tutorial.title}
+          hint={DW.tutorial.hint}
         >
-          <PriceField id="price" label="Price for the tutorial (USD)" defaultValue={look.price} placeholder="20.00" error={fe.price} />
+          <PriceField id="price" kind="tutorial" label={DW.tutorial.price.label} defaultValue={look.price} placeholder={DW.tutorial.price.placeholder} error={fe.price} />
         </TeachOption>
         <TeachOption
           name="sellLive"
           checked={live}
           onChange={setLive}
-          title="Live session"
-          hint="This look is done on your face, by you or someone else, while one learner watches and asks questions."
+          title={DW.live.title}
+          hint={DW.live.hint}
         >
           <div>
-            <label htmlFor="liveMinutes" className="field-label">Session length</label>
+            <label htmlFor="liveMinutes" className="field-label">{DW.live.length.label}</label>
             <select id="liveMinutes" name="liveMinutes" defaultValue={look.liveMinutes ?? DEFAULT_LIVE_LENGTH} className="input" aria-describedby="liveMinutes-hint liveMinutes-err">
               {/* A length set before the lengths changed (the user, 2026-12-15) shows, but can't be saved again. */}
               {look.liveMinutes && !(LIVE_LENGTHS as readonly number[]).includes(look.liveMinutes) && (
-                <option value={look.liveMinutes} disabled>{lengthWords(look.liveMinutes)} (no longer offered)</option>
+                <option value={look.liveMinutes} disabled>{DW.live.length.gone(lengthWords(look.liveMinutes))}</option>
               )}
               {LIVE_LENGTHS.map((m) => <option key={m} value={m}>{lengthWords(m)}</option>)}
             </select>
             <p id="liveMinutes-hint" className="field-hint">
-              {/* The friendlier tone of the after-session line (the user, 2026-12-15); the terms and FAQ keep "you finish the look". */}
-              Allow enough time to finish the look and answer questions. You’re paid for the booked time only, so any extra time isn’t paid. We keep {GAP_MINUTES} minutes free after every session.
+              {DW.live.length.hint}
             </p>
             <Err id="liveMinutes-err" msg={fe.liveMinutes} />
           </div>
-          <PriceField id="livePrice" name="livePrice" label="Price per session (USD)" defaultValue={look.livePrice} placeholder="45.00" error={fe.livePrice} />
+          <PriceField id="livePrice" name="livePrice" kind="live" label={DW.live.price.label} defaultValue={look.livePrice} placeholder={DW.live.price.placeholder} error={fe.livePrice} />
           {!liveOn && (
             <p className="notice notice-info text-small @lg:col-span-2">
-              Learners can book it once live sessions are on.{" "}
-              <Link href="/studio/live" className="link font-semibold">Turn them on</Link>
+              {DW.live.off.before}{" "}
+              <Link href={DW.live.off.href} className="link font-semibold">{DW.live.off.link}</Link>
             </p>
           )}
         </TeachOption>
@@ -369,9 +369,8 @@ export function LookDetailsForm({
             it's published: a draft is free (the user, 2026-12-19). */}
         {tutorial && live && (
           <p className="field-hint" role="status">
-            Taught both ways, this look {published ? "counts" : "will count"} as 2 of your looks{published ? "" : " once it’s published"}: your
-            first {FREE_LOOKS} published looks are free, and each one after that takes a look spot.{" "}
-            <Link href="/studio/looks#spots" className="link font-semibold">See your look spots</Link>
+            {DW.both(published).text}{" "}
+            <Link href={DW.both(published).href} className="link font-semibold">{DW.both(published).link}</Link>
           </p>
         )}
         <Err id="teach-err" msg={fe.teach} />
@@ -379,8 +378,8 @@ export function LookDetailsForm({
       <Status state={state} />
       {!inSteps && (
         <div className="flex flex-wrap items-center gap-3">
-          <button className="btn btn-primary" disabled={pending}>{pending ? "Saving…" : published ? "Save changes" : "Save draft"}</button>
-          {!published && <p className="text-small text-ink-2">Save any time: only you can see it until you publish.</p>}
+          <button className="btn btn-primary" disabled={pending}>{pending ? DW.save.saving : published ? DW.save.published : DW.save.draft}</button>
+          {!published && <p className="text-small text-ink-2">{DW.save.anyTime}</p>}
         </div>
       )}
     </form>
@@ -407,26 +406,6 @@ function upload(url: string, body: Blob, onProgress: (p: number) => void): Promi
   });
 }
 
-/**
- * A look's two photos: what each is called, and how the camera asks for it. Both show the whole face, whatever the look
- * covers (the user, 2026-12-20: "full face for everything as it has to be seen in context").
- */
-const LOOK_PHOTOS = {
-  before: {
-    label: "Before",
-    what: "your whole face, bare, with no makeup",
-    alt: "You bare-faced, before the look",
-    title: "Photograph your bare face",
-    tip: "No makeup. Face a window and look straight at the camera, with your whole face inside the outline.",
-  },
-  front: {
-    label: "After",
-    what: "your whole face, wearing the finished look",
-    alt: "You wearing the finished look",
-    title: "Photograph the finished look",
-    tip: "Same spot and light as your before photo, looking straight at the camera, with your whole face inside the outline.",
-  },
-} as const;
 type LookPhotoSlot = keyof typeof LOOK_PHOTOS;
 type SlotState = { preview: string | null; msg: string; busy: boolean };
 
@@ -438,7 +417,7 @@ type SlotState = { preview: string | null; msg: string; busy: boolean };
  */
 export function LookPhotos({ lookId, before, after }: { lookId: string; before: string | null; after: string | null }) {
   const router = useRouter();
-  const start = (url: string | null): SlotState => ({ preview: url, msg: url ? "Added" : "Not added yet", busy: false });
+  const start = (url: string | null): SlotState => ({ preview: url, msg: url ? PSW.added : PSW.none, busy: false });
   const [slots, setSlots] = useState<Record<LookPhotoSlot, SlotState>>({ before: start(before), front: start(after) });
   const update = (slot: LookPhotoSlot, next: Partial<SlotState>) => setSlots((s) => ({ ...s, [slot]: { ...s[slot], ...next } }));
   // On a tutorial on sale, a new photo is saved only once the checklist is ticked (EditChecklist.tsx).
@@ -446,22 +425,22 @@ export function LookPhotos({ lookId, before, after }: { lookId: string; before: 
 
   async function onFile(slot: LookPhotoSlot, f: File) {
     const saved = slots[slot].preview;
-    update(slot, { busy: true, msg: "Preparing…" });
+    update(slot, { busy: true, msg: PSW.preparing });
     try {
       const img = await prepareImage(f);
-      update(slot, { preview: img.url, msg: ask ? "Waiting for your checklist…" : "Uploading…" });
-      const ticked = ask ? await ask("Save photo") : [];
+      update(slot, { preview: img.url, msg: ask ? PSW.waitingChecklist : PSW.uploading });
+      const ticked = ask ? await ask(PSW.save) : [];
       if (!ticked) {
-        update(slot, { preview: saved, msg: "Not saved. Your photo stays as it was.", busy: false });
+        update(slot, { preview: saved, msg: PSW.notSaved, busy: false });
         return;
       }
       const checklist = ticked.length ? `&checklist=${encodeURIComponent(ticked.join(","))}` : "";
-      const res = await upload(`/api/looks/${lookId}/media?slot=${slot}${checklist}`, img.blob, (p) => update(slot, { msg: `Uploading… ${Math.round(p * 100)}%` }));
+      const res = await upload(`/api/looks/${lookId}/media?slot=${slot}${checklist}`, img.blob, (p) => update(slot, { msg: PSW.uploadingPercent(p) }));
       // A photo that wasn't saved doesn't stay on show: the one learners see comes back.
-      update(slot, res.ok ? { msg: "Added" } : { preview: saved, msg: res.error ?? "Upload failed. Try again." });
+      update(slot, res.ok ? { msg: PSW.added } : { preview: saved, msg: res.error ?? PSW.failed });
       if (res.ok) router.refresh();
     } catch {
-      update(slot, { msg: "We couldn’t open that image. Try a JPG or PNG." });
+      update(slot, { msg: PSW.cantOpen });
     }
     update(slot, { busy: false });
   }
@@ -507,8 +486,8 @@ export function LookPhotos({ lookId, before, after }: { lookId: string; before: 
                 title={copy.title}
                 tip={copy.tip}
                 guide
-                take={s.preview ? "Retake" : "Take a photo"}
-                upload={s.preview ? "Upload a new one" : "Upload a photo"}
+                take={PSW.take(!!s.preview)}
+                upload={PSW.upload(!!s.preview)}
                 primary={slot === next ? "take" : "none"}
                 disabled={s.busy}
                 stack
@@ -542,21 +521,6 @@ function readDuration(file: File): Promise<number | null> {
     setTimeout(() => done(null), 8000);
     v.src = url;
   });
-}
-
-/** Bytes as people read them: "312 MB", "1.2 GB". */
-function sizeLabel(bytes: number) {
-  return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
-}
-
-/** "about 4 minutes left", "less than a minute left". Empty until there's a fair guess. */
-function timeLeft(seconds: number) {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "";
-  if (seconds < 60) return "less than a minute left";
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `about ${minutes} minute${minutes === 1 ? "" : "s"} left`;
-  const hours = Math.floor(minutes / 60);
-  return `about ${hours} hour${hours === 1 ? "" : "s"}${minutes % 60 >= 5 ? ` ${minutes % 60} min` : ""} left`;
 }
 
 /** An unfinished upload this browser started, so the page can offer to carry it on. */
@@ -737,9 +701,9 @@ export function VideoUploader({
   async function upload(file: File) {
     setError(null);
     const seconds = await readDuration(file);
-    if (file.size > VIDEO_LIMITS.uploadBytes) return setError("That video is over 4 GB. Export it at a lower quality, or trim it, and upload it again.");
+    if (file.size > VIDEO_LIMITS.uploadBytes) return setError(VW.tooLarge);
     if (seconds && seconds > VIDEO_LIMITS.seconds + LENGTH_GRACE_SECONDS) {
-      return setError(`That video is ${Math.round(seconds / 60)} minutes long. Tutorials can be up to 45 minutes, so trim it and upload it again.`);
+      return setError(VW.tooLong(Math.round(seconds / 60)));
     }
     const controller = new AbortController();
     stopRef.current = { controller, id: null };
@@ -752,7 +716,7 @@ export function VideoUploader({
         signal,
       });
       const start = (await res.json().catch(() => ({}))) as { id?: string; partBytes?: number; parts?: { part: number; size: number }[]; error?: string };
-      if (!res.ok || !start.id || !start.partBytes) return setError(start.error ?? "The upload couldn’t start. Try again.");
+      if (!res.ok || !start.id || !start.partBytes) return setError(start.error ?? VW.couldntStart);
       const id = start.id;
       const partBytes = start.partBytes;
       stopRef.current.id = id;
@@ -786,7 +750,7 @@ export function VideoUploader({
           const body = (await r.json().catch(() => ({}))) as { links?: Record<string, string>; error?: string };
           if (r.status === 401 || r.status === 404) {
             if (r.status === 404) localStorage.removeItem(unfinishedKey(lookId));
-            throw new UploadStopped(body.error ?? "The upload stopped. Choose the video again.");
+            throw new UploadStopped(body.error ?? VW.stoppedAgain);
           }
           if (!r.ok || !body.links) throw new Error("links");
           for (const [n, link] of Object.entries(body.links)) links.set(Number(n), link);
@@ -834,7 +798,7 @@ export function VideoUploader({
               } catch (err) {
                 going.delete(n);
                 if (signal.aborted || err instanceof UploadStopped) throw err;
-                if (++failures > 8) throw new UploadStopped("The upload stopped. Check your connection, then choose the same video to carry on where it left off.");
+                if (++failures > 8) throw new UploadStopped(VW.stoppedConnection);
                 links.delete(n);
                 setSending((s) => s && { ...s, offline: true });
                 await pause(Math.min(30_000, 1000 * 2 ** (failures - 1)), signal);
@@ -870,13 +834,13 @@ export function VideoUploader({
           continue;
         }
         if (fin.status === 404) localStorage.removeItem(unfinishedKey(lookId));
-        throw new UploadStopped(body.error ?? "The upload stopped. Choose the same video to carry on where it left off.");
+        throw new UploadStopped(body.error ?? VW.stoppedCarryOn);
       }
       localStorage.removeItem(unfinishedKey(lookId));
       router.refresh();
     } catch (err) {
       if (err instanceof UploadStopped) setError(err.message);
-      else if (!(err instanceof DOMException && err.name === "AbortError")) setError("The upload stopped. Choose the same video to carry on where it left off.");
+      else if (!(err instanceof DOMException && err.name === "AbortError")) setError(VW.stoppedCarryOn);
     } finally {
       setSending(null);
       stopRef.current = null;
@@ -894,7 +858,7 @@ export function VideoUploader({
 
   const share = sending ? sending.sent / sending.size : 0;
   const busy = !!sending;
-  const pickLabel = busy ? "Uploading…" : unfinished ? "Choose the same video" : hasVideo ? "Replace video" : processing ? "Upload a different video" : "Upload video";
+  const pickLabel = busy ? VW.pick.uploading : unfinished ? VW.pick.same : hasVideo ? VW.pick.replace : processing ? VW.pick.different : VW.pick.upload;
   const fileInput = (disabled: boolean) => (
     <input
       type="file"
@@ -913,57 +877,50 @@ export function VideoUploader({
       {processing && !busy && (
         <div className="flex max-w-[560px] flex-col gap-2" role="status">
           <p className="text-body font-semibold text-ink">
-            {progress ? `Getting your video ready… ${Math.round(progress * 100)}%` : "Getting your video ready…"}
+            {VW.ready(progress ? Math.round(progress * 100) : null)}
           </p>
           <div className="h-2 overflow-hidden rounded-full bg-blush-100" aria-hidden>
             <div className="h-full bg-rose-700 transition-[width] duration-700" style={{ width: `${Math.max(3, (progress ?? 0) * 100)}%` }} />
           </div>
-          <p className="field-hint">
-            We’re compressing it so it plays smoothly for learners. Long videos can take a while, and you can leave this page: we’ll let you know when it’s ready.
-            {hasVideo ? " Your current video stays until then." : ""}
-          </p>
+          <p className="field-hint">{VW.readyHint(hasVideo)}</p>
         </div>
       )}
       {failed && !processing && !busy && !error && !unfinished && (
         <div className="notice notice-error max-w-[560px]" role="alert">
-          <p className="font-semibold">Your last upload couldn’t be used</p>
+          <p className="font-semibold">{VW.failedTitle}</p>
           <p className="mt-1">
             {failed}
-            {hasVideo ? " Your current video is still in place." : ""}
+            {hasVideo ? VW.failedKept : ""}
           </p>
         </div>
       )}
       {unfinished && !busy && (
         <p className="notice notice-info max-w-[560px]" role="status">
-          “{unfinished.name}” stopped at {Math.floor((unfinished.received / unfinished.size) * 100)}%. Choose the same video to carry on where it left off.{" "}
-          <button type="button" className="link" onClick={cancel}>Start over instead</button>
+          {VW.unfinished.stoppedAt(unfinished.name, Math.floor((unfinished.received / unfinished.size) * 100))}{" "}
+          <button type="button" className="link" onClick={cancel}>{VW.unfinished.startOver}</button>
         </p>
       )}
       {tickFirst && !busy ? (
         asking ? (
           <div id={`tick-${lookId}`} className="card flex max-w-[560px] flex-col gap-5 p-5 md:p-6">
             <div>
-              <p className="font-semibold text-ink">Before you upload, tick each one</p>
-              <p className="mt-1 text-small text-ink-2">
-                {tickFirst === "held"
-                  ? "Each has to be true of your new video. Our team checks it before your look goes back on sale."
-                  : "Your look is on sale, so each has to be true of your new video before learners get it."}
-              </p>
+              <p className="font-semibold text-ink">{VW.tickFirst.title}</p>
+              <p className="mt-1 text-small text-ink-2">{tickFirst === "held" ? VW.tickFirst.held : VW.tickFirst.published}</p>
             </div>
             <fieldset>
-              <legend className="sr-only">Your new video</legend>
+              <legend className="sr-only">{VW.tickFirst.legend}</legend>
               <ChecklistBoxes items={checklist} ticked={ticked} onToggle={toggle} />
             </fieldset>
             <div className="flex flex-wrap items-center gap-3">
               <label className={`btn btn-primary cursor-pointer self-start has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 ${FILE_FOCUS}`}>
-                {unfinished ? "Choose the same video" : "Choose your video"}
+                {unfinished ? VW.pick.same : VW.tickFirst.choose}
                 {fileInput(!allTicked)}
               </label>
               <button type="button" className="btn btn-ghost" onClick={() => setAsking(false)}>
-                Not now
+                {VW.tickFirst.notNow}
               </button>
             </div>
-            {!allTicked && <p className="field-hint -mt-2">Tick each one to choose your video.</p>}
+            {!allTicked && <p className="field-hint -mt-2">{VW.tickFirst.tickEach}</p>}
           </div>
         ) : (
           <button
@@ -985,32 +942,23 @@ export function VideoUploader({
           </label>
           {busy && (
             <button type="button" className="btn btn-ghost" onClick={cancel}>
-              Cancel upload
+              {VW.cancel}
             </button>
           )}
         </div>
       )}
       {sending && (
         <div className="flex max-w-[560px] flex-col gap-2">
-          <div role="progressbar" aria-valuenow={Math.round(share * 100)} aria-valuemin={0} aria-valuemax={100} aria-label="Video upload" className="h-2 overflow-hidden rounded-full bg-blush-100">
+          <div role="progressbar" aria-valuenow={Math.round(share * 100)} aria-valuemin={0} aria-valuemax={100} aria-label={VW.progressLabel} className="h-2 overflow-hidden rounded-full bg-blush-100">
             <div className="h-full bg-rose-700 transition-[width]" style={{ width: `${share * 100}%` }} />
           </div>
           <p className="text-label text-ink-2" aria-live="polite">
-            {sending.offline
-              ? "Connection lost. The upload carries on by itself when you’re back online."
-              : [`${sizeLabel(sending.sent)} of ${sizeLabel(sending.size)}`, sending.rate ? timeLeft((sending.size - sending.sent) / sending.rate) : ""].filter(Boolean).join(", ")}
+            {sending.offline ? VW.offline : VW.sent(sending.sent, sending.size, sending.rate ? (sending.size - sending.sent) / sending.rate : null)}
           </p>
         </div>
       )}
       {error && <p className="notice notice-error" role="alert">{error}</p>}
-      <p className="field-hint">
-        MP4, MOV or WebM, up to 45 minutes and 4 GB. We compress it so it plays smoothly, and take out hidden details such as where it was filmed. Only learners who unlock this look can watch it.
-        {hasVideo
-          ? fixing
-            ? " While our team waits for your fix, a new video goes to everyone who bought the video being fixed, and to new learners. Then check your timestamps against it and save them, and add captions again if you’d like them."
-            : " You can put up a new video at any time. Learners who already bought it keep the video they bought, and new learners get the new one. Then check your timestamps against it and save them, and add captions again if you’d like them."
-          : ""}
-      </p>
+      <p className="field-hint">{VW.hint(hasVideo, fixing)}</p>
     </div>
   );
 }
@@ -1024,7 +972,7 @@ export function ProductForm({ lookId, chapters, categories }: { lookId: string; 
   const action = useMemo(() => addProduct.bind(null, lookId), [lookId]);
   // On a tutorial on sale, the checklist comes first (EditChecklist.tsx).
   const ask = useEditChecklist();
-  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask("Add product")));
+  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask(PW.add)));
   const formRef = useRef<HTMLFormElement>(null);
   const fe = state?.fieldErrors ?? {};
   // Something typed in and not added yet: leaving the page asks first (LookSteps), and Save draft says so.
@@ -1043,54 +991,54 @@ export function ProductForm({ lookId, chapters, categories }: { lookId: string; 
       onSubmit={formAction}
       onInput={() => setDirty(true)}
       data-dirty={dirty ? "" : undefined}
-      data-dirty-note="The product you started isn’t added until you choose Add product."
+      data-dirty-note={PW.notAdded}
       className="@container flex flex-col gap-4"
     >
       <div className="grid gap-4 @xl:grid-cols-3">
         <div>
-          <label htmlFor="p-category" className="field-label">Category</label>
+          <label htmlFor="p-category" className="field-label">{PW.category.label}</label>
           <select id="p-category" name="category" defaultValue="" className="input">
-            <option value="" disabled>Choose…</option>
+            <option value="" disabled>{PW.category.choose}</option>
             {categories.map((c) => <option key={c}>{c}</option>)}
           </select>
           <Err id="p-category-err" msg={fe.category} />
         </div>
         <div>
-          <label htmlFor="p-brand" className="field-label">Brand</label>
-          <input id="p-brand" name="brand" className="input" placeholder="e.g. Fenty Beauty" />
+          <label htmlFor="p-brand" className="field-label">{PW.brand.label}</label>
+          <input id="p-brand" name="brand" className="input" placeholder={PW.brand.placeholder} />
           <Err id="p-brand-err" msg={fe.brand} />
         </div>
         <div>
-          <label htmlFor="p-shade" className="field-label">Shade <span className="font-normal text-ink-3">(if any)</span></label>
-          <input id="p-shade" name="shade" className="input" placeholder="e.g. 356W" />
+          <label htmlFor="p-shade" className="field-label">{PW.shade.label} <span className="font-normal text-ink-3">{PW.shade.optional}</span></label>
+          <input id="p-shade" name="shade" className="input" placeholder={PW.shade.placeholder} />
         </div>
       </div>
       <div className={`grid gap-4 ${chapters.length ? "@xl:grid-cols-[minmax(0,1fr)_minmax(0,13rem)]" : ""}`}>
         <div>
-          <label htmlFor="p-name" className="field-label">Product name</label>
-          <input id="p-name" name="name" className="input" placeholder="As the store lists it, e.g. Pro Filt’r Soft Matte Longwear Foundation" />
+          <label htmlFor="p-name" className="field-label">{PW.name.label}</label>
+          <input id="p-name" name="name" className="input" placeholder={PW.name.placeholder} />
           <Err id="p-name-err" msg={fe.name} />
         </div>
         {chapters.length > 0 && (
           <div>
-            <label htmlFor="p-chapter" className="field-label">Used in step</label>
+            <label htmlFor="p-chapter" className="field-label">{PW.step.label}</label>
             <select id="p-chapter" name="chapterId" defaultValue="" className="input">
-              <option value="">Not tied to a step</option>
+              <option value="">{PW.step.none}</option>
               {chapters.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
             </select>
           </div>
         )}
       </div>
       <div>
-        <label htmlFor="p-url" className="field-label">Product page link</label>
-        <input id="p-url" name="url" type="url" inputMode="url" className="input" placeholder="https://…" aria-describedby="p-url-hint p-url-err" />
+        <label htmlFor="p-url" className="field-label">{PW.url.label}</label>
+        <input id="p-url" name="url" type="url" inputMode="url" className="input" placeholder={PW.url.placeholder} aria-describedby="p-url-hint p-url-err" />
         <p id="p-url-hint" className="field-hint">
-          The full address of the product’s page at the online store where you got it, not a shortened link. Your own store is fine. We check the link against the product, and take out any affiliate, referral or discount code for you.
+          {PW.url.hint}
         </p>
         <Err id="p-url-err" msg={fe.url} />
       </div>
       <Status state={state} />
-      <button className="btn btn-primary self-start" disabled={pending}>{pending ? "Checking the link…" : "Add product"}</button>
+      <button className="btn btn-primary self-start" disabled={pending}>{pending ? PW.adding : PW.add}</button>
     </form>
   );
 }
@@ -1100,18 +1048,11 @@ export function ProductForm({ lookId, chapters, categories }: { lookId: string; 
  * (LookSteps): the checklist under the video, the timestamps beside it, or the step itself.
  */
 function problemLink(p: string) {
-  if (p === CHECKLIST_PROBLEM) return "#video-checklist";
-  if (p === CHAPTERS_PROBLEM) return "#chapters-check";
-  if (/^(Give the look a name|You already have a look called|Choose how you’ll teach it|Set the tutorial’s price|Set the live session’s length)/.test(p)) return "#details";
-  if (/^Add the (before|after) photo/.test(p)) return "#photos";
-  if (/^Upload the video tutorial|finish processing/.test(p)) return "#video";
-  if (/^List every product/.test(p)) return "#products";
-  // Outside the look: the artist profile has its own page (leaving with changes not saved asks first, LookSteps).
-  if (/^Fill in your artist profile/.test(p)) return "/studio/profile";
-  // Room to publish it, bought or paid for on the Looks page (lib/look-spots.ts noRoomToPublish): the page slides down
-  // to the look spots (SlideIntoView), the buy form open.
-  if (/on your Looks page/.test(p)) return "/studio/looks?spot=1";
-  return null;
+  const to = problemTarget(p, CHECKLIST_PROBLEM, CHAPTERS_PROBLEM);
+  if (!to) return null;
+  // Outside the look: the artist profile, or the Looks page's look spots (SlideIntoView), the buy form open.
+  if ("href" in to) return to.href;
+  return `#${to.part ?? to.step}`;
 }
 
 export function PublishForm({ lookId, problems }: { lookId: string; problems: string[] }) {
@@ -1140,7 +1081,7 @@ export function PublishForm({ lookId, problems }: { lookId: string; problems: st
       )}
       <Status state={state} />
       <button className="btn btn-primary" disabled={pending || problems.length > 0}>
-        {pending ? "Publishing…" : "Publish look"}
+        {pending ? PUBLISH_WORDS.publishing : PUBLISH_WORDS.publish}
       </button>
     </form>
   );
@@ -1171,23 +1112,19 @@ export function LiveSettingsForm({
       <div>
         <label className="-my-2.5 flex items-center gap-3 py-2.5 font-semibold">
           <input type="checkbox" name="enabled" checked={on} onChange={(e) => setOn(e.target.checked)} className="size-6 accent-[var(--berry)]" />
-          Offer live sessions
+          {LSW.offer}
         </label>
-        {!on && <p className="field-hint ml-9">Tick it to agree to recordings and let learners book the looks you teach live.</p>}
+        {!on && <p className="field-hint ml-9">{LSW.offHint}</p>}
         {enabled && !on && (
           <p className="notice notice-warn mt-3 text-small" role="status">
-            {waiting > 0 ? stopWords(waiting) : "Sessions you’ve confirmed still go ahead: join them as booked."}
+            {waiting > 0 ? stopWords(waiting) : LSW.stillGo}
           </p>
         )}
       </div>
       <fieldset disabled={!on} className="group m-0 flex min-w-0 flex-col gap-5 border-0 p-0 transition-opacity duration-150 disabled:opacity-50">
         <label className="card flex cursor-pointer gap-3 p-4 group-disabled:cursor-not-allowed">
           <input type="checkbox" name="recordingConsent" defaultChecked={consented} className="mt-1 size-5 shrink-0 accent-[var(--berry)]" />
-          <span className="text-small">
-            I agree that my live sessions are recorded so each learner can rewatch their own. Only that learner and I can watch a
-            recording, and Blurbule staff only if they need to look into a problem. I’ll only use recordings to look back at
-            my own sessions.
-          </span>
+          <span className="text-small">{LSW.consent}</span>
         </label>
         <Err id="consent-err" msg={fe.recordingConsent} />
         {/* Fees for cancelling or not joining go to the card saved on the Payouts page (the user, 2026-12-12), which they
@@ -1195,23 +1132,23 @@ export function LiveSettingsForm({
         <p className={`notice ${card ? "notice-info" : "notice-warn"} text-small`}>
           {card ? (
             <>
-              A fee for cancelling a session, or not joining one, is charged to your {card}.{" "}
-              <Link href="/studio/payouts?tab=card" className="link font-semibold">
-                Change card
+              {LSW.card(card)}{" "}
+              <Link href={CARD_PAGE} className="link font-semibold">
+                {LSW.changeCard}
               </Link>
             </>
           ) : (
             <>
-              Add a card on file first: a fee for cancelling a session, or not joining one, is charged to it.{" "}
-              <Link href="/studio/payouts?tab=card" className="link font-semibold">
-                Add a card
+              {LSW.noCard}{" "}
+              <Link href={CARD_PAGE} className="link font-semibold">
+                {LSW.addCard}
               </Link>
             </>
           )}
         </p>
       </fieldset>
       <Status state={state} />
-      <button className="btn btn-primary self-start" disabled={pending}>{pending ? "Saving…" : "Save live settings"}</button>
+      <button className="btn btn-primary self-start" disabled={pending}>{pending ? LSW.saving : LSW.save}</button>
     </form>
   );
 }

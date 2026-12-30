@@ -2,16 +2,18 @@
 
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { FRESH_APPLE, FRESH_GOOGLE } from "@/lib/flash-text";
 
 /** Confirmations for things that end somewhere else: the page they land on shows what happened. */
 const MESSAGES = {
   deleted: "Your face data is deleted: your photo, measurements, features, skin tone, undertone and skin type.",
   closed: "Your account is deleted. Thank you for being part of Blurbule.",
   reset: "Your new password is saved and you’re logged in. Every other device has been logged out.",
-  // The first proof of an address nobody had confirmed (lib/account.ts, startFresh): by a reset link, then by Google.
+  // The first proof of an address nobody had confirmed (lib/account.ts, startFresh): by a reset link, by Google or by
+  // Apple.
   fresh: "Your name and new password are saved, and you’re logged in. Take a new face photo to carry on.",
-  "fresh-google":
-    "You’re logged in with Google. This email address hadn’t been confirmed before, so in case someone else signed up with it by mistake, the account now has your name from Google and no face photo. Take a new one to carry on.",
+  "fresh-google": FRESH_GOOGLE,
+  "fresh-apple": FRESH_APPLE,
 } as const;
 const KEYS = Object.keys(MESSAGES) as (keyof typeof MESSAGES)[];
 

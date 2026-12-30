@@ -3,27 +3,33 @@ import { redirect } from "next/navigation";
 import { sitePathOrNull } from "@/lib/paths";
 import { getCurrentUser } from "@/lib/auth";
 import { googleConfigured, googleProblemText, googleStartHref } from "@/lib/google";
-import { GoogleAgreementNote, LoginForm } from "@/components/AuthForms";
+import { appleWebConfigured } from "@/lib/apple";
+import { appleStartHref, appleWebProblemText } from "@/lib/apple-web";
+import { ContinueAgreementNote, LoginForm } from "@/components/AuthForms";
 import { AuthLayout } from "@/components/AuthShowcase";
+import { AppleButton } from "@/components/AppleButton";
 import { GoogleButton, OrDivider } from "@/components/GoogleButton";
+import { continueLead } from "@/lib/sign-in-words";
 import { SignedInPanel } from "@/components/SignedInPanel";
 
 export const metadata = { title: "Log in" };
 
 /**
  * The form is for guests: someone logged in goes on to ?next (a path on this site) or gets the way to their portal.
- * Continue with Google comes first when it's set up (lib/google.ts); someone new who presses it is signed up as a
- * learner, so the note under it says what that agrees to. A trip to Google that didn't work comes back here with ?google=,
- * which says what happened.
+ * Continue with Apple, then Continue with Google, come first when they're set up (lib/apple-web.ts, lib/google.ts);
+ * someone new who presses either is signed up as a learner, so the note under them says what that agrees to. A trip that
+ * didn't work comes back here with ?apple= or ?google=, which says what happened.
  */
 async function LoginColumn({ searchParams }: { searchParams: PageProps<"/login">["searchParams"] }) {
   const user = await getCurrentUser();
-  const { next, google } = await searchParams;
+  const { next, google, apple } = await searchParams;
   if (user) {
     if (sitePathOrNull(next)) redirect(next as string);
     return <SignedInPanel user={user} page="login" />;
   }
-  const problem = googleProblemText(typeof google === "string" ? google : null);
+  const problem = googleProblemText(typeof google === "string" ? google : null) ?? appleWebProblemText(typeof apple === "string" ? apple : null);
+  const ways = { apple: appleWebConfigured(), google: googleConfigured() };
+  const to = typeof next === "string" ? next : null;
   return (
     <>
       <h1 className="display display-2 mb-8 text-ink">Welcome back</h1>
@@ -32,10 +38,13 @@ async function LoginColumn({ searchParams }: { searchParams: PageProps<"/login">
           {problem}
         </p>
       )}
-      {googleConfigured() && (
+      {(ways.apple || ways.google) && (
         <>
-          <GoogleButton href={googleStartHref({ from: "login", next: typeof next === "string" ? next : null })} />
-          <GoogleAgreementNote lead="New here? Continuing with Google signs you up as a learner." />
+          <div className="flex flex-col gap-3">
+            {ways.apple && <AppleButton href={appleStartHref({ from: "login", next: to })} />}
+            {ways.google && <GoogleButton href={googleStartHref({ from: "login", next: to })} />}
+          </div>
+          <ContinueAgreementNote lead={`New here? ${continueLead(ways)} signs you up as a learner.`} />
           <OrDivider label="or log in with your email" />
         </>
       )}

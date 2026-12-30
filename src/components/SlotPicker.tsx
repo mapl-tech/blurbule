@@ -20,7 +20,7 @@ type Props = {
   /** Moving an existing booking instead of making one: no payment and no consent step (both were done at booking). */
   rescheduleBookingId?: string;
   /** The cancellation rules with this booking's own amounts, agreed before paying (the user, 2026-12-12). */
-  policy?: { percent: number; servicePercent: number; cutoffHours: number; graceMinutes: number };
+  policy?: { earlyFee: string; lateFee: string; cutoffHours: number; graceMinutes: number };
 };
 
 // Formatting happens in the browser, so this renders only on the client.
@@ -151,16 +151,16 @@ function Picker({ lookId, slots, expertName, minutes, timezone, rescheduleBookin
                   <span className="font-semibold text-ink">
                     After {expertName} confirms, but more than {policy.cutoffHours} hours before the session:
                   </span>{" "}
-                  I can reschedule once, free of charge, or cancel and get back what I paid, less the {policy.servicePercent}%
-                  platform fee, the card processing fee and any applicable taxes on them.
+                  I can reschedule once, free of charge, or cancel and get back what I paid, less {policy.earlyFee}, the card
+                  processing fee and any applicable taxes on them.
                 </li>
                 <li>
                   <span className="font-semibold text-ink">Within {policy.cutoffHours} hours of the session:</span> the session can’t be
                   rescheduled. If I can’t attend, I can have {expertName} record the session for me, with no refund, or cancel and
-                  get back what I paid, less {policy.percent}% of the session price, the card processing fee and any applicable
+                  get back what I paid, less {policy.lateFee}, the card processing fee and any applicable
                   taxes on them. If I don’t join within {policy.graceMinutes} minutes of the
                   scheduled start time, {expertName} will record the session for me, and no refund will be issued. If nothing is
-                  recorded, I get back what I paid, less the platform fee, the card processing fee and any applicable taxes on
+                  recorded, I get back what I paid, less {policy.earlyFee}, the card processing fee and any applicable taxes on
                   them.
                 </li>
                 <li>

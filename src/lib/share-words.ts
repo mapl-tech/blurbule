@@ -16,6 +16,7 @@ export function shareWords(s: ShareState, when: (iso: string) => string, beside:
     if (s.why === "fix") return held(`our team asked you to fix it by ${when(s.until)}.`);
     if (s.why === "checklist") return `It waits for your after-session checklist: it’s sent once that’s in and the learner has sent theirs, or ${REPORT_HOURS} hours have passed since the session ended, unless they report a problem.`;
     if (s.why === "report") return held("the learner reported a problem. Our team will be in touch if they need anything from you.");
+    if (s.why === "apple") return `Sold in the Blurbule app: it’s sent once Apple pays Blurbule for that month’s app sales, within about 45 days of the month’s end, unless the learner reports a problem.`;
     if (s.why === "refund")
       return beside === "chip" ? "What’s yours is sent once the learner’s refund has gone through." : "On hold until the learner’s refund has gone through. Then what’s yours is sent.";
     return held("the learner’s bank is disputing the payment. Our team will be in touch.");

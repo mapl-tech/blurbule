@@ -5,13 +5,14 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNod
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { sitePathOrNull } from "@/lib/paths";
-import { finishGoogleSignup, login, signup, type AuthState } from "@/app/actions/auth";
+import { finishAppleSignup, finishGoogleSignup, login, signup, type AuthState } from "@/app/actions/auth";
 import { NAME_MAX } from "@/lib/names";
 import { MIN_AGE } from "@/lib/legal";
 import { PASSWORD_MANAGER_RULES, PASSWORD_MAX, PASSWORD_RULES } from "@/lib/password-rules";
 import type { Side } from "@/lib/sides";
 import { Check, Eye, EyeOff } from "./icons";
 import { GoogleButton } from "./GoogleButton";
+import { AppleButton } from "./AppleButton";
 
 /** A link between log in and sign up that keeps where they were headed (?next), when it's a path on this site. */
 function withNext(path: string, next: string | null) {
@@ -285,8 +286,18 @@ function SideChoice({ sides, onToggle, error }: { sides: Side[]; onToggle: (side
  * name, and the newsletter box. Like every account made with Google, it starts as a learner; teaching is added from the
  * portal. The email address is Google's, so it's shown, not asked, and there's no password to choose.
  */
-export function GoogleSignupForm({ email, first, last }: { email: string; first: string; last: string }) {
-  const [state, action, pending] = useActionForm<AuthState, FormData>(finishGoogleSignup, undefined);
+export function GoogleSignupForm(props: { email: string; first: string; last: string }) {
+  return <FinishSignupForm provider="google" {...props} />;
+}
+
+/** /signup/apple's form: the same as Google's, for someone Apple didn't give a full name (lib/apple-web.ts). */
+export function AppleSignupForm(props: { email: string; first: string; last: string }) {
+  return <FinishSignupForm provider="apple" {...props} />;
+}
+
+/** Finishing a sign-up with Google or Apple: the name, the address it gave (already confirmed), the newsletter box. */
+function FinishSignupForm({ provider, email, first, last }: { provider: "google" | "apple"; email: string; first: string; last: string }) {
+  const [state, action, pending] = useActionForm<AuthState, FormData>(provider === "apple" ? finishAppleSignup : finishGoogleSignup, undefined);
   const tz = useBrowserTimezone();
   const fe = state?.fieldErrors ?? {};
   const emailId = useId();
@@ -296,7 +307,11 @@ export function GoogleSignupForm({ email, first, last }: { email: string; first:
         <p className="notice notice-error w-full" role="alert">
           {state.error}
         </p>
-        <GoogleButton href="/api/auth/google?from=signup" className="sm:w-auto" />
+        {provider === "apple" ? (
+          <AppleButton href="/api/auth/apple?from=signup" className="sm:w-auto" />
+        ) : (
+          <GoogleButton href="/api/auth/google?from=signup" className="sm:w-auto" />
+        )}
       </div>
     );
   }
@@ -314,7 +329,7 @@ export function GoogleSignupForm({ email, first, last }: { email: string; first:
         </label>
         <input id={emailId} type="email" value={email} readOnly className="input bg-paper-2 text-ink-2" aria-describedby={`${emailId}-hint`} />
         <p id={`${emailId}-hint`} className="field-hint">
-          From your Google account, and already confirmed.
+          {provider === "apple" ? "From your Apple Account, and already confirmed." : "From your Google account, and already confirmed."}
         </p>
       </div>
       <input type="hidden" name="timezone" value={tz} />
@@ -489,14 +504,10 @@ export function NewsletterTick({ checked, onChange, boxed = false }: { checked?:
 }
 
 /**
- * What creating an account agrees to, right above the button that does it. The links open in a new tab, so what's
- * been typed into the form stays put.
+ * Under Continue with Apple and Continue with Google, where pressing either can make an account (lib/apple-web.ts,
+ * lib/google.ts): what that agrees to, as AgreementNote says under the sign-up form. `lead`: a sentence before it.
  */
-/**
- * Under Continue with Google, where pressing it can make an account (lib/google.ts): what that agrees to, as
- * AgreementNote says under the sign-up form. `lead`: a sentence before it.
- */
-export function GoogleAgreementNote({ lead }: { lead?: string }) {
+export function ContinueAgreementNote({ lead }: { lead?: string }) {
   return (
     <p className="mt-3 text-label text-ink-2">
       {lead ? `${lead} ` : ""}By continuing, you confirm you’re {MIN_AGE} or older and agree to our{" "}
@@ -512,6 +523,10 @@ export function GoogleAgreementNote({ lead }: { lead?: string }) {
   );
 }
 
+/**
+ * What creating an account agrees to, right above the button that does it. The links open in a new tab, so what's
+ * been typed into the form stays put.
+ */
 export function AgreementNote() {
   return (
     <p className="text-label text-ink-2">

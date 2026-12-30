@@ -1,10 +1,11 @@
 import "server-only";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { io } from "next/cache";
 import { after } from "next/server";
+import { cache } from "react";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { one, run } from "./db";
+import { all, one, run } from "./db";
 import { housekeeping } from "./housekeeping";
 import { SIDE_COOKIE, SIDE_HOME, type Side } from "./sides";
 
@@ -60,11 +61,30 @@ export function verifyPassword(password: string, stored: string): boolean {
   return timingSafeEqual(expected, actual);
 }
 
-export async function startSession(userId: string) {
+/**
+ * A new sign-in for someone: a random key, kept in `sessions` for SESSION_DAYS. The site hands it to the browser as a
+ * cookie (startSession); the iPhone app keeps it in the phone's keychain and sends it with each request (lib/app-auth.ts).
+ */
+export async function createSession(userId: string, from?: { openedFrom: string; expires: Date }) {
   const token = randomBytes(32).toString("base64url");
-  const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000);
-  await run("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)", token, userId, expires.toISOString());
-  (await cookies()).set(COOKIE, token, {
+  const expires = from?.expires ?? new Date(Date.now() + SESSION_DAYS * 86_400_000);
+  await run(
+    "INSERT INTO sessions (id, user_id, expires_at, opened_from) VALUES (?, ?, ?, ?)",
+    token, userId, expires.toISOString(), from?.openedFrom ?? null,
+  );
+  return { token, expires };
+}
+
+/**
+ * Signs this browser in. `from` is a page the iPhone app opened (lib/app-web.ts): the sign-in remembers the app's
+ * (openedFrom, the SHA-256 of its key) and ends when it does. A sign-in this browser had before ends now.
+ */
+export async function startSession(userId: string, from?: { openedFrom: string; expires: Date }) {
+  const jar = await cookies();
+  const before = jar.get(COOKIE)?.value;
+  if (from && before) await run("DELETE FROM sessions WHERE id = ?", before);
+  const { token, expires } = await createSession(userId, from);
+  jar.set(COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
@@ -73,16 +93,54 @@ export async function startSession(userId: string) {
   });
 }
 
+/**
+ * The sign-in cookie as this render's first look at the cookies found it (getCurrentUser), for openedByApp, as the
+ * portal cookie is kept (sideCookieOf). A render can carry on after its request has ended (a page the browser has left,
+ * or Next's dev check), and once the sign-in check has arranged its housekeeping (after()), Next refuses cookies to the
+ * rest of that render: "used `cookies()` inside `after()`", every one from openedByApp (the preview's log, 2026-12-28).
+ * One per render (React's cache); outside a render (actions, route handlers) each call gets a new one, so the cookie is
+ * read afresh there.
+ */
+const signInCookie = cache((): { read: boolean; token: string | undefined } => ({ read: false, token: undefined }));
+
+/**
+ * Whether this browser was signed in by the iPhone app: a page the app opened (lib/app-web.ts), shown inside the app.
+ * Digital things aren't sold with a card there (Apple's rule 3.1.1; the user, 2026-12-25): the app sells them through
+ * Apple, and these pages say so instead (IN_APP_BUY).
+ */
+export async function openedByApp(): Promise<boolean> {
+  const seen = signInCookie();
+  const token = seen.read ? seen.token : (await cookies()).get(COOKIE)?.value;
+  if (!token) return false;
+  return !!(await one<{ x: number }>("SELECT 1 AS x FROM sessions WHERE id = ? AND opened_from IS NOT NULL", token));
+}
+
+/** Where a page opened from the app would sell a tutorial, look spots or our team's check (openedByApp). */
+export const IN_APP_BUY = "Buy this in the Blurbule app.";
+
 /** A one-way name for this device's sign-in, for remembering something about it alone, such as a recent check with Google. */
 export async function currentSessionKey() {
   const token = (await cookies()).get(COOKIE)?.value;
   return token ? createHash("sha256").update(token).digest("hex").slice(0, 32) : null;
 }
 
-/** Logs the account out on every other device, keeping this one signed in. */
+/**
+ * Logs the account out on every other device, keeping this one signed in. A page the iPhone app opened (lib/app-web.ts)
+ * is that app's own sign-in, shown in its Safari sheet: "here" is the app too, so the app it came from stays signed in
+ * (its key's SHA-256 is the page's opened_from), with that app's other open pages. Until 2026-12-30 a password changed
+ * from the app's Account settings logged the app out while the page said "You're still logged in here".
+ */
 export async function endOtherSessions(userId: string) {
   const token = (await cookies()).get(COOKIE)?.value ?? "";
-  await run("DELETE FROM sessions WHERE user_id = ? AND id != ?", userId, token);
+  const from = token ? ((await one<{ opened_from: string | null }>("SELECT opened_from FROM sessions WHERE id = ? AND user_id = ?", token, userId))?.opened_from ?? null) : null;
+  if (!from) {
+    await run("DELETE FROM sessions WHERE user_id = ? AND id != ?", userId, token);
+    return;
+  }
+  for (const s of await all<{ id: string; opened_from: string | null }>("SELECT id, opened_from FROM sessions WHERE user_id = ?", userId)) {
+    if (s.id === token || s.opened_from === from || createHash("sha256").update(s.id).digest("hex") === from) continue;
+    await run("DELETE FROM sessions WHERE id = ?", s.id);
+  }
 }
 
 export async function endSession() {
@@ -100,13 +158,34 @@ export async function endSession() {
 const sideCookieOf = new WeakMap<object, string | undefined>();
 
 /** The signed-in user, or null. Reading cookies makes the calling route render per request. */
+/**
+ * The iPhone app's sign-in key: sent as "Authorization: Bearer <key>" (lib/app-auth.ts), the same kind of key the site
+ * keeps in its cookie (createSession: 32 random bytes, base64url). Anything else is not a key, and isn't looked up.
+ */
+export const APP_BEARER = /^Bearer ([A-Za-z0-9_-]{43})$/;
+
 export async function getCurrentUser(): Promise<User | null> {
   const jar = await cookies();
-  const token = jar.get(COOKIE)?.value;
+  // The site's cookie, else the app's key: so every page's and action's own checks work for the app too. A browser
+  // never sends that header by itself, so another site can't make a signed-in browser use it.
+  const token = jar.get(COOKIE)?.value ?? APP_BEARER.exec(((await headers()).get("authorization") ?? "").trim())?.[1];
   const lastSide = jar.get(SIDE_COOKIE)?.value;
+  const seen = signInCookie();
+  seen.read = true;
+  seen.token = jar.get(COOKIE)?.value;
   // Everything after this point (database reads, the current time) is per-request.
   await io();
   if (!token) return null;
+  const user = await userForSession(token);
+  if (user) sideCookieOf.set(user, lastSide);
+  return user;
+}
+
+/**
+ * Whose sign-in key this is, while it lasts, or null: the cookie's on the site, the keychain's in the iPhone app. The
+ * caller has already made its route render per request (cookies, headers or io()).
+ */
+export async function userForSession(token: string): Promise<User | null> {
   const now = new Date().toISOString();
   const row = await one<Omit<User, "learns" | "teaches"> & { learns: number; teaches: number; last_seen_at: string | null }>(
     `SELECT u.id, u.email, u.name, u.first_name, u.last_name, u.display_name, u.role, u.timezone, u.timezone_set_at, u.created_at, u.email_verified_at, u.last_seen_at,
@@ -121,9 +200,7 @@ export async function getCurrentUser(): Promise<User | null> {
   if (row.last_seen_at?.slice(0, 10) !== now.slice(0, 10)) await run("UPDATE users SET last_seen_at = ? WHERE id = ?", now, row.id);
   after(housekeeping);
   const { last_seen_at: _seen, learns, teaches, ...rest } = row;
-  const user = { ...rest, learns: !!learns, teaches: !!teaches };
-  sideCookieOf.set(user, lastSide);
-  return user;
+  return { ...rest, learns: !!learns, teaches: !!teaches };
 }
 
 /** Whether someone is on a side of Blurbule. */
@@ -157,6 +234,11 @@ export async function currentSide(user: Pick<User, "role" | "learns" | "teaches"
   if (side && hasSide(user, side)) return side;
   const last = sideCookieOf.has(user) ? sideCookieOf.get(user) : (await cookies()).get(SIDE_COOKIE)?.value;
   if ((last === "learner" || last === "artist") && hasSide(user, last)) return last;
+  return firstSide(user);
+}
+
+/** The portal someone starts in before choosing one: the side they signed up on, if they're still on it. */
+export function firstSide(user: Pick<User, "role" | "learns" | "teaches">): Side {
   const first: Side = user.role === "expert" ? "artist" : "learner";
   return hasSide(user, first) ? first : first === "artist" ? "learner" : "artist";
 }

@@ -6,7 +6,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 /**
  * A phone menu in the header: a disclosure that closes on navigation, when one of its links is used, on Escape (focus
  * returns to the button), on a tap outside and when keyboard focus moves out of it. The site's menu shows three lines and is named "Menu"; a member's portal
- * menu shows `face` (PortalFace: the portal's letter in an iris) and is named `name`. One is open at a time. Its list is placed against the right
+ * menu shows `face` (PortalFace: the portal's letter in a rounded square) and is named `name`. One is open at a time. Its list is placed against the right
  * end of the header's row (the element around the buttons is the positioned one), so it's never cut off at the left.
  */
 export function MobileMenu({ children, face, name }: { children: ReactNode; face?: ReactNode; name?: ReactNode }) {
@@ -20,25 +20,27 @@ export function MobileMenu({ children, face, name }: { children: ReactNode; face
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
+    // Held open by the first-time tour (SiteTour) while it lights up a place in it: none of these close it then.
+    const held = () => d.hasAttribute("data-tour-hold");
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && d.open) {
+      if (e.key === "Escape" && d.open && !held()) {
         d.open = false;
         d.querySelector("summary")?.focus();
       }
     };
     const onPointer = (e: PointerEvent) => {
-      if (d.open && !d.contains(e.target as Node)) d.open = false;
+      if (d.open && !held() && !d.contains(e.target as Node)) d.open = false;
     };
     // A link to a section of the page already open, such as /#how-it-works from /, changes no pathname, so the effect
     // above would leave the menu lying over the section it just scrolled to.
     const onLink = (e: MouseEvent) => {
-      if ((e.target as Element).closest("a[href]")) d.open = false;
+      if (!held() && (e.target as Element).closest("a[href]")) d.open = false;
     };
     // Tab past its last link (or Shift+Tab back past its button) closes it, so the control that gets focus is never hidden
     // under the open list (WCAG 2.4.11). Focus moving to nowhere, as on a tap on the list's own blank space, leaves it open.
     const onFocusOut = (e: FocusEvent) => {
       const to = e.relatedTarget as Node | null;
-      if (d.open && to && !d.contains(to)) d.open = false;
+      if (d.open && !held() && to && !d.contains(to)) d.open = false;
     };
     // Opening one closes the other (a tap on its button already does, as a tap outside; this covers the keyboard).
     const onToggle = () => {
@@ -64,8 +66,9 @@ export function MobileMenu({ children, face, name }: { children: ReactNode; face
   return (
     <details ref={ref} data-header-menu className="group">
       <summary
-        // With a face (the portal's iris) the face is the whole button: the ring and the white disc are for the cross only.
-        className={`flex size-11 cursor-pointer list-none items-center justify-center rounded-full border text-ink [&::-webkit-details-marker]:hidden ${face ? "border-transparent group-open:border-line-strong group-open:bg-card" : "border-line-strong bg-card"}`}
+        // With a face (the portal's letter in its square) the face is the whole button, its corners rounded as the
+        // square's so the focus ring follows it: the ring and the white disc are for the cross only.
+        className={`flex size-11 cursor-pointer list-none items-center justify-center rounded-full border text-ink [&::-webkit-details-marker]:hidden ${face ? "rounded-[13px] border-transparent group-open:rounded-full group-open:border-line-strong group-open:bg-card" : "border-line-strong bg-card"}`}
         aria-label={name ? undefined : "Menu"}
       >
         {name && <span className="sr-only">{name}</span>}

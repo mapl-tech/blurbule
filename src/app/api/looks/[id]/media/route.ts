@@ -21,7 +21,8 @@ export async function POST(req: Request, ctx: RouteContext<"/api/looks/[id]/medi
   const look = await getLook(id);
   // Shown under the photo as it is (StudioForms.tsx), so it says what to do.
   if (!user) return Response.json({ error: "Please log in again, then add the photo." }, { status: 401 });
-  if (!look || look.expert_id !== user.id) return Response.json({ error: "We couldn’t find that look. Refresh the page and try again." }, { status: 404 });
+  // A look deleted on another screen takes no new photo (2026-12-30).
+  if (!look || look.expert_id !== user.id || look.deleted_at) return Response.json({ error: "We couldn’t find that look. Refresh the page and try again." }, { status: 404 });
   if (!slot || !Object.hasOwn(SLOTS, slot)) return Response.json({ error: "Upload failed. Refresh the page and try again." }, { status: 400 });
   const asks = editAsksTicks(look, user.id);
   if (asks && !allTicked((query.get("checklist") ?? "").split(","))) return Response.json({ error: EDIT_TICKS_MISSING }, { status: 400 });

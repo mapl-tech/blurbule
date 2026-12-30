@@ -8,6 +8,7 @@ import { cardName } from "./artist-card";
 import { isCurrentTaxForm, taxProfile } from "./tax";
 import { claimReminder, forgetUnsent } from "./reminders";
 import { timeUp } from "./job-runs";
+import { CARD_CHARGED } from "./card-words";
 
 // ---------------------------------------------------------------------------------------------
 // When an artist's payment details need them (the user, 2026-12-12: "once an account needs verification or is not valid
@@ -240,7 +241,7 @@ export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
       about: "card",
       urgent: true,
       title: "Add a card on file",
-      body: "It’s charged for any look spots or team checks you pay for, and anything you owe Blurbule. Until you add one, learners can’t book new live sessions with you and you can’t publish looks.",
+      body: `${CARD_CHARGED} Until you add one, learners can’t book new live sessions with you and you can’t publish looks.`,
       href: CARD_HREF,
       cta: "Add a card",
     });

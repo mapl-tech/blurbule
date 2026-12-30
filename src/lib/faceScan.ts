@@ -8,9 +8,30 @@ import { shadesFromPhotoLightness, rgbToLab, type Measurements, type PartialFeat
 
 let landmarkerPromise: Promise<FaceLandmarker> | null = null;
 
+// MediaPipe's web library reports to Google, about once a minute while it's open, which of its tools ran, on what kind
+// of device and how long each reading took. The report holds no photo and no face data, but our privacy policy says
+// Google hears nothing about what you do on Blurbule, so the browser refuses to send it. A refused report (rather than
+// one that seems to go through) also makes the library stop reporting for the rest of the visit.
+const MEDIAPIPE_REPORTS = "odml.pa.googleapis.com";
+
+function stopMediaPipeReports() {
+  const page = globalThis as typeof globalThis & { blurbuleStopsMediaPipeReports?: true };
+  if (page.blurbuleStopsMediaPipeReports || typeof page.fetch !== "function") return;
+  page.blurbuleStopsMediaPipeReports = true;
+  const send = page.fetch.bind(page);
+  page.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    let host = "";
+    try {
+      host = new URL(input instanceof Request ? input.url : String(input), page.location?.href).hostname;
+    } catch {}
+    return host === MEDIAPIPE_REPORTS ? Promise.reject(new TypeError("Usage report not sent")) : send(input, init);
+  };
+}
+
 async function getLandmarker(): Promise<FaceLandmarker> {
   if (!landmarkerPromise) {
     landmarkerPromise = (async () => {
+      stopMediaPipeReports();
       const { FaceLandmarker, FilesetResolver } = await import("@mediapipe/tasks-vision");
       const fileset = await FilesetResolver.forVisionTasks("/mediapipe/wasm");
       // The runtime prints its start-up notes ("INFO: Created TensorFlow Lite XNNPACK delegate for CPU.") as errors,

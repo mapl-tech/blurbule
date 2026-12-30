@@ -166,19 +166,25 @@ export function sendEmailChangedNotice(oldEmail: string, newEmail: string, name:
 }
 
 /**
- * Sends the link for choosing a new password, or a first one for someone who signed up with Google and has none yet
- * (password_hash 'none', lib/auth.ts): then they can log in with their email address too.
+ * Sends the link for choosing a new password, or a first one for someone who signed up with Apple or Google and has none
+ * yet (password_hash 'none', lib/auth.ts): then they can log in with their email address too.
  */
 export async function sendPasswordReset(user: Person & { email: string }, origin: string) {
   const token = await issueToken(user.id, "reset", user.email, RESET_MINUTES * 60_000);
   const stored = (await one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", user.id))?.password_hash;
   if (!stored?.startsWith("scrypt:")) {
+    const ways = await one<{ apple: number; google: number }>(
+      `SELECT COUNT(*) FILTER (WHERE provider = 'apple') AS apple, COUNT(*) FILTER (WHERE provider = 'google') AS google
+         FROM sign_in_links WHERE user_id = ?`,
+      user.id,
+    );
+    const by = ways && Number(ways.apple) > 0 && !(Number(ways.google) > 0) ? "Apple" : ways && Number(ways.apple) > 0 ? "Apple and Google" : "Google";
     return sendEmail({
       to: user.email,
       subject: "Choose a password for Blurbule",
       paragraphs: [
         `Hi ${user.display_name},`,
-        "You log in to Blurbule with Google. To log in with your email address and a password too, choose one with the link below.",
+        `You log in to Blurbule with ${by}. To log in with your email address and a password too, choose one with the link below.`,
       ],
       action: { label: "Choose a password", url: `${origin}/reset-password/${token}` },
       footnote: "The link works once, for 1 hour. If you didn’t ask for this, you can ignore this email: nothing has changed.",

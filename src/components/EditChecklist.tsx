@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useId, useRef, useState, useTransition, type ReactNode } from "react";
 import { tutorialChecklist } from "@/lib/checklist-items";
 import { ChecklistBoxes } from "./Checklists";
+import { EDIT_CHECKLIST_WORDS as W } from "@/lib/look-editor-words";
 
 // On a tutorial that's on sale, every change its artist saves waits for the checklist (the user, 2026-12-15: "whenever
 // artists edit published tutorial, they should be given the checklist to verify before submitting"). One window for the
@@ -74,24 +75,24 @@ export function EditChecklist({ on, tutorial, kind, children }: { on: boolean; t
             }}
           >
             <h2 id={titleId} className="display text-[22px] leading-tight text-ink">
-              Check your tutorial first
+              {W.title}
             </h2>
             <p className="mt-2 text-small text-ink-2">
-              Your look is on sale, so each one has to be true of your tutorial with this change. Tick each one to confirm it.
+              {W.body}
             </p>
             <fieldset className="mt-5">
-              <legend className="sr-only">Your tutorial</legend>
+              <legend className="sr-only">{W.legend}</legend>
               <ChecklistBoxes items={items} ticked={ticked} onToggle={toggle} />
             </fieldset>
             <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end">
               <button type="button" className="btn btn-secondary w-full sm:w-auto" onClick={() => finish(null)}>
-                Cancel
+                {W.cancel}
               </button>
               <button className="btn btn-primary w-full sm:w-auto" disabled={!all}>
                 {act}
               </button>
             </div>
-            {!all && <p className="field-hint mt-3 text-center sm:text-right">Tick each one to go on.</p>}
+            {!all && <p className="field-hint mt-3 text-center sm:text-right">{W.tickEach}</p>}
           </form>
         </dialog>
       )}

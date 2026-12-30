@@ -1,11 +1,10 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useActionForm } from "./useActionForm";
 import { saveCardTestMode, savePayoutDetails, saveTaxDetails, startCardSetup, type FormState } from "@/app/actions/studio";
 import { ADDRESS_COUNTRIES, US_STATES } from "@/lib/payout-countries";
-import { DEBIT_CONSENT_TEXT, MIN_AGE } from "@/lib/legal";
+import { MIN_AGE } from "@/lib/legal";
 import { ALWAYS_ISSUES_TIN, CA_PROVINCES, SELLER_TAX_CERTIFICATION, tinLabel } from "@/lib/tax-text";
 import {
   AU_STATES,
@@ -19,6 +18,7 @@ import {
   type RouteField,
 } from "@/lib/payout-routes";
 import { CardSafety, StripeEmbedded } from "./CheckoutMethods";
+import { CardAgreementWords } from "./CardAgreement";
 
 // The forms on the Payouts page (the user, 2026-12-12): the account Wise pays the artist into (a bank account in their own
 // currency, or a Wise account; 2026-12-17: "No separate mention of US dollars is needed"), their tax information
@@ -669,29 +669,13 @@ export function TaxForm({ current, firstName, lastName }: { current: TaxDefaults
 // ---------- The card for anything they owe ----------
 
 /**
- * The card agreement's words (lib/legal.ts DEBIT_CONSENT_TEXT), its "Terms of Service" a link to where the terms list
- * every charge (Artist payouts). It opens in a new tab, so the card form here stays as it was left.
- */
-function ConsentWords() {
-  const parts = DEBIT_CONSENT_TEXT.split("Terms of Service");
-  if (parts.length !== 2) return <>{DEBIT_CONSENT_TEXT}</>;
-  return (
-    <>
-      {parts[0]}
-      <Link href="/terms#artist-payouts" target="_blank" className="link">
-        Terms of Service<span className="sr-only"> (opens in a new tab)</span>
-      </Link>
-      {parts[1]}
-    </>
-  );
-}
-
-/**
  * The card an artist saves for their look spots and what they may owe Blurbule (the user: "artists must save a card").
  * They agree to how it's used first (lib/legal.ts DEBIT_CONSENT_TEXT, the only words about it on the tab since
- * 2026-12-17), then Stripe's form opens (or, in test mode, the test card fields).
+ * 2026-12-17), then Stripe's form opens (or, in test mode, the test card fields). On a page the iPhone app opens
+ * (`inApp`), the app's agreement (DEBIT_CONSENT_APP_TEXT), only what's owed: look spots and team checks are bought
+ * there through Apple (the user approved the card agreement proposal, 2026-12-29).
  */
-export function CardForm({ stripeKey, replacing }: { stripeKey: string | null; replacing: boolean }) {
+export function CardForm({ stripeKey, replacing, inApp = false }: { stripeKey: string | null; replacing: boolean; inApp?: boolean }) {
   const [agreed, setAgreed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fetchSecret = useCallback(async () => {
@@ -710,7 +694,7 @@ export function CardForm({ stripeKey, replacing }: { stripeKey: string | null; r
           className="mt-1 size-5 shrink-0 accent-[var(--berry)]"
         />
         <span className="text-small text-ink">
-          <ConsentWords />
+          <CardAgreementWords inApp={inApp} />
         </span>
       </label>
       {error && <p className="notice notice-error" role="alert">{error}</p>}

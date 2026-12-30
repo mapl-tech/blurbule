@@ -69,7 +69,8 @@ export const DISPUTE_OPEN_SQL = `((d.outcome IS NULL AND d.status != 'warning_cl
 export const ON_HOLD_SQL = `(EXISTS (SELECT 1 FROM problem_reports r WHERE r.payment_id = p.id AND r.status = 'open')
   OR EXISTS (SELECT 1 FROM disputes d WHERE d.payment_id = p.id AND ${DISPUTE_OPEN_SQL})
   OR EXISTS (SELECT 1 FROM refund_retries rr WHERE rr.payment_id = p.id AND rr.done_at IS NULL)
-  OR (p.kind = 'live' AND EXISTS (SELECT 1 FROM bookings b WHERE b.id = p.ref_id AND ${AFTER_FORM_MISSING_SQL("b")})))`;
+  OR (p.kind = 'live' AND EXISTS (SELECT 1 FROM bookings b WHERE b.id = p.ref_id AND ${AFTER_FORM_MISSING_SQL("b")}))
+  OR (p.provider = 'apple' AND p.apple_paid_at IS NULL))`;
 
 /**
  * SQL, true for a payout (aliased po) with a sale in it whose learner's bank disputed it: not settled yet, or ruled the
@@ -107,7 +108,10 @@ const DUE_SQL = `EXISTS (SELECT 1 FROM ledger e WHERE e.payment_id = p.id AND e.
  * not, no card sale is paid out (logic audit 2026-12-18, #30).
  */
 const STRIPE_LIVE = /^(sk|rk)_live_/.test(process.env.STRIPE_SECRET_KEY?.trim() ?? "");
-const PAYABLE_SQL = WISE_LIVE && !WISE_SANDBOX ? (STRIPE_LIVE ? "p.provider <> 'test'" : "p.provider NOT IN ('test','stripe')") : "1 = 1";
+// A tutorial bought in the iPhone app is real money only when Apple's Production environment made it: TestFlight, App
+// Review (Sandbox) and StoreKit testing (Xcode) cost nothing (lib/app-tutorials.ts).
+const APPLE_REAL_SQL = "(p.provider <> 'apple' OR p.apple_environment = 'Production')";
+const PAYABLE_SQL = WISE_LIVE && !WISE_SANDBOX ? `${STRIPE_LIVE ? "p.provider <> 'test'" : "p.provider NOT IN ('test','stripe')"} AND ${APPLE_REAL_SQL}` : "1 = 1";
 
 let running = false;
 
@@ -674,7 +678,8 @@ export async function recentPayouts(limit = 50) {
 export type ShareState =
   | { kind: "session" }
   | { kind: "window"; until: string }
-  | { kind: "held"; why: "report" | "dispute" | "checklist" | "refund" }
+  /** apple: bought in the iPhone app, and Apple hasn't paid Blurbule for that month's sales yet (lib/app-tutorials.ts). */
+  | { kind: "held"; why: "report" | "dispute" | "checklist" | "refund" | "apple" }
   | { kind: "held"; why: "fix"; until: string }
   /** problem: they have one, but Wise refused a payout to it or their bank sent one back (accountProblem). */
   | { kind: "account"; problem?: boolean }
@@ -699,7 +704,7 @@ export async function saleStates(expertId: string, limit = 40, paymentId?: strin
     total_cents: number; title: string | null; learner: string; available_at: string | null; on_hold_report: number; on_hold_dispute: number;
     payout_status: Payout["status"] | null; payout_sent_at: string | null; payout_received: number | null; payout_amount: number | null; deducted_cents: number;
     payout_currency: string | null; payout_received_amount: number | null;
-    fix_due_at: string | null; on_hold_checklist: number; payout_error: string | null; refund_owed: number;
+    fix_due_at: string | null; on_hold_checklist: number; payout_error: string | null; refund_owed: number; apple_wait: number;
     /** A live session's look and when it was (the Earnings page's table). */
     live_title: string | null; session_at: string | null;
   }>(
@@ -712,6 +717,7 @@ export async function saleStates(expertId: string, limit = 40, paymentId?: strin
             EXISTS (SELECT 1 FROM disputes d WHERE d.payment_id = p.id AND ${DISPUTE_OPEN_SQL}) AS on_hold_dispute,
             (p.kind = 'live' AND EXISTS (SELECT 1 FROM bookings b WHERE b.id = p.ref_id AND ${AFTER_FORM_MISSING_SQL("b")})) AS on_hold_checklist,
             EXISTS (SELECT 1 FROM refund_retries rr WHERE rr.payment_id = p.id AND rr.done_at IS NULL) AS refund_owed,
+            (p.provider = 'apple' AND p.apple_paid_at IS NULL) AS apple_wait,
             po.status AS payout_status, po.sent_at AS payout_sent_at, po.received_cents AS payout_received, po.amount_cents AS payout_amount,
             po.error AS payout_error, po.currency AS payout_currency, po.received_amount AS payout_received_amount
        FROM payments p JOIN users u ON u.id = p.user_id
@@ -744,6 +750,7 @@ export async function saleStates(expertId: string, limit = 40, paymentId?: strin
     else if (r.on_hold_report) state = r.fix_due_at ? { kind: "held", why: "fix", until: r.fix_due_at } : { kind: "held", why: "report" };
     else if (r.on_hold_dispute) state = { kind: "held", why: "dispute" };
     else if (r.on_hold_checklist) state = { kind: "held", why: "checklist" };
+    else if (r.apple_wait) state = { kind: "held", why: "apple" };
     else if (!r.available_at || r.available_at.startsWith("9999")) state = { kind: "session" };
     else if (r.available_at > now) state = { kind: "window", until: r.available_at };
     else if (!account) state = { kind: "account" };

@@ -1,6 +1,6 @@
 // The numbers behind the live-session rules (see the rules at the top of bookings.ts) and the payment rules. Kept free of
 // imports other than the fee and tax rules, so emails and pages can quote them without pulling in the booking code.
-import { EXPERT_FEE_RATE, LEARNER_FEE_RATE, processingFee, withCardFee } from "./money";
+import { EXPERT_FEE_RATE, LEARNER_FEE_RATE, atNewPrices, processingFee, withCardFee } from "./money";
 import { taxOnFee, type PaidRates } from "./sales-tax";
 
 /**
@@ -36,6 +36,29 @@ export const MOVE_ANSWER_HOURS = 24;
  * charging it costs on top (money.withCardFee).
  */
 export const CANCEL_PERCENT = 20;
+/**
+ * What a learner who cancels more than CUTOFF_HOURS before, or misses a session neither joins, loses besides the card
+ * payment's cost: a share of the artist's price (the user, 2026-12-24: "10% of the artist's price ($3) plus the card
+ * fee"; it was the learner's own platform fee, 10% of the price then too), the same in the app and on the website.
+ */
+export const LEARNER_CANCEL_PERCENT = 10;
+/**
+ * The two learner cancellation fees as learners read them, as shares of the price they see, which has a third added to
+ * the artist's price (money.ts; the user, 2026-12-24: "7.5% of the session's price wording"): 10% of the artist's price is
+ * 7.5% of it, and 20% (CANCEL_PERCENT, within CUTOFF_HOURS) is 15%. Artists read theirs as shares of their own price.
+ */
+export const LEARNER_EARLY_FEE_WORDS = "7.5% of the session’s price";
+export const LEARNER_LATE_FEE_WORDS = "15% of the session’s price";
+/**
+ * A learner's cancellation fees in words for one booking, by the prices it was paid at: a booking paid before 2026-12-24
+ * keeps the rules it was booked under (CANCEL_POLICY_VERSION 2026-12-19b: their 10% platform fee early or when neither
+ * joins, 20% of the price late), which learnerCancelFee and missedByBothRefund still apply to it. With no payment, today's.
+ */
+export function learnerFeeWords(p?: { user_fee_cents: number; price_cents: number } | null) {
+  return !p || atNewPrices(p.user_fee_cents, p.price_cents)
+    ? { early: LEARNER_EARLY_FEE_WORDS, late: LEARNER_LATE_FEE_WORDS, missed: LEARNER_EARLY_FEE_WORDS }
+    : { early: "the 10% platform fee", late: `${CANCEL_PERCENT}% of the session price`, missed: "the platform fee" };
+}
 /** The platform fee each side pays, as a percentage of the price (money.ts): part of a learner's cancellation fee. */
 export const LEARNER_SERVICE_PERCENT = Math.round(LEARNER_FEE_RATE * 100);
 export const ARTIST_SERVICE_PERCENT = Math.round(EXPERT_FEE_RATE * 100);
@@ -77,6 +100,15 @@ const feeOf = (p: Priced, percent: number, serviceCents: number) => {
   return { share, service: serviceCents, card, total, charged: withCardFee(total) };
 };
 /**
+ * What Blurbule keeps of the price when a learner cancels early or neither joins: LEARNER_CANCEL_PERCENT of the artist's
+ * price, never more than what was added to it for the learner (all of it, on a payment made when that was 10%).
+ */
+const learnerKeep = (p: Priced & { user_fee_cents: number }) =>
+  // 7.5% of the price they saw, which LEARNER_EARLY_FEE_WORDS says, to the cent; before 2026-12-24, their 10% platform fee.
+  atNewPrices(p.user_fee_cents, p.price_cents)
+    ? Math.min(p.user_fee_cents, Math.round(((p.price_cents + p.user_fee_cents) * 7.5) / 100))
+    : p.user_fee_cents;
+/**
  * What an artist who cancels more than CUTOFF_HOURS before owes, in cents: the card payment's cost, which Blurbule loses
  * refunding the learner in full. $2.38 on $50, charged as $2.79.
  */
@@ -93,7 +125,7 @@ export const noShowFee = (p: WithFees) => artistLateCancelFee(p);
  * The cancellation fee a learner pays more than CUTOFF_HOURS before, in cents: their 10% platform fee and the card
  * payment's cost, no share of the price (the user, 2026-12-19). $7.38 on $50, as when neither joins (missedByBothRefund).
  */
-export const learnerCancelFee = (p: WithFees) => feeOf(p, 0, p.user_fee_cents);
+export const learnerCancelFee = (p: WithFees) => feeOf(p, 0, learnerKeep(p));
 /** What a learner who cancels more than CUTOFF_HOURS before gets back: everything they paid, less their cancellation fee and the taxes on it. $48.81 of $56.19. */
 export const learnerCancelRefund = (p: WithFees) => backWithTax(p, learnerCancelFee(p).total);
 /**
@@ -111,7 +143,7 @@ export const learnerLateCancelRefund = (p: WithFees) => backWithTax(p, learnerLa
  * nothing. $48.81 of $56.19 on a $50 session.
  */
 export const missedByBothRefund = (p: Priced & { user_fee_cents: number }) =>
-  backWithTax(p, processingFee(p.total_cents) + p.user_fee_cents);
+  backWithTax(p, processingFee(p.total_cents) + learnerKeep(p));
 /**
  * How long after a session starts both people have to join (the user, 2026-12-12: 15 minutes, was 10). An artist who
  * isn't there by then has missed it. A learner who isn't gets the session as a recording (the user, 2026-12-13): the

@@ -1,6 +1,6 @@
 import "server-only";
 import { all, one } from "./db";
-import { formatUsd, processingFee } from "./money";
+import { formatUsd, paidPercent, processingFee } from "./money";
 import { provincialLabel, taxLabel } from "./sales-tax";
 import { artistShareLeft, feeTax, getPayment, type Payment } from "./payments";
 import { party, type Party } from "./case-file";
@@ -90,7 +90,7 @@ async function paidFacts(p: Payment, openProblem: boolean, tz: string): Promise<
   const artistCard = Math.max(0, p.price_cents - p.expert_fee_cents - p.expert_net_cents);
   const rows = [
     { label: "Artist’s price", value: formatUsd(p.price_cents) },
-    { label: "Platform fee added (10%)", value: formatUsd(p.user_fee_cents) },
+    { label: `Added to the artist’s price (${paidPercent(p.user_fee_cents, p.price_cents)}%)`, value: formatUsd(p.user_fee_cents) },
     { label: "Card processing, learner’s half", value: formatUsd(learnerCard) },
     // A registered artist's own GST/HST on their price (option B), and Blurbule's, for a learner in Canada.
     ...(p.tax_artist_cents > 0 ? [{ label: "Artist’s own GST/HST added", value: formatUsd(p.tax_artist_cents) }] : []),
@@ -98,11 +98,11 @@ async function paidFacts(p: Payment, openProblem: boolean, tz: string): Promise<
     // The province's own: QST, PST or RST (sales-tax.PROVINCIAL_TAX), collected by Blurbule for the province.
     ...(p.ptax_cents > 0 && p.tax_province ? [{ label: `${provincialLabel(p.tax_province, p.ptax_name)} added, for the province`, value: formatUsd(p.ptax_cents) }] : []),
     { label: "Learner paid", value: formatUsd(p.total_cents), strong: true },
-    { label: "Platform fee taken off (10%)", value: `−${formatUsd(p.expert_fee_cents)}` },
+    { label: `Platform fee taken off (${paidPercent(p.expert_fee_cents, p.price_cents)}%)`, value: `−${formatUsd(p.expert_fee_cents)}` },
     { label: "Card processing, artist’s half", value: `−${formatUsd(artistCard)}` },
     { label: "Artist’s share", value: formatUsd(p.expert_net_cents), strong: true },
     ...(p.tax_artist_cents > 0 ? [{ label: "Plus their own GST/HST, passed to them", value: formatUsd(p.tax_artist_cents) }] : []),
-    { label: "Blurbule keeps (both platform fees)", value: formatUsd(p.user_fee_cents + p.expert_fee_cents) },
+    { label: "Blurbule keeps (what was added and the platform fee)", value: formatUsd(p.user_fee_cents + p.expert_fee_cents) },
     { label: "Card processing, for Stripe’s fees", value: formatUsd(learnerCard + artistCard) },
   ];
   let artistPay: string;

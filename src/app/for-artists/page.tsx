@@ -125,8 +125,8 @@ const FEES: { what: string; cost: string; note: string }[] = [
   { what: `Your first ${FREE_LOOKS} looks`, cost: "Free", note: "A look you teach both as a tutorial and live counts as 2." },
   {
     what: "Each look after that",
-    cost: `${SPOT_PRICE_WORDS} a month`,
-    note: `Or less in bundles: ${SPOT_BUNDLE_WORDS}. Stop a look’s renewal any time from your Looks page.`,
+    cost: `From ${SPOT_PRICE_WORDS} a month`,
+    note: `Less each in bundles: ${SPOT_BUNDLE_WORDS}. Stop a look’s renewal any time from your Looks page.`,
   },
   {
     what: "Each sale",

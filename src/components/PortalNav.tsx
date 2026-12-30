@@ -38,7 +38,7 @@ export function PortalSideNav({ portal, name }: { portal: Portal; name: string }
       </div>
       <PortalLinks links={portal.main} current={current} />
       <hr className="mx-3 my-3 border-line" />
-      <PortalLinks links={portal.you} current={current} />
+      <PortalLinks links={portal.you} current={current} tour="you" />
       <hr className="mx-3 my-3 border-line" />
       {/* Someone who learns and teaches: the other portal sits just above Log out (the user's placement, 2026-12-11), a
           row like the ones above it with a thin line under it (the user, 2026-12-11). */}
@@ -69,14 +69,15 @@ export function SwitchLink({ link }: { link: PortalLink }) {
   );
 }
 
-export function PortalLinks({ links, current }: { links: PortalLink[]; current: string | undefined }) {
+/** `tour`: the list's name for the learner's first-time tour (SiteTour), which lights it up; each row has its own (PortalLink). */
+export function PortalLinks({ links, current, tour }: { links: PortalLink[]; current: string | undefined; tour?: string }) {
   return (
-    <ul role="list" className="flex flex-col gap-1">
+    <ul role="list" data-tour={tour} className="flex flex-col gap-1">
       {links.map((l) => {
         const Icon = PORTAL_ICONS[l.icon];
         return (
           <li key={l.href}>
-            <Link href={l.href} aria-current={l.href === current ? "page" : undefined} className="portal-link">
+            <Link href={l.href} aria-current={l.href === current ? "page" : undefined} data-tour={l.tour} className="portal-link">
               <Icon className="size-5" />
               <span className="min-w-0 flex-1">{l.label}</span>
               {l.count ? (

@@ -8,7 +8,7 @@ import { chargesGstHst, chargesProvincialTax, receiptTax } from "@/lib/sales-tax
 import { CA_PROVINCES } from "@/lib/tax-text";
 import { countryName, LIVING_COUNTRIES } from "@/lib/countries";
 import { TaxPlaceForm } from "@/components/TaxPlaceForm";
-import { formatUsd } from "@/lib/money";
+import { formatUsd, itemised } from "@/lib/money";
 import { CONFIRM_HOURS, PAYMENT_HOLD_MINUTES, lengthWords } from "@/lib/booking-rules";
 import { Countdown } from "@/components/Countdown";
 import { TestCheckoutForm } from "@/components/TestCheckoutForm";
@@ -129,8 +129,9 @@ async function Checkout({ params }: { params: PageProps<"/checkout/[id]">["param
         );
   // The price, then the fees, a subtotal, the taxes and the total (the owner's notes, 2026-12-16: "subtotal, then taxes,
   // then total"). Taxes wait for the billing address while it's still needed.
-  const fees = p.total_cents - p.tax_cents - p.tax_artist_cents - p.price_cents;
-  const subtotal = p.price_cents + Math.max(0, fees);
+  // What they bought at the price they were shown, then the card processing fee (money.itemised).
+  const lines = itemised(p);
+  const fees = lines.feeCents;
   const taxRows: [string, string][] = [
     // A registered artist's own GST/HST on their price (option B), then Blurbule's on its fees: a line each.
     ...(tax && tax.artistTaxCents > 0 ? [[`${expert.name}’s ${tax.label}`, formatUsd(tax.artistTaxCents)] as [string, string]] : []),
@@ -145,9 +146,9 @@ async function Checkout({ params }: { params: PageProps<"/checkout/[id]">["param
         ["Total", formatUsd(p.total_cents)],
       ]
     : [
-        [what, formatUsd(p.price_cents)],
-        ...(fees > 0 ? [["Platform and processing fees", formatUsd(fees)] as [string, string]] : []),
-        ["Subtotal", formatUsd(subtotal)],
+        [what, formatUsd(lines.itemCents)],
+        ...(fees > 0 ? [[lines.feeLabel, formatUsd(fees)] as [string, string]] : []),
+        ["Subtotal", formatUsd(lines.subtotalCents)],
         ...(askPlace ? [["Taxes", "From your address"] as [string, string]] : taxRows.length ? taxRows : [["Taxes", formatUsd(0)] as [string, string]]),
         [hold ? `Total, charged once ${expert.name} confirms` : "Total", formatUsd(p.total_cents)],
       ];
@@ -194,7 +195,7 @@ async function Checkout({ params }: { params: PageProps<"/checkout/[id]">["param
             </div>
           )}
           <div className="mt-5">
-            {/* Itemised here only (the user, 2026-12-11: "Price, fees, total"); every other page shows the all-in price. */}
+            {/* Itemised here (the user, 2026-12-11: "Price, fees, total"): every other page shows the price, and says the card processing fee and any taxes are added here. */}
             <Receipt label="What you pay" rows={rows} />
           </div>
           {tax && tax.artistTaxCents > 0 ? (

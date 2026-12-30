@@ -3,7 +3,9 @@ import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import {
+  applePaid,
   backLines,
+  boughtInApp,
   costLines,
   formatDay,
   learnerPayments,
@@ -201,7 +203,8 @@ async function Payments({ searchParams }: { searchParams: PageProps<"/payments">
             >
               {payments.map((p) => {
                 const chip = payChip(p);
-                const total = formatUsd(p.total_cents);
+                // Bought in the iPhone app: what Apple charged, in the currency it charged.
+                const total = boughtInApp(p) ? applePaid(p) : formatUsd(p.total_cents);
                 const charged = wasCharged(p);
                 const href = paymentHref(p);
                 const back = backLines(p, tz);
@@ -209,7 +212,7 @@ async function Payments({ searchParams }: { searchParams: PageProps<"/payments">
                   p.kind === "settle"
                     ? "To Blurbule"
                     : p.kind === "video"
-                      ? `Tutorial with ${p.artist}`
+                      ? `Tutorial with ${p.artist}${boughtInApp(p) ? ", in the app" : ""}`
                       : `Live session with ${p.artist}${p.session_starts ? `, ${sessionDay(p.session_starts)}` : ""}`;
                 return (
                   <li key={p.id}>

@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { useActionForm } from "./useActionForm";
 import { readyForSession, sendSessionChecklist, tickTutorialChecklist, type ChecklistState } from "@/app/actions/checklists";
+import { VIDEO_CHECK_WORDS } from "@/lib/look-editor-words";
 import { CHECKLIST_NOTE_MAX, sessionAfterChecklist, tutorialChecklist, type ChecklistItem } from "@/lib/checklist-items";
 
 // The artists' checklists (lib/checklists.ts): their tutorial's video, being ready for a live session, and what they did
@@ -73,12 +74,12 @@ export function TutorialChecklistForm({ lookId, kind }: { lookId: string; kind?:
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-5">
       <fieldset>
-        <legend className="sr-only">Your video</legend>
+        <legend className="sr-only">{VIDEO_CHECK_WORDS.legend}</legend>
         <ChecklistBoxes items={tutorialChecklist(kind)} ticked={ticked} onToggle={toggle} />
       </fieldset>
       <Status state={state} />
       <button className="btn btn-primary self-start" disabled={pending}>
-        {pending ? "Saving…" : "Confirm"}
+        {pending ? VIDEO_CHECK_WORDS.saving : VIDEO_CHECK_WORDS.confirm}
       </button>
     </form>
   );

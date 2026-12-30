@@ -8,7 +8,8 @@ import { artistCard, collectArtistDebt, stripeClient, usableCard } from "./payme
 // cancellation fee, not joining a session, the card fee of a refund that was their fault, a lost dispute. It's charged
 // at once (payments.collectArtistDebt); whatever it doesn't cover comes off their next payouts. Saved with Stripe (a
 // setup checkout on the Payouts page), or with the test card form when Stripe isn't set up. They agree to the charges
-// as they save it (DEBIT_CONSENT_VERSION).
+// as they save it: the website's agreement (DEBIT_CONSENT_VERSION), or on a page the iPhone app opens the app's
+// (DEBIT_CONSENT_APP_VERSION), recorded with the card (the user approved the card agreement proposal, 2026-12-29).
 // ---------------------------------------------------------------------------------------------
 
 export { artistCard, usableCard };
@@ -36,9 +37,10 @@ async function customerFor(expertId: string) {
 
 /**
  * Starts saving a card with Stripe: the secret its form on the Payouts page opens with. Null when Stripe isn't set up
- * (the test card form is used instead).
+ * (the test card form is used instead). `consent`: the version of the agreement they ticked, kept with the checkout
+ * and recorded with the card once Stripe has saved it (finishCardSetup).
  */
-export async function cardSetupSecret(expertId: string, origin: string): Promise<string | null> {
+export async function cardSetupSecret(expertId: string, origin: string, consent: string = DEBIT_CONSENT_VERSION): Promise<string | null> {
   const stripe = stripeClient();
   if (!stripe) return null;
   const session = await stripe.checkout.sessions.create({
@@ -47,12 +49,18 @@ export async function cardSetupSecret(expertId: string, origin: string): Promise
     currency: "usd",
     customer: await customerFor(expertId),
     allowed_payment_method_types: ["card"],
-    metadata: { expert_id: expertId, purpose: "artist_card" },
+    metadata: { expert_id: expertId, purpose: "artist_card", consent },
     setup_intent_data: { metadata: { expert_id: expertId }, description: "Card for what you may owe Blurbule" },
     return_url: `${origin}/studio/payouts/card?session_id={CHECKOUT_SESSION_ID}`,
   });
   return session.client_secret;
 }
+
+/**
+ * The agreement a setup checkout was started with (cardSetupSecret's metadata), a version as lib/legal.ts writes them.
+ * One started before it was kept there (2026-12-29) showed the website's wording of 2026-12-24, the only one then.
+ */
+const consentOf = (v: string | undefined) => (v && /^(app-)?\d{4}-\d{2}-\d{2}[a-z]?$/.test(v) ? v : "2026-12-24");
 
 /** Stripe's setup checkout finished: the card it saved becomes theirs (checked with Stripe, never the redirect alone). */
 export async function finishCardSetup(expertId: string, sessionId: string): Promise<boolean> {
@@ -66,7 +74,7 @@ export async function finishCardSetup(expertId: string, sessionId: string): Prom
   if (!pm || typeof pm === "string" || !pm.card) return false;
   const customer = typeof session.customer === "string" ? session.customer : session.customer?.id;
   if (customer) await stripe.customers.update(customer, { invoice_settings: { default_payment_method: pm.id } }).catch(() => {});
-  await saveCard(expertId, { pm: pm.id, brand: pm.card.brand, last4: pm.card.last4, exp: `${String(pm.card.exp_month).padStart(2, "0")}/${String(pm.card.exp_year).slice(-2)}` });
+  await saveCard(expertId, { pm: pm.id, brand: pm.card.brand, last4: pm.card.last4, exp: `${String(pm.card.exp_month).padStart(2, "0")}/${String(pm.card.exp_year).slice(-2)}` }, consentOf(session.metadata?.consent));
   return true;
 }
 
@@ -106,23 +114,35 @@ export function readTestCard(input: { number: string; exp: string; cvc: string }
   return { brand, last4: number.slice(-4), exp: `${String(month).padStart(2, "0")}/${String(year).slice(-2)}` };
 }
 
-export async function saveTestCard(expertId: string, input: { number: string; exp: string; cvc: string }): Promise<{ ok: true } | { error: string }> {
+export async function saveTestCard(expertId: string, input: { number: string; exp: string; cvc: string }, consent: string = DEBIT_CONSENT_VERSION): Promise<{ ok: true } | { error: string }> {
   if (stripeClient()) return { error: "Cards are saved with Stripe’s form." };
   const card = readTestCard(input);
   if ("error" in card) return card;
-  await saveCard(expertId, { pm: `test_pm_${card.last4}`, ...card });
+  await saveCard(expertId, { pm: `test_pm_${card.last4}`, ...card }, consent);
   return { ok: true };
 }
 
-async function saveCard(expertId: string, c: { pm: string; brand: string; last4: string; exp: string }) {
+async function saveCard(expertId: string, c: { pm: string; brand: string; last4: string; exp: string }, consent: string) {
   const now = nowIso();
   await run(
     `UPDATE expert_profiles SET card_pm_id = ?, card_brand = ?, card_last4 = ?, card_exp = ?, card_saved_at = ?,
             debit_consent_at = ?, debit_consent_version = ?, card_keep_until = NULL WHERE user_id = ?`,
-    c.pm, c.brand, c.last4, c.exp, now, now, DEBIT_CONSENT_VERSION, expertId,
+    c.pm, c.brand, c.last4, c.exp, now, now, consent, expertId,
   );
   // Anything they owe now is charged to it (waited for: work left running after a request may never finish).
   await collectArtistDebt(expertId).catch((err) => console.error(`[artist card] Charging artist ${expertId}'s new card failed.`, err));
+}
+
+/**
+ * They ticked the website's card agreement (lib/legal.ts DEBIT_CONSENT_TEXT) for the card they saved in the iPhone app
+ * under its shorter one, in a form that charges it for look spots or a team check, or before a renewal (the user
+ * approved the card agreement proposal, 2026-12-29: asked once): recorded for that card, as if they had saved it here.
+ */
+export async function agreeFullCard(expertId: string) {
+  await run(
+    "UPDATE expert_profiles SET debit_consent_version = ?, debit_consent_at = ? WHERE user_id = ? AND card_pm_id IS NOT NULL AND debit_consent_version LIKE 'app-%'",
+    DEBIT_CONSENT_VERSION, nowIso(), expertId,
+  );
 }
 
 /**

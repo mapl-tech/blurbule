@@ -1,0 +1,152 @@
+import "server-only";
+import { after } from "next/server";
+import { one, parseJson } from "@/lib/db";
+import { awaitingTaxInfo, getLook, getChapters, getProducts, type Look, type TranscriptLine } from "@/lib/queries";
+import { lookSpan } from "@/lib/look-kinds";
+import { captionsBase, chaptersBase, detailsBase, publishProblems, lookTaken } from "@/lib/studio";
+import { draftOf, noRoomToPublish } from "@/lib/look-spots";
+import { chaptersToCheck } from "@/lib/snapshots";
+import { videoJobState } from "@/lib/video-jobs";
+import { tutorialChecked } from "@/lib/checklists";
+import { verifiedBadgeState } from "@/lib/admin-checklists";
+import { hasBadge } from "@/lib/badge";
+import { verifyStoredProduct, staleProductIds } from "@/lib/affiliate";
+import { videoSource } from "@/lib/files";
+import { confirmedSessions, waitingRequests } from "@/lib/off-sale";
+import { openFixesForLook } from "@/lib/fixes";
+import type { User } from "@/lib/auth";
+
+// A look's editor, worked out once for the site's page (app/studio/looks/[id]) and the iPhone app (api/app/studio/looks/[id]):
+// where the look stands, what each step needs, and what publishing, unpublishing and deleting would do.
+
+/** One step of making a look, as a tab: ticked once it's done as publishing needs it (lib/studio.ts publishProblems). */
+export type LookStep = { id: string; label: string; done: boolean; optional?: boolean };
+
+/** The look's editor, or null when it isn't theirs to edit (not found, someone else's, or deleted). */
+export async function lookEditorOf(user: Pick<User, "id">, id: string, asked?: string | string[]) {
+  const look = await getLook(id);
+  // A look its artist deleted after learners bought or booked it stays for those learners only (lib/look-spots.ts).
+  if (!look || look.expert_id !== user.id || look.deleted_at) return null;
+  const chapters = await getChapters(id);
+  const products = await getProducts(id);
+  const transcript = parseJson<{ video?: string; lines?: TranscriptLine[] } | null>(look.transcript, null);
+  const stored = await videoSource(look.video_file);
+  // Drafts are free (the user, 2026-12-19), so publishing is when it takes a free look or a look spot: last on the list.
+  const noRoom = look.status === "published" ? null : await noRoomToPublish(id);
+  const problems = [...(await publishProblems(id)), ...(noRoom ? [noRoom] : [])];
+  const video = await videoJobState(id);
+  // Bought or booked: each of those learners keeps the look as it was when they paid (lib/snapshots.ts; the user,
+  // 2026-12-15, after Etsy), so the artist hears that changes are for new ones, and keeps it if the artist deletes it.
+  const taken = await lookTaken(id);
+  const bookedLive = taken && !!await one("SELECT 1 FROM bookings WHERE look_id = ? AND status NOT IN ('pending_payment','expired') LIMIT 1", id);
+  const published = look.status === "published";
+  // A draft (lib/look-spots.ts isDraft): free, and one at a time (the user, 2026-12-19), so deleting it is how a new look
+  // starts. Delete draft sits at the top, on every step (the user, 2026-12-19: "theres no option to delete draft"), as well
+  // as at the end of the steps; so does any other look's Delete look (the user, 2026-12-20: "the delete button should be
+  // obvious on this page. shouldn have to get to step 6").
+  const draft = !published && !look.removed_at && !look.held_at && !look.hidden_at && !look.unpaid_at;
+  // On sale only once their tax information is in (the user, 2026-12-15: "tutorials stop selling").
+  const noTax = published && (await awaitingTaxInfo(user.id));
+  // Learners can find and buy it: published, and not off sale for any reason above.
+  const onSale = published && !look.removed_at && !look.held_at && !look.hidden_at && !noTax;
+  // How it's taught (the user, 2026-12-12): the video, its checklist and captions are only for a tutorial.
+  const tutorial = !!look.sell_tutorial;
+  // A new video can go up at any time: learners who bought the tutorial keep the one they bought (the user, 2026-12-17;
+  // lib/snapshots.ts). Its timestamps wait to be saved again for it before learners see them.
+  const checkChapters = tutorial && (await chaptersToCheck(id));
+  // What the video covers, in its guidance: "the look … from bare to finished", whatever its kind (lib/look-kinds.ts).
+  const span = lookSpan(look.kind);
+  // The Verified badge, worked out from learners' checklists exactly as on the look's own page (lib/badge.ts).
+  const badge: "awarded" | "removed" | "not" = !published || !tutorial ? "not" : (await hasBadge(id)) ? "awarded" : (await verifiedBadgeState(look)).state === "removed" ? "removed" : "not";
+  const liveOn = !!await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1", user.id);
+  // Requests waiting for an answer, and sessions confirmed: what unpublishing, or no longer teaching it live, does to them.
+  const [waiting, confirmed] = published || taken ? [await waitingRequests({ lookId: id }), await confirmedSessions({ lookId: id })] : [0, 0];
+  // What deleting it does (Delete draft or Delete look, at the top and at the end of the steps).
+  const deleteQuestion = taken
+    ? `It goes from your studio and your page, and stops counting towards your looks. Learners who ${bookedLive ? "bought or booked" : "bought"} it keep it, ${
+        confirmed ? "sessions already confirmed go ahead, " : ""
+      }${waiting ? "requests waiting for your answer are declined, " : ""}and this can’t be undone.`
+    : "This deletes its photos, video, timestamps, captions and products too, and can’t be undone.";
+  // Unpublished, it would be a draft, and an artist has one at a time (the user, 2026-12-19): another draft goes first.
+  const otherDraft = published ? await draftOf(user.id, id) : undefined;
+  // The checklist for the video as it is now: to publish the look, or for a look on sale since before checklists began.
+  // A look on sale, or off sale until it's fixed, ticks it before each new video instead (VideoUploader).
+  // What our team asked the artist to fix, after a learner's report or their bank's dispute (lib/fixes.ts), and when by.
+  const fixes = await openFixesForLook(id, user.id);
+  const toFix = fixes.some((f) => !f.ready_at);
+  const askTick = !!look.video_file && !video.processing && !look.held_at && !look.removed_at && !await tutorialChecked(id, look.video_file);
+  const tickFirst: "held" | "published" | null = look.removed_at ? null : look.held_at ? "held" : published ? "published" : null;
+
+  // Links the store blocked earlier are re-checked in the background (at most every 6 hours).
+  const stale = await staleProductIds(id);
+  if (stale.length) after(async () => { for (const pid of stale) await verifyStoredProduct(pid); });
+
+  // The steps, as tabs (the user, 2026-12-18: "follow a tab style so each number is one tab with a progress bar"), each
+  // ticked once it's done as publishing needs it (lib/studio.ts publishProblems). Captions are optional.
+  const steps: LookStep[] = [
+    {
+      id: "details",
+      label: "Details",
+      done:
+        look.title !== "Untitled look" &&
+        (tutorial || !!look.sell_live) &&
+        (!tutorial || look.price_cents > 0) &&
+        (!look.sell_live || (!!look.live_minutes && !!look.live_price_cents)),
+    },
+    { id: "photos", label: "Photos", done: !!look.photo_before && !!look.photo_front },
+    ...(tutorial
+      ? [
+          { id: "video", label: "Video", done: !!look.video_file && !video.processing && !askTick && !checkChapters },
+          { id: "captions", label: "Captions", optional: true, done: !!transcript?.lines?.length && transcript.video === look.video_file },
+        ]
+      : []),
+    { id: "products", label: "Products", done: products.length > 0 },
+    { id: "publish", label: "Publish", done: published },
+  ];
+  // The step asked for, or the one that needs them: a published look's video when it waits on them, a draft's first
+  // step not done yet.
+  const firstStep =
+    typeof asked === "string" && steps.some((s) => s.id === asked)
+      ? asked
+      : published
+        ? tutorial && (askTick || checkChapters || toFix)
+          ? "video"
+          : "details"
+        : (steps.find((s) => !s.done && !s.optional)?.id ?? "publish");
+
+  return {
+    look: look as Look, chapters, products, transcript, stored, problems, video, taken, bookedLive, published, draft, noTax, onSale, tutorial,
+    checkChapters, span, badge, liveOn, waiting, confirmed, deleteQuestion, otherDraft, fixes, toFix, askTick, tickFirst, steps, firstStep,
+    // What each part is as this editor opens it, sent back with its save (lib/studio.ts detailsBase).
+    bases: { details: detailsBase(look), chapters: chaptersBase(look.video_file, chapters), captions: captionsBase(look) },
+  };
+}
+
+/** Where the look stands, in its chip and the line beside it, as at the top of its editor. */
+export function lookStanding(e: Pick<NonNullable<Awaited<ReturnType<typeof lookEditorOf>>>, "look" | "published" | "noTax">) {
+  const { look, published, noTax } = e;
+  const trouble = !!(look.removed_at || look.held_at || look.hidden_at || look.unpaid_at);
+  const chip = look.removed_at
+    ? "Taken down"
+    : look.held_at
+      ? "Off sale until fixed"
+      : look.hidden_at
+        ? "Hidden by our team"
+        : look.unpaid_at
+          ? "Hidden until paid"
+          : published
+            ? "Published"
+            : "Draft";
+  const line = look.removed_at || look.held_at
+    ? "Learners can’t find or buy this look."
+    : look.hidden_at
+      ? "Learners can’t find or buy this look until our team shows it again."
+      : look.unpaid_at
+        ? "Learners can’t find or buy this look until your look spots are paid for."
+        : noTax
+          ? "Learners can’t find or buy this look until you add your tax information."
+          : published
+            ? "Learners can find and buy this look."
+            : "Only you can see this look until you publish it.";
+  return { chip, line, trouble, strong: !trouble && published };
+}

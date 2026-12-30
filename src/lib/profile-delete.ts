@@ -13,7 +13,9 @@ import { timeUp } from "./job-runs";
 import { forgetSnapshots } from "./snapshots";
 import { closeChecks } from "./look-checks";
 import { forgetLearnerCards } from "./learner-cards";
+import { appleLinkOf, revokeApple } from "./apple";
 import { CONTACT_EMAIL } from "./contact";
+import { appPlanOf } from "./app-spot-room";
 
 // Deleting a profile (the user, 2026-12-12): someone who learns and teaches can delete either profile and keep the other,
 // or delete the whole account; someone with one profile deletes the whole account. Never while something is unsettled
@@ -49,7 +51,25 @@ export function deleteChoices(user: { learns: boolean; teaches: boolean; role: s
 }
 
 /** What a choice deletes, in the words the Account page and the confirm page (app/confirm) show. */
-export function deleteWords(user: { learns: boolean; teaches: boolean; role: string }, choice: DeleteChoice): { title: string; detail: string } {
+/** Said when their look spots are an App Store subscription that renews: deleting doesn't stop Apple charging for it. */
+const APP_ROOM_RENEWS =
+  "Your look spots are an App Store subscription: deleting doesn’t cancel it, so cancel it in your Apple subscriptions first, or Apple keeps charging you for it.";
+
+/** Their look spots are an App Store subscription that renews (lib/app-spots.ts), for deleteWords. */
+export async function appRoomRenews(userId: string): Promise<boolean> {
+  return !!(await appPlanOf(userId))?.auto_renew;
+}
+
+/**
+ * What deleting each choice deletes, in their words. `appRenews`: their look spots are an App Store subscription that
+ * renews (appRoomRenews), which deleting the artist side doesn't cancel.
+ */
+export function deleteWords(user: { learns: boolean; teaches: boolean; role: string }, choice: DeleteChoice, appRenews = false): { title: string; detail: string } {
+  const words = wordsFor(user, choice);
+  return appRenews && choice !== "learner" && user.teaches ? { ...words, detail: `${words.detail} ${APP_ROOM_RENEWS}` } : words;
+}
+
+function wordsFor(user: { learns: boolean; teaches: boolean; role: string }, choice: DeleteChoice): { title: string; detail: string } {
   const both = deleteChoices(user).length > 1;
   return choice === "learner"
     ? { title: "My learner profile", detail: "The tutorials you’ve unlocked, recordings of the sessions you took, your saved artists, your favourite looks, your saved cards and your matches. Your artist profile stays as it is, with your face photo." }
@@ -365,6 +385,10 @@ export async function deleteProfile(userId: string, choice: DeleteChoice) {
     await refundArtistCredit(userId).catch((err) => console.error(`[profile delete] Couldn't refund artist ${userId}'s credit.`, err));
   }
   const now = nowIso();
+  // Their Apple connection, if they signed in with Apple in the app or on the website, is ended at Apple too, as Apple
+  // asks (lib/apple.ts): its token is read here, before their sign-ins go, and Apple is told once the account is gone.
+  const appleLink = choice === "account" ? await appleLinkOf(userId) : null;
+  const appleToken = appleLink?.refresh_token ?? null;
   const files = await tx(async () => {
     if (choice === "learner") {
       const f = await removeLearnerSide(userId);
@@ -393,7 +417,12 @@ export async function deleteProfile(userId: string, choice: DeleteChoice) {
     await run("DELETE FROM email_tokens WHERE user_id = ?", userId);
     await run("DELETE FROM confirmations WHERE user_id = ?", userId);
     await run("DELETE FROM sessions WHERE user_id = ?", userId);
-    // Their Google sign-in goes too: signing in with that Google account again starts a new account.
+    // A sign-in the iPhone app hadn't collected yet (lib/google.ts, "The iPhone app").
+    await run("DELETE FROM app_sign_ins WHERE user_id = ?", userId);
+    // A one-time code for a site page the app was opening (lib/app-web.ts).
+    await run("DELETE FROM app_web_links WHERE user_id = ?", userId);
+    // Their Google and Apple sign-ins go too: signing in with that Google account or Apple Account again starts a new
+    // account.
     await run("DELETE FROM sign_in_links WHERE user_id = ?", userId);
     await run("DELETE FROM oauth_states WHERE user_id = ?", userId);
     await run("DELETE FROM contact_messages WHERE user_id = ?", userId);
@@ -415,6 +444,7 @@ export async function deleteProfile(userId: string, choice: DeleteChoice) {
   });
   // The face photo both profiles share stays while the profile they kept uses it.
   await deleteUnlessFacePhoto(files);
+  if (appleToken) await revokeApple(appleToken, userId, appleLink?.refresh_client);
   // Cards they saved for checkout go from Stripe too: their Stripe customer is deleted. If Stripe can't be reached, the
   // scheduled jobs try again (forgetLeftLearnerCards).
   if (choice === "learner" || (choice === "account" && user.learns)) {

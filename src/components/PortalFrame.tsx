@@ -1,12 +1,19 @@
 import { Suspense, type ReactNode } from "react";
-import { currentSide, getCurrentUser } from "@/lib/auth";
+import { currentSide, getCurrentUser, openedByApp } from "@/lib/auth";
 import { getPortal } from "@/lib/portal";
 import type { Side } from "@/lib/sides";
 import { PortalSideNav } from "@/components/PortalNav";
 import { ConfirmEmailNote } from "@/components/ConfirmEmailNote";
 import { PaymentIssues } from "@/components/PaymentNote";
 import { paymentIssues } from "@/lib/payment-issues";
+import { appCardWords } from "@/lib/card-words";
 import { PageSide } from "@/components/useSide";
+
+/** The artist's payment notes; in a page the iPhone app opened, the card is said to pay only for what's owed there. */
+async function artistIssues(userId: string) {
+  const [issues, inApp] = await Promise.all([paymentIssues(userId), openedByApp()]);
+  return inApp ? issues.map((i) => ({ ...i, body: appCardWords(i.body) })) : issues;
+}
 
 /**
  * A portal page: from 1024px the portal's side menu sits beside the page; below that the page has the whole width and
@@ -42,8 +49,9 @@ async function Frame({ children, side }: { children: ReactNode; side?: Side | Pr
       <div className="portal-main">
         {!user.email_verified_at && <ConfirmEmailNote email={user.email} artist={current === "artist"} />}
         {/* Payment details that need them (a payout sent back, a card declined or expiring), until they're fixed: each
-            Artist portal page shows them under its own title (PaymentNote). */}
-        <PaymentIssues issues={current === "artist" && user.teaches ? await paymentIssues(user.id) : []}>{children}</PaymentIssues>
+            Artist portal page shows them under its own title (PaymentNote). In a page the iPhone app opened, in the
+            app's words for the card, as the Payouts page says it (lib/card-words.ts appCardWords). */}
+        <PaymentIssues issues={current === "artist" && user.teaches ? await artistIssues(user.id) : []}>{children}</PaymentIssues>
       </div>
     </div>
   );

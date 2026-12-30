@@ -16,6 +16,7 @@ import {
   MOVE_ANSWER_HOURS,
   REPORT_HOURS,
   CANCEL_PERCENT,
+  learnerFeeWords,
   artistCancelFee,
   artistLateCancelFee,
   noShowFee,
@@ -179,6 +180,10 @@ function feeWords(
  * page, which reads the booking as it is now: so the move notices never name the time that was given up, and a new time
  * is named only while it waits for an answer.
  */
+/** What's kept when neither joins, in words, by the prices the session was paid at (booking-rules.learnerFeeWords). */
+const missedWords = (b: { price_cents?: number | null; user_fee_cents?: number | null }) =>
+  learnerFeeWords(b.price_cents && b.user_fee_cents != null ? { price_cents: b.price_cents, user_fee_cents: b.user_fee_cents } : null).missed;
+
 export function bookingNoticeText(
   kind: BookingNotice,
   b: {
@@ -191,6 +196,8 @@ export function bookingNoticeText(
     said_not_free?: boolean | number | null;
     /** The session's price, what the learner paid and the artist's platform fee, when known: an artist's fee is then named in dollars. */
     price_cents?: number | null; total_cents?: number | null; expert_fee_cents?: number | null;
+    /** What was added to the price for the learner: the learner's fees are named by the prices it was paid at. */
+    user_fee_cents?: number | null;
     /** When the artist joined: a session marked as if neither joined, though they did, had nothing recorded (bookings.notRecorded). */
     expert_joined_at?: string | null;
     /** When the learner asked for a recording within CUTOFF_HOURS: it was to go ahead as one for them (bookings.cantMakeIt). */
@@ -308,7 +315,7 @@ export function bookingNoticeText(
             }
           : {
               title: `Your session with ${other} wasn’t recorded`,
-              body: `${b.learner_away_at ? "You couldn’t make it" : "You didn’t join"}, and nothing was recorded for you, so it counts as neither of you joining. What you paid is coming back to your card, less the platform fee, the card processing fee and any applicable taxes on them.`,
+              body: `${b.learner_away_at ? "You couldn’t make it" : "You didn’t join"}, and nothing was recorded for you, so it counts as neither of you joining. What you paid is coming back to your card, less ${missedWords(b)}, the card processing fee and any applicable taxes on them.`,
             };
       }
       // Neither joined: the learner gets back what they paid less our costs; nothing happens to the artist. Only the
@@ -321,7 +328,7 @@ export function bookingNoticeText(
             }
           : {
               title: `Neither of you joined your session with ${other}`,
-              body: "It didn’t go ahead. What you paid is coming back to your card, less the platform fee, the card processing fee and any applicable taxes on them.",
+              body: `It didn’t go ahead. What you paid is coming back to your card, less ${missedWords(b)}, the card processing fee and any applicable taxes on them.`,
             };
       }
       // The artist didn't join: the learner gets everything back.
@@ -383,12 +390,12 @@ export async function notifyBooking(kind: BookingNotice, bookingId: string, toUs
   const b = await one<{
     starts_at: string; minutes: number; status: string; expert_id: string; user_id: string; move_asked_at: string | null; free_times_at: string | null;
     proposed_starts_at: string | null; look_title: string | null; declined_reason: string | null; said_not_free: number;
-    price_cents: number | null; total_cents: number | null; expert_fee_cents: number | null; fee_tax_cents: number | null; fee_tax_province: string | null;
+    price_cents: number | null; total_cents: number | null; expert_fee_cents: number | null; user_fee_cents: number | null; fee_tax_cents: number | null; fee_tax_province: string | null;
     expert_joined_at: string | null; learner_away_at: string | null; payment_id: string | null;
   }>(
     `SELECT b.starts_at, b.minutes, b.status, b.expert_id, b.user_id, b.move_asked_at, b.free_times_at, b.proposed_starts_at, b.declined_reason, b.expert_joined_at, b.learner_away_at, b.payment_id,
             COALESCE((SELECT s.title FROM look_snapshots s WHERE s.id = b.snapshot_id), (SELECT l.title FROM looks l WHERE l.id = b.look_id)) AS look_title, ${SAID_NOT_FREE_SQL("b")} AS said_not_free,
-            p.price_cents, p.total_cents, p.expert_fee_cents, ${FEE_TAX_SQL("b")} AS fee_tax_cents, ${FEE_TAX_PROVINCE_SQL("b")} AS fee_tax_province
+            p.price_cents, p.total_cents, p.expert_fee_cents, p.user_fee_cents, ${FEE_TAX_SQL("b")} AS fee_tax_cents, ${FEE_TAX_PROVINCE_SQL("b")} AS fee_tax_province
        FROM bookings b LEFT JOIN payments p ON p.id = b.payment_id WHERE b.id = ?`,
     bookingId,
   );

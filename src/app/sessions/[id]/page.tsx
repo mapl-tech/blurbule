@@ -40,9 +40,9 @@ import {
 } from "@/lib/bookings";
 import { feeKeys, getPayment, settleCharge } from "@/lib/payments";
 import { orderNumber } from "@/lib/order-number";
-import { EXPERT_FEE_RATE, formatUsd, withCardFee } from "@/lib/money";
+import { formatUsd, paidPercent, withCardFee } from "@/lib/money";
 import { provincialLabel, taxLabel } from "@/lib/sales-tax";
-import { CANCEL_PERCENT, LEARNER_SERVICE_PERCENT, REPORT_HOURS, lengthWords } from "@/lib/booking-rules";
+import { CANCEL_PERCENT, REPORT_HOURS, learnerFeeWords, lengthWords } from "@/lib/booking-rules";
 import { shareState } from "@/lib/payouts";
 import { shareWords } from "@/lib/share-words";
 import { canReport, reportDeadline, reportFor } from "@/lib/problem-reports";
@@ -106,6 +106,8 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
   const viewer = isExpert ? "artist" : user.id === b.user_id ? "learner" : "other";
   const other = (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", isExpert ? b.user_id : b.expert_id))!;
   const payment = b.payment_id ? await getPayment(b.payment_id) : undefined;
+  // The learner's fees in words, by the prices this session was paid at (booking-rules.learnerFeeWords).
+  const fw = learnerFeeWords(payment);
   const when = (iso: string) => formatWhen(iso, user.timezone);
   // What the artist keeps from it, from the ledger: their share, less anything taken back (a refund, or the part they
   // aren't paid when the learner didn't join). Before it's paid the ledger has nothing yet: their share as it stands.
@@ -602,8 +604,8 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
               {isExpert
                 ? `You both have ${JOIN_GRACE_MINUTES} minutes from the start to join. If you’re not there and ${other.name} is, ${other.name} gets everything back, you owe the no-show fee, and learners can’t see you until our team has looked into it. If ${other.name} isn’t, record the look for them (press Start recording in the session room), and you’re paid in full. If nothing is recorded, you aren’t paid, and you aren’t charged a fee.`
                 : viewer === "learner"
-                  ? `You both have ${JOIN_GRACE_MINUTES} minutes from the start to join. If you’re not there, the session goes ahead as a recording for you, with no refund. If nothing is recorded, you get back what you paid, less the platform fee, the card processing fee and any applicable taxes on them.`
-                  : `Both have ${JOIN_GRACE_MINUTES} minutes from the start to join. A learner who isn’t there gets it as a recording. If nothing is recorded, the learner gets back what they paid less their platform fee, the card processing fee and any applicable taxes on them, and the artist isn’t paid or charged.`}{" "}
+                  ? `You both have ${JOIN_GRACE_MINUTES} minutes from the start to join. If you’re not there, the session goes ahead as a recording for you, with no refund. If nothing is recorded, you get back what you paid, less ${fw.missed}, the card processing fee and any applicable taxes on them.`
+                  : `Both have ${JOIN_GRACE_MINUTES} minutes from the start to join. A learner who isn’t there gets it as a recording. If nothing is recorded, the learner gets back what they paid less ${fw.missed}, the card processing fee and any applicable taxes on them, and the artist isn’t paid or charged.`}{" "}
               {isExpert
                 ? "You start and stop the recording in the session room, with both people’s consent, and the learner keeps the replay."
                 : viewer === "learner"
@@ -729,15 +731,15 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
             <p className="max-w-[36rem] text-body text-ink-2">
               {notRecorded(b)
                 ? viewer === "learner"
-                  ? `${away ? "You couldn’t make it" : "You didn’t join"}, and no recording of the session was saved for you, so it counts as neither of you joining. What you paid is coming back to your card, less the platform fee, the card processing fee and any applicable taxes on them: see Payment below.`
+                  ? `${away ? "You couldn’t make it" : "You didn’t join"}, and no recording of the session was saved for you, so it counts as neither of you joining. What you paid is coming back to your card, less ${fw.missed}, the card processing fee and any applicable taxes on them: see Payment below.`
                   : isExpert
                     ? `${other.name} ${away ? "couldn’t make it" : "didn’t join"}, and no recording of the session was saved, so you won’t be paid for it, and you won’t be charged a fee.`
-                    : `The learner ${away ? "couldn’t make it" : "didn’t join"}, and no recording was saved, so it counts as neither joining. The learner was refunded, less their platform fee, the card processing fee and any applicable taxes on them, and the artist wasn’t paid or charged.`
+                    : `The learner ${away ? "couldn’t make it" : "didn’t join"}, and no recording was saved, so it counts as neither joining. The learner was refunded, less ${fw.missed}, the card processing fee and any applicable taxes on them, and the artist wasn’t paid or charged.`
                 : viewer === "learner"
-                  ? "The session didn’t go ahead. What you paid is coming back to your card, less the platform fee, the card processing fee and any applicable taxes on them: see Payment below."
+                  ? `The session didn’t go ahead. What you paid is coming back to your card, less ${fw.missed}, the card processing fee and any applicable taxes on them: see Payment below.`
                   : isExpert
                     ? "The session didn’t go ahead, so you won’t be paid for it, and you won’t be charged a fee."
-                    : "The session didn’t go ahead. The learner was refunded, less their platform fee, the card processing fee and any applicable taxes on them, and the artist wasn’t charged."}
+                    : `The session didn’t go ahead. The learner was refunded, less ${fw.missed}, the card processing fee and any applicable taxes on them, and the artist wasn’t charged.`}
             </p>
             {viewer === "learner" && (
               <Link href={await bookAgainHref(b.id, b.expert_id)} className="btn btn-primary self-start">
@@ -797,7 +799,7 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                       </div>
                     )}
                     <div>
-                      <dt>Platform fee, {Math.round(EXPERT_FEE_RATE * 100)}%</dt>
+                      <dt>Platform fee, {paidPercent(payment.expert_fee_cents, payment.price_cents)}%</dt>
                       <dd>−{formatUsd(payment.expert_fee_cents)}</dd>
                     </div>
                     {/* Your half of payment processing: what's left once the fee is off (none on payments made before it was shared). */}
@@ -919,7 +921,7 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                     : payment.status === "refunded"
                       ? `Refunded in full: ${formatUsd(payment.total_cents)}.`
                       : autoRefund && b.status === "no_show_both"
-                        ? `Refunded: ${formatUsd(payment.refunded_cents)}, what ${viewer === "learner" ? "you" : "the learner"} paid less the platform fee, the card processing fee and any applicable taxes on them.`
+                        ? `Refunded: ${formatUsd(payment.refunded_cents)}, what ${viewer === "learner" ? "you" : "the learner"} paid less ${fw.missed}, the card processing fee and any applicable taxes on them.`
                         : autoRefund
                         ? `Refunded: ${formatUsd(payment.refunded_cents)}, what ${viewer === "learner" ? "you" : "the learner"} paid less the ${b.status === "cancelled_by_user_late" ? "late " : ""}cancellation fee.`
                         : `Refunded: ${formatUsd(payment.refunded_cents)}.`}
@@ -1017,15 +1019,15 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                 <ul role="list" className="mt-4 mb-5 flex max-w-[36rem] flex-col gap-2 text-small text-ink-2">
                   <li>
                     <span className="font-semibold text-ink">Until {cutoff}:</span>{" "}
-                    {canReschedule(b) ? "move it to another time once, for free, or cancel it" : "cancel it"} and get back what you paid, less
-                    the {LEARNER_SERVICE_PERCENT}% platform fee, the card processing fee and any applicable taxes on them.
+                    {canReschedule(b) ? "move it to another time once, for free, or cancel it" : "cancel it"} and get back what you paid, less{" "}
+                    {fw.early}, the card processing fee and any applicable taxes on them.
                   </li>
                   <li>
                     <span className="font-semibold text-ink">After that:</span> it can’t be moved. You can have {other.name} record it for
-                    you to watch whenever you like, with no refund, or cancel and get back what you paid, less {CANCEL_PERCENT}% of the
-                    session price, the card processing fee and any applicable taxes on them.
+                    you to watch whenever you like, with no refund, or cancel and get back what you paid, less{" "}
+                    {fw.late}, the card processing fee and any applicable taxes on them.
                     If you don’t join within {JOIN_GRACE_MINUTES} minutes of the start, {other.name} records it for you, with no refund.
-                    If nothing is recorded, you get back what you paid, less the platform fee, the card processing fee and any applicable taxes on them.
+                    If nothing is recorded, you get back what you paid, less {fw.missed}, the card processing fee and any applicable taxes on them.
                   </li>
                 </ul>
                 <div className="flex flex-wrap items-start gap-3">
@@ -1052,13 +1054,13 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                     for you to watch whenever you like. There’s no refund.
                   </li>
                   <li>
-                    <span className="font-semibold text-ink">Cancel it:</span> get back what you paid, less {CANCEL_PERCENT}% of the session
-                    price, the card processing fee and any applicable taxes on them.
+                    <span className="font-semibold text-ink">Cancel it:</span> get back what you paid, less {fw.late}, the card
+                    processing fee and any applicable taxes on them.
                   </li>
                   <li>
                     <span className="font-semibold text-ink">If you don’t join</span> within {JOIN_GRACE_MINUTES} minutes of the start,{" "}
-                    {other.name} records it for you, with no refund. If nothing is recorded, you get back what you paid, less the
-                    platform fee, the card processing fee and any applicable taxes on them.
+                    {other.name} records it for you, with no refund. If nothing is recorded, you get back what you paid, less{" "}
+                    {fw.missed}, the card processing fee and any applicable taxes on them.
                   </li>
                 </ul>
                 <div className="flex flex-wrap items-start gap-3">

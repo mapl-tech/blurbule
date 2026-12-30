@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { all } from "@/lib/db";
+import { LIVE_LOOKS, NO_LIVE_LENGTH, liveLooksOf } from "@/lib/live-looks";
 import { formatUsd } from "@/lib/money";
 import { lengthWords } from "@/lib/booking-rules";
 import { firstName } from "@/lib/names";
@@ -16,24 +16,16 @@ import { LookStatusTags, LookStatusWords } from "@/components/LookStatusTags";
  * on phones, with the same tag on the photo's corner (LookStatusTags.tsx).
  */
 export async function LiveLooks({ artistId, artistName, tz, className = "" }: { artistId: string; artistName: string; tz: string; className?: string }) {
-  const looks = await all<{
-    id: string; title: string; status: string; held_at: string | null; hidden_at: string | null; unpaid_at: string | null;
-    renew_off_until: string | null; live_minutes: number | null; live_price_cents: number | null; photo_front: string | null;
-  }>(
-    `SELECT id, title, status, held_at, hidden_at, unpaid_at, renew_off_until, live_minutes, live_price_cents, photo_front FROM looks
-      WHERE expert_id = ? AND sell_live = 1 AND removed_at IS NULL AND left_at IS NULL AND deleted_at IS NULL
-      ORDER BY status = 'published' DESC, live_price_cents`,
-    artistId,
-  );
+  const looks = await liveLooksOf(artistId);
   const you = firstName(artistName);
   return (
     <section className={className} aria-labelledby="looks-h">
       <h2 id="looks-h" className="display display-4 text-ink">
-        Looks you teach live
+        {LIVE_LOOKS.title}
       </h2>
       {looks.length ? (
         <>
-          <p className="mt-2 max-w-[40rem] text-small text-ink-2">Each has its own length and price. Open a look to change them.</p>
+          <p className="mt-2 max-w-[40rem] text-small text-ink-2">{LIVE_LOOKS.intro}</p>
           {/* Each look's finished photo up top (its before photo is the artist's bare face, the same on every card); the
               whole card opens the look, and lifts a little when pointed at (globals.css .lift-card). */}
           <ul role="list" className="mt-6 grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3 lg:gap-6">
@@ -49,7 +41,7 @@ export async function LiveLooks({ artistId, artistName, tz, className = "" }: { 
                   </h3>
                   <LookStatusWords look={{ ...l, removed_at: null }} tz={tz} />
                   <p className="mt-1.5 text-small text-ink-2 tabular-nums">
-                    {l.live_minutes && l.live_price_cents ? `${lengthWords(l.live_minutes)}, ${formatUsd(l.live_price_cents)}` : "Length and price not set yet"}
+                    {l.live_minutes && l.live_price_cents ? `${lengthWords(l.live_minutes)}, ${formatUsd(l.live_price_cents)}` : NO_LIVE_LENGTH}
                   </p>
                 </Link>
               </li>
@@ -58,11 +50,11 @@ export async function LiveLooks({ artistId, artistName, tz, className = "" }: { 
         </>
       ) : (
         <p className="mt-3 max-w-[40rem] text-ink-2">
-          None yet. Open a look, tick <span className="font-semibold text-ink">Live session</span> and set its length and price.
+          {LIVE_LOOKS.none.before}<span className="font-semibold text-ink">{LIVE_LOOKS.none.strong}</span>{LIVE_LOOKS.none.after}
         </p>
       )}
       <Link href="/studio/looks" className="btn btn-secondary btn-sm mt-8">
-        All your looks
+        {LIVE_LOOKS.button}
       </Link>
     </section>
   );

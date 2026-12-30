@@ -1,13 +1,14 @@
+import { createHash } from "node:crypto";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
-import { requireUser } from "@/lib/auth";
+import { openedByApp, requireUser } from "@/lib/auth";
 import { parseJson } from "@/lib/db";
 import { allArtists, deckLooks, getFaceProfile, getPicks, shortlist, toMatchProfile, STYLE_TAGS } from "@/lib/queries";
 import { knownUndertone, lidPhrase, shadesName, toShades, type PartialFeatureSet } from "@/lib/face";
 import { formatUsd } from "@/lib/money";
 import { cap } from "@/lib/text";
-import { allInCents } from "@/components/ui";
+import { tutorialPriceCents } from "@/components/ui";
 import { DeckCard } from "@/components/DeckCard";
 import { SwipeDeck } from "@/components/SwipeDeck";
 import { Dropdown } from "@/components/Dropdown";
@@ -15,6 +16,7 @@ import { Bell, Bookmark } from "@/components/icons";
 import { PushToggle } from "@/components/PushToggle";
 import { vapidKeys } from "@/lib/notifications";
 import { livePosts } from "@/lib/blog";
+import { SiteTour } from "@/components/SiteTour";
 
 const PRICE_CAPS = [15, 25, 40, 60];
 
@@ -96,6 +98,9 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
   const user = await requireUser(["learner"], path);
   const profile = await getFaceProfile(user.id, "learner");
   if (!profile) redirect("/start");
+  // The first-time tour (SiteTour), on the matches, in a browser of the learner's own: a page the app opened has the
+  // app's tour. "Seen it" is kept under a fingerprint of the account, never the account itself.
+  const tourKey = mode === "matches" && !(await openedByApp()) ? createHash("sha256").update(`tour:${user.id}`).digest("hex").slice(0, 16) : null;
   const sp = await searchParams;
   const f: Filters = {
     style: typeof sp.style === "string" && STYLE_TAGS.includes(sp.style) ? sp.style : "",
@@ -113,7 +118,7 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
     (m) =>
       (!f.style || m.specialties.includes(f.style)) &&
       (!f.live || m.live_enabled) &&
-      (Number.isNaN(f.maxPrice) || (m.min_price !== null && allInCents(m.min_price) <= f.maxPrice * 100)),
+      (Number.isNaN(f.maxPrice) || (m.min_price !== null && tutorialPriceCents(m.min_price) <= f.maxPrice * 100)),
   );
   // Each card's full looks, the starred one first, to tap through on the card (DeckLooks).
   const looks = await deckLooks(deck.map((m) => m.id));
@@ -245,7 +250,7 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
           )}
         </header>
 
-        <section aria-label={mode === "all" ? "All artists, one at a time" : "Your matches, one at a time"} className="mt-5 [grid-area:deck] lg:mt-0">
+        <section aria-label={mode === "all" ? "All artists, one at a time" : "Your matches, one at a time"} data-tour="deck" className="mt-5 [grid-area:deck] lg:mt-0">
           <SwipeDeck
             key={`${f.style}|${f.maxPrice}|${f.live}`}
             end={end}
@@ -292,6 +297,7 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
           )}
         </div>
       </div>
+      {tourKey && <SiteTour seenKey={tourKey} />}
     </div>
   );
 }

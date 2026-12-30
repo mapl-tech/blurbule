@@ -1,12 +1,40 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { all, one, parseJson, run } from "./db";
 
 import { BIO_MIN } from "./profile-limits";
 import { tutorialChecked } from "./checklists";
 import { CHAPTERS_PROBLEM, CHECKLIST_PROBLEM } from "./checklist-items";
 import { CARD_WORKS } from "./card-sql";
+import { CARD_CHARGED } from "./card-words";
 import { chaptersToCheck } from "./snapshots";
 export { BIO_MIN };
+
+/*
+ * What part of a look an editor opened, as one short code (2026-12-30). The website's editor and the iPhone app's change
+ * the same look, and each sends back the whole part it shows: the details, the steps' timestamps or the captions. A
+ * screen left open while the other saved would put back what it opened with, unseen (the timestamps or captions onto a
+ * video that replaced the one they were made for). Each save carries the code of what its screen opened, and is refused
+ * once that part has changed since (saveLookDetails, saveChapters, saveTranscript).
+ */
+const codeOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
+
+type DetailsPart = { title: string; kind: string; difficulty: string; style_tags: string | null; sell_tutorial: number | boolean | null; sell_live: number | boolean | null; price_cents: number | null; live_minutes: number | null; live_price_cents: number | null };
+/** The details form's part (its name, what it covers, difficulty, style tags, how it's taught and the prices). */
+export const detailsBase = (l: DetailsPart) =>
+  codeOf(["details", l.title, l.kind, l.difficulty, l.style_tags ?? "[]", !!l.sell_tutorial, !!l.sell_live, l.price_cents == null ? null : Number(l.price_cents), l.live_minutes == null ? null : Number(l.live_minutes), l.live_price_cents == null ? null : Number(l.live_price_cents)]);
+/** The steps' timestamps, with the video they're for. */
+export const chaptersBase = (videoFile: string | null, chapters: readonly { start_sec: number; title: string }[]) =>
+  codeOf(["chapters", videoFile, [...chapters].map((c) => [Number(c.start_sec), c.title]).sort((a, b) => (a[0] as number) - (b[0] as number))]);
+/** The captions, with the video they're for. */
+export const captionsBase = (l: { video_file: string | null; transcript: string | null }) => codeOf(["captions", l.video_file, l.transcript ?? null]);
+/** Why a save from a screen opened before another change wasn't kept: the website's words (the app says its own). */
+export const STALE_SAVE = "This look was changed in the app or another tab since you opened it, so this wasn’t saved. Reload the page to see the latest, then try again.";
+/** A base sent with a save, if any: older pages and forms send none, and save as before. */
+export const sentBase = (formData?: FormData) => {
+  const b = formData?.get("base");
+  return typeof b === "string" && /^[0-9a-f]{16}$/.test(b) ? b : null;
+};
 
 /**
  * Whether an artist has filled in their profile: the years, styles and bio learners see on their page. The profile form
@@ -116,7 +144,7 @@ export async function publishProblems(lookId: string): Promise<string[]> {
     problems.push(
       await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND card_pm_id IS NOT NULL", look.expert_id)
         ? "Your card on file has expired. Save a new one on the Payouts page to publish."
-        : "Save a card on the Payouts page. It’s charged for any look spots or team checks you pay for, and anything you owe Blurbule.",
+        : `Save a card on the Payouts page. ${CARD_CHARGED}`,
     );
   }
   if (look.title === UNTITLED) problems.push("Give the look a name.");
