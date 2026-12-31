@@ -93,22 +93,22 @@ async function Checkout({ params }: { params: PageProps<"/checkout/[id]">["param
   const askPlace = payable && needsTaxPlace(p);
   const taxed = (chargesGstHst() || chargesProvincialTax()) && !settle;
   const tax = receiptTax(p);
-  const saved = taxed ? await one<{ tax_country: string | null; tax_postal_code: string | null; tax_province: string | null }>(
-    "SELECT tax_country, tax_postal_code, tax_province FROM users WHERE id = ?",
+  const saved = taxed ? await one<{ tax_country: string | null; tax_province: string | null }>(
+    "SELECT tax_country, tax_province FROM users WHERE id = ?",
     user.id,
   ) : undefined;
   const placeForm = (label?: string) => (
     <TaxPlaceForm
       paymentId={p.id}
       countries={LIVING_COUNTRIES}
-      territories={[["NT", CA_PROVINCES.NT], ["NU", CA_PROVINCES.NU]]}
-      initial={{ country: saved?.tax_country ?? null, postalCode: saved?.tax_postal_code ?? null, province: saved?.tax_province ?? null }}
+      provinces={Object.entries(CA_PROVINCES).sort((x, y) => x[1].localeCompare(y[1]))}
+      initial={{ country: saved?.tax_country ?? null, province: saved?.tax_province ?? null }}
       submitLabel={label}
     />
   );
   const placeWords =
     p.buyer_country === "CA" && saved?.tax_country === "CA" && saved.tax_province
-      ? `${CA_PROVINCES[saved.tax_province] ?? saved.tax_province}, Canada${saved.tax_postal_code ? ` (${saved.tax_postal_code})` : ""}`
+      ? `${CA_PROVINCES[saved.tax_province] ?? saved.tax_province}, Canada`
       : countryName(p.buyer_country);
 
   // The look's photos as they were when it was chosen (lib/snapshots.ts), for the order summary (the owner's notes,
@@ -214,6 +214,18 @@ async function Checkout({ params }: { params: PageProps<"/checkout/[id]">["param
             <p className="mt-4 text-small text-ink-2">
               {expert.name} has {CONFIRM_HOURS} hours to confirm, and you aren’t charged until then. If they can’t make it, nothing
               is charged and you can choose another time.
+            </p>
+          )}
+          {/* What they're paying for, said where they pay (the user, 2026-12-30: "across the site, where appropriate,
+              include that the videos unlocked are uninterrupted, ad-free"). */}
+          {!settle && p.kind === "video" && (
+            <p className="mt-4 text-small text-ink-2">
+              Yours to keep: watch it uninterrupted and <span className="whitespace-nowrap">ad-free</span>, as often as you like.
+            </p>
+          )}
+          {!settle && p.kind === "live" && (
+            <p className="mt-4 text-small text-ink-2">
+              Uninterrupted and <span className="whitespace-nowrap">ad-free</span>, live and on the replay.
             </p>
           )}
           <p className="mt-4 text-label text-ink-3">Prices are in US dollars.</p>

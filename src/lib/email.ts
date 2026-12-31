@@ -33,6 +33,11 @@ export type Message = {
   items?: { title: string; text?: string; url?: string }[];
   /** Short lines after the button, each with a link of its own, such as the newsletter's "Tell a friend". */
   closing?: { text: string; link: { label: string; url: string } }[];
+  /**
+   * A soft box at the very end of the message, with a heading, a line and a button of its own: the newsletter's "Invite
+   * a friend" (lib/invite.ts).
+   */
+  invite?: { heading: string; text: string; label: string; url: string };
   /** Small print under the message, such as why it was sent. */
   footnote?: string;
   replyTo?: string;
@@ -107,6 +112,7 @@ function toText(m: Message) {
   if (m.action?.lead) parts.push(m.action.lead);
   if (m.action) parts.push(`${m.action.label}: ${m.action.url}`);
   for (const c of m.closing ?? []) parts.push(`${c.text} ${c.link.label}: ${c.link.url}`);
+  if (m.invite) parts.push(`${m.invite.heading}\n${m.invite.text}\n${m.invite.label}: ${m.invite.url}`);
   if (m.footnote) parts.push(m.footnote);
   if (m.unsubscribe) parts.push(`Unsubscribe: ${m.unsubscribe.page}`);
   return `${parts.join("\n\n")}\n\nBlurbule\n`;
@@ -159,6 +165,15 @@ export function renderEmailHtml(m: Message, logo: "inline" | "link" = "link") {
         `${esc(c.text)} <a href="${esc(c.link.url)}" style="font-weight:700;color:#b4321b">${esc(c.link.label)}</a></p>`,
     )
     .join("");
+  // The invite box: peach, inside the card, after everything else, with its own button (outlined, so the message's own
+  // button stays the one main action).
+  const invite = m.invite
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;background:#ffe6dc;border-radius:16px"><tr><td style="padding:20px 20px 22px">` +
+      `<p style="margin:0;font-size:17px;line-height:1.35;font-weight:700;color:#3a1d19">${esc(m.invite.heading)}</p>` +
+      `<p style="margin:6px 0 14px;font-size:15px;line-height:1.5;color:#3a1d19">${esc(m.invite.text)}</p>` +
+      `<a href="${esc(m.invite.url)}" style="display:inline-block;padding:10px 20px;border:2px solid #b4321b;border-radius:999px;background:#ffffff;font-size:15px;font-weight:700;line-height:1.3;color:#b4321b;text-decoration:none">${esc(m.invite.label)}</a>` +
+      `</td></tr></table>`
+    : "";
   const small = `max-width:560px;margin:16px auto 0;font-family:${FONT};font-size:12px;line-height:1.5;color:#80605a;text-align:left`;
   const footnote =
     (m.footnote ? `<p style="${small}">${esc(m.footnote)}</p>` : "") +
@@ -180,6 +195,7 @@ export function renderEmailHtml(m: Message, logo: "inline" | "link" = "link") {
     items +
     action +
     closing +
+    invite +
     `</td></tr></table>${footnote}</td></tr></table></body></html>`
   );
 }

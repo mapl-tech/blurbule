@@ -25,6 +25,9 @@ async function Library() {
         <h1 className="display display-2 text-ink">Your library</h1>
         <p className="lede mt-4">
           {libraryLede(looks.length, recordings.length)}
+          {/* Ad-free (the user, 2026-12-21 and 2026-12-30: "across the site, where appropriate, include that the videos
+              unlocked are uninterrupted, ad-free"). On this page only: the app's library has its own words. */}
+          {" "}Every one plays uninterrupted and <span className="whitespace-nowrap">ad-free</span>.
         </p>
       </header>
 

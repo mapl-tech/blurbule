@@ -64,9 +64,23 @@ export async function runScheduledJobs(from: JobCaller, now = new Date()) {
 }
 
 /** The newsletter's step: this month's issue, and the next batch of sends. (The blog's monthly round-up of newly verified
- * tutorials stopped, the user, 2026-12-17.) */
+ * tutorials stopped, the user, 2026-12-17.) Then the reminders to get started (lib/start-reminders.ts), which go ahead if
+ * the newsletter's step fails. */
 async function mailSteps(now: Date) {
-  return newsletterTick(now);
+  let made: Awaited<ReturnType<typeof newsletterTick>> = { built: null, sent: 0 };
+  let failed: unknown = null;
+  try {
+    made = await newsletterTick(now);
+  } catch (err) {
+    failed = err;
+  }
+  const startReminders = await (await import("./start-reminders")).startRemindersTick(now).catch((err) => {
+    console.error("[mail] The reminders to get started failed.", err);
+    return 0;
+  });
+  // The newsletter's failure still counts as the mail step's, as before.
+  if (failed) throw failed;
+  return { ...made, startReminders };
 }
 
 /**
@@ -92,10 +106,12 @@ async function moneySteps() {
     ["payouts", async () => (await import("./payouts")).releaseDuePayouts()],
     // Wise's messages about payouts that couldn't be acted on at once (lib/wise-events.ts), tried again.
     ["messages from Wise", async () => (await import("./wise-events")).processWiseEvents()],
+    // Room for more looks paid for in the iPhone app (the user, 2026-12-25): looks fitted to it when it ends or comes back.
+    // Before the site's look spots (the user, 2026-12-30), so looks the app's room paid for are settled by the app's rules
+    // first, and never turned into a renewal here.
+    ["room paid for in the app", async () => (await import("./app-spots")).settleAppSpots()],
     // Look spots (the user, 2026-12-15 and 2026-12-18): renewals every calendar month, their reminders, and hidden looks back once paid.
     ["look spots", async () => (await import("./look-spots")).settleLookSpots()],
-    // Room for more looks paid for in the iPhone app (the user, 2026-12-25): looks fitted to it when it ends or comes back.
-    ["room paid for in the app", async () => (await import("./app-spots")).settleAppSpots()],
     ["disputes waiting on a payout", async () => (await import("./disputes")).finishDisputeRecoveries()],
     ["payment details", async () => (await import("./payment-issues")).checkPaymentDetails()],
     // Artists' cards kept after they deleted their profile, whose 120 days are up (the user, 2026-12-15).

@@ -13,7 +13,7 @@ import type { Side } from "@/lib/sides";
 
 type Row = {
   id: string;
-  kind: "new_match" | BookingNotice | LookNotice | "payout" | "look_video" | "moderation";
+  kind: "new_match" | BookingNotice | LookNotice | "payout" | "look_video" | "moderation" | "try_artist" | "try_learner";
   created_at: string;
   read_at: string | null;
   // A new match: the artist.
@@ -86,12 +86,15 @@ const isLookNotice = (r: Row) => r.kind === "look_verified" || r.kind === "look_
  * A notice with its own words: a payout, a tutorial video ready or not, our team acting on a report, or our team's check
  * of a tutorial (lib/look-checks.ts; older look notices have no words of their own).
  */
-const hasOwnWords = (r: Row) => r.kind === "payout" || r.kind === "look_video" || r.kind === "moderation" || (isLookNotice(r) && !!r.title);
+const isTryNotice = (r: Row) => r.kind === "try_artist" || r.kind === "try_learner";
+const hasOwnWords = (r: Row) => r.kind === "payout" || r.kind === "look_video" || r.kind === "moderation" || isTryNotice(r) || (isLookNotice(r) && !!r.title);
 /** A notice about one of the artist's looks, shown with the look's photo. */
-const aboutLook = (r: Row) => isLookNotice(r) || r.kind === "look_video" || (r.kind === "moderation" && !!r.look_id);
+const aboutLook = (r: Row) => isLookNotice(r) || isTryNotice(r) || r.kind === "look_video" || (r.kind === "moderation" && !!r.look_id);
 const hrefOf = (r: Row) =>
   r.kind === "payout"
     ? (r.path ?? "/studio/payouts")
+    : isTryNotice(r)
+      ? (r.path ?? `/looks/${r.look_id}`)
     : r.kind === "look_video" || r.kind === "moderation"
       ? (r.path ?? (r.look_id ? `/studio/looks/${r.look_id}` : "/studio"))
       : r.kind === "new_match"

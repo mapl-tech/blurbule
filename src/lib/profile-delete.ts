@@ -16,6 +16,7 @@ import { forgetLearnerCards } from "./learner-cards";
 import { appleLinkOf, revokeApple } from "./apple";
 import { CONTACT_EMAIL } from "./contact";
 import { appPlanOf } from "./app-spot-room";
+import { removeMembersTries, triesPhotosOf } from "./tries";
 
 // Deleting a profile (the user, 2026-12-12): someone who learns and teaches can delete either profile and keep the other,
 // or delete the whole account; someone with one profile deletes the whole account. Never while something is unsettled
@@ -265,6 +266,8 @@ async function removeLearnerSide(userId: string) {
   await run("DELETE FROM artist_picks WHERE user_id = ?", userId);
   await run("DELETE FROM look_favorites WHERE user_id = ?", userId);
   await run("DELETE FROM learner_test_cards WHERE user_id = ?", userId);
+  // Their Tries (lib/tries.ts), with their photos, and the comments, hearts and notices on them.
+  files.push(...(await removeMembersTries(userId)));
   // Their notices about learning: matches, tutorials and the sessions they took.
   await run(
     `DELETE FROM notifications WHERE user_id = ? AND (kind = 'new_match'
@@ -301,6 +304,10 @@ async function removeArtistSide(userId: string, now: string) {
       userId, userId, userId,
     )).map((r) => r.id),
   ].flatMap((id) => (id ? [id] : []));
+  // Learners' Tries of the looks that go, with their photos (the rest stay with the looks learners keep, unseen while
+  // those looks are off sale), and the artist's replies on Tries of any of their looks.
+  files.push(...(await triesPhotosOf(unsold.map((l) => l.id))));
+  await run("DELETE FROM try_comments WHERE user_id = ? AND try_id IN (SELECT t.id FROM tries t JOIN looks l ON l.id = t.look_id WHERE l.expert_id = ?)", userId, userId);
   // Learners' favourites of their looks, as their saved and passed artists go below.
   await run("DELETE FROM look_favorites WHERE look_id IN (SELECT id FROM looks WHERE expert_id = ?)", userId);
   for (const l of unsold) {
@@ -318,7 +325,7 @@ async function removeArtistSide(userId: string, now: string) {
   await run("DELETE FROM notifications WHERE expert_id = ? AND user_id != ?", userId, userId);
   // Their own notices about teaching: their looks, payouts, and the sessions they gave.
   await run(
-    `DELETE FROM notifications WHERE user_id = ? AND (kind IN ('look_verified','look_changes','look_video','payout','moderation')
+    `DELETE FROM notifications WHERE user_id = ? AND (kind IN ('look_verified','look_changes','look_video','payout','moderation','try_artist')
         OR booking_id IN (SELECT id FROM bookings WHERE expert_id = ?))`,
     userId, userId,
   );
@@ -426,8 +433,16 @@ export async function deleteProfile(userId: string, choice: DeleteChoice) {
     await run("DELETE FROM sign_in_links WHERE user_id = ?", userId);
     await run("DELETE FROM oauth_states WHERE user_id = ?", userId);
     await run("DELETE FROM contact_messages WHERE user_id = ?", userId);
+    // What they wrote and hearted on Tries, and who they blocked or were blocked by (lib/tries.ts). Their reports of
+    // Tries stay for our team, from "Deleted account".
+    await run("DELETE FROM try_comments WHERE user_id = ?", userId);
+    await run("DELETE FROM try_hearts WHERE user_id = ?", userId);
+    await run("DELETE FROM member_blocks WHERE blocker_id = ? OR blocked_id = ?", userId, userId);
     // A newsletter subscription on the same address goes too.
     await run("DELETE FROM newsletter_subscribers WHERE email = ?", user.email);
+    // The reminders to get started they were sent, and their answer to "How did you hear about us?" (db/40).
+    await run("DELETE FROM start_reminders WHERE user_id = ?", userId);
+    await run("UPDATE users SET heard_about = NULL, heard_about_other = NULL, start_reminders_token = NULL WHERE id = ?", userId);
     // The name left on past sessions and on the tutorials learners kept: an artist's if they ever made or gave any.
     const taught = !!await one("SELECT 1 FROM looks WHERE expert_id = ? UNION ALL SELECT 1 FROM bookings WHERE expert_id = ? LIMIT 1", userId, userId);
     const former = user.teaches || taught ? "Former artist" : "Former learner";

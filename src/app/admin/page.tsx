@@ -109,6 +109,13 @@ async function Overview({ searchParams }: { searchParams: PageProps<"/admin">["s
       tab: "Reports",
     },
     {
+      n: c.triesReported,
+      what: say(c.triesReported, "Report about a Try or a comment", "Reports about Tries or comments"),
+      next: "Hide it if it breaks the community rules, or leave it up",
+      href: "/admin/reports#try-reports-h",
+      tab: "Reports",
+    },
+    {
       n: c.hidden,
       what: say(c.hidden, "Hidden artist", "Hidden artists"),
       next: "Look into what happened, and show them again when they should be",

@@ -5,6 +5,8 @@ import { after } from "next/server";
 import { getCurrentUser, IN_APP_BUY, openedByApp } from "@/lib/auth";
 import { canSeeLookPage } from "@/lib/face-gate";
 import { FaceGate } from "@/components/FaceGate";
+import { ShareButton } from "@/components/ShareButton";
+import { SHARE_CARD_SIZE, shareableLook, shareCardPath, shareCardWords } from "@/lib/share-card";
 import { one, run, nowIso, parseJson } from "@/lib/db";
 import { PAUSED_SQL } from "@/lib/card-sql";
 import {
@@ -46,11 +48,14 @@ import { ProductRow } from "@/components/ProductList";
 import { LookKindChip } from "@/components/LookKindChip";
 import { lengthShort, lengthWords } from "@/lib/booking-rules";
 import { changedSince, getSnapshot, tutorialFor } from "@/lib/snapshots";
+import { canPostTry, lookTries, TRIES_SHOWN } from "@/lib/tries";
+import { TriesSection } from "@/components/Tries";
 
 /**
  * The tab says which look this is. Drafts are private, so their names never reach the title. Search engines and link
- * previews never have a face photo, so they get what the gate shows (lib/face-gate.ts): the title, and nothing about
- * the look. The page is kept out of search results and the sitemap.
+ * previews never have a face photo, so they get what the gate shows (lib/face-gate.ts): the title and, for a look anyone
+ * may open, its finished photo and its artist's first name as its link preview (lib/share-card.tsx; the user, 2026-12-31).
+ * The page is kept out of search results and the sitemap.
  */
 export async function generateMetadata({ params }: PageProps<"/looks/[id]">) {
   const { id } = await params;
@@ -58,7 +63,20 @@ export async function generateMetadata({ params }: PageProps<"/looks/[id]">) {
     "SELECT l.title, l.status, e.hidden_at FROM looks l LEFT JOIN expert_profiles e ON e.user_id = l.expert_id WHERE l.id = ?",
     id,
   );
-  return { title: look?.status === "published" && !look.hidden_at ? look.title : "Look", robots: { index: false } };
+  const title = look?.status === "published" && !look.hidden_at ? look.title : "Look";
+  // A look anyone may open shows its finished photo, name and artist's first name when its link is shared (the user,
+  // 2026-12-31; lib/share-card.tsx). Every other look keeps the site's own picture and words, from the layout.
+  const shared = await shareableLook(id);
+  if (!shared) return { title, robots: { index: false } };
+  const { alt, byline } = shareCardWords(shared);
+  const image = { url: shareCardPath(shared), ...SHARE_CARD_SIZE, alt, type: "image/jpeg" };
+  return {
+    title,
+    description: byline,
+    robots: { index: false },
+    openGraph: { type: "website", siteName: "Blurbule", locale: "en_US", url: `/looks/${shared.id}`, title: shared.title, description: byline, images: [image] },
+    twitter: { card: "summary_large_image", title: shared.title, description: byline, images: [{ url: image.url, alt }] },
+  };
 }
 
 /** Beside every price learners see (the user, 2026-12-17): what it covers, and what checkout may add. */
@@ -102,7 +120,19 @@ async function LookDetail({
   if (!look || (look.deleted_at && !owned && !staff) || ((look.status !== "published" || hidden) && !isOwner && !owned && !staff)) notFound();
   // Photo-first (lib/face-gate.ts): without a face photo, only the look's title and the way to add one. Its artist, our
   // team, and learners who bought it or booked it live get straight in.
-  if (!(await canSeeLookPage(viewer, look))) return <FaceGate kind="look" heading={look.title} path={`/looks/${look.id}`} signedIn={!!viewer} teachesOnly={!!viewer?.teaches && !viewer.learns} />;
+  if (!(await canSeeLookPage(viewer, look))) {
+    // Opened from a friend's Share (?shared=1): the gate says so, with the look's finished photo, its name and its
+    // artist's first name, which the link's preview already showed them (the user, 2026-12-31). Only a look anyone may
+    // open gets here (drafts and hidden artists' looks stop above).
+    const shared =
+      sp.shared === "1"
+        ? {
+            artist: (await one<{ name: string }>("SELECT display_name AS name FROM users WHERE id = ?", look.expert_id))?.name ?? "",
+            photo: look.status === "published" && !noTax ? mediaUrl(look.photo_front) : null,
+          }
+        : undefined;
+    return <FaceGate kind="look" heading={look.title} path={`/looks/${look.id}`} signedIn={!!viewer} teachesOnly={!!viewer?.teaches && !viewer.learns} shared={shared} />;
+  }
 
   const expert = (await one<{ name: string }>(
     "SELECT u.display_name AS name FROM users u JOIN expert_profiles e ON e.user_id = u.id WHERE u.id = ?",
@@ -127,6 +157,9 @@ async function LookDetail({
   const boughtVersion = bought ? await getSnapshot(bought.snapshot_id) : undefined;
   const changedSinceBought = !!boughtVersion && (await changedSince(boughtVersion));
 
+  // Shared only when anyone may open it: published (not a draft, nor off sale until fixed), not deleted, its artist on show
+  // with their tax information in. Not in the iPhone app's pages, which have no share sheet of their own yet.
+  const shareable = look.status === "published" && !look.deleted_at && !hidden && !noTax && !openedInApp;
   const learnerFace = viewer?.learns && !isOwner ? await getFaceProfile(viewer.id, "learner") : undefined;
   const match = learnerFace && face ? matchScore(toMatchProfile(learnerFace), toMatchProfile(face)) : null;
 
@@ -258,6 +291,12 @@ async function LookDetail({
       : { label: "No live sessions", text: `${first} isn’t taking bookings right now.` };
   }
 
+  // Tries (lib/tries.ts; the user, 2026-12-30): members only, on a look anyone may open. Not in the iPhone app's pages,
+  // which would need their own report, block and filter first. All of them with ?tries=all, or when a notice links to one.
+  const triesOn = !!viewer && !openedInApp && look.status === "published" && !look.deleted_at && !hidden && !noTax;
+  const tryList = triesOn ? await lookTries(look, viewer!, sp.tries === "all" || typeof sp.try === "string" ? undefined : TRIES_SHOWN) : null;
+  const postsTries = triesOn && (await canPostTry(viewer, look));
+
   // What unlocking gets you, in one sentence: "The full 32-minute video with a timestamp for every step, captions…"
   const inside = [
     `The full ${tutorial.video_seconds ? `${videoLengthWords(tutorial.video_seconds)} ` : ""}video${chapters.length ? " with a timestamp for every step" : ""}`,
@@ -293,9 +332,12 @@ async function LookDetail({
       <div className="grid gap-7 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:grid-rows-[auto_1fr] lg:gap-x-16 lg:gap-y-7">
         <header className="lg:col-start-2 lg:row-start-1">
           {/* Full or partial, first of all (the user, 2026-12-20): above the name, and again under each way to buy it. */}
-          <p className="mb-3">
+          {/* The Share button sits across from the chip, away from the ways to buy (the user, 2026-12-31): only on a look
+              anyone may open, and not in the iPhone app's pages. */}
+          <div className="mb-3 flex items-center justify-between gap-3">
             <LookKindChip kind={look.kind} />
-          </p>
+            {shareable && <ShareButton path={`/looks/${look.id}`} title={look.title} text={`${look.title} by ${first} on Blurbule`} />}
+          </div>
           <h1 className="display display-2 text-ink">{look.title}</h1>
           <p className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-base text-ink-2">
             <span>
@@ -561,6 +603,20 @@ async function LookDetail({
       )}
 
       {tutorialShown && bought && <LearnerCheckSection payment={bought} userId={viewer!.id} timezone={viewer!.timezone} where="tutorial" />}
+
+      {tryList && (
+        <TriesSection
+          look={{ id: look.id, title: look.title, artist: first }}
+          tries={tryList.tries}
+          total={tryList.total}
+          all={sp.tries === "all" || typeof sp.try === "string"}
+          canPost={postsTries}
+          isArtist={isOwner}
+          staff={staff}
+          viewerId={viewer!.id}
+          unlockHref={tutorialShown && !paused && !unlocked ? "#buy-h" : canBook ? `/experts/${look.expert_id}/book?look=${look.id}` : null}
+        />
+      )}
 
       {!isOwner && !staff && !look.removed_at && (look.status === "published" || owned) && (
         <p className="mt-16 border-t border-line pt-6 text-small text-ink-2 md:mt-20">

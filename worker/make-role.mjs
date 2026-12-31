@@ -1,6 +1,6 @@
 // A database login of the video worker's own, allowed only what the worker does (worker/README.md): it reads and updates
-// the video queue, files and recordings, swaps a recording's file on its booking, and notes in settings that it's
-// running. Nothing else: no accounts, payments or messages. If the worker's server were ever broken into, that is all
+// the video queue, files and recordings, swaps a recording's file on its booking, joins a session's recorded parts into
+// one (the booking's join columns, Cloudflare's list of recordings), and notes in settings that it's running. Nothing else: no accounts, payments or messages. If the worker's server were ever broken into, that is all
 // its password would give away.
 //
 //   node worker/make-role.mjs --site-env .env [--schema blurbule] [--role blurbule_worker] [--out worker-db.env]
@@ -53,8 +53,10 @@ ALTER ROLE ${role} SET statement_timeout = '30s';
 GRANT USAGE ON SCHEMA ${schema} TO ${role};
 GRANT SELECT, UPDATE ON ${schema}.video_jobs TO ${role};
 GRANT SELECT, INSERT, DELETE ON ${schema}.files TO ${role};
-GRANT SELECT, UPDATE ON ${schema}.recordings TO ${role};
-GRANT SELECT (id, status, ends_at, recording_file), UPDATE (recording_file) ON ${schema}.bookings TO ${role};
+GRANT SELECT, INSERT, UPDATE ON ${schema}.recordings TO ${role};
+GRANT SELECT (id, status, ends_at, recording_file, expert_id, recording_join_until, recording_join_attempts),
+  UPDATE (recording_file, recording_join_until, recording_join_attempts) ON ${schema}.bookings TO ${role};
+GRANT SELECT (booking_id, status, file_id), UPDATE (file_id) ON ${schema}.call_recordings TO ${role};
 -- In settings, only its own line ("when the worker was last seen"). The site's own login owns the table, so this
 -- rule doesn't apply to the site.
 GRANT SELECT, INSERT, UPDATE ON ${schema}.settings TO ${role};

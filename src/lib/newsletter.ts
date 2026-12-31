@@ -4,6 +4,7 @@ import { DateTime } from "luxon";
 import { all, newId, nowIso, one, parseJson, run, tx } from "./db";
 import { emailProvider, sendEmail, type Message } from "./email";
 import { SITE_URL } from "./site-url";
+import { newsletterInvite } from "./invite";
 import { TEAM_ZONE, zoneAbbr } from "./zones";
 import { timeUp } from "./job-runs";
 import { TAX_GIVEN } from "./card-sql";
@@ -351,36 +352,15 @@ export const sampleReader = (group: Audience): Reader => ({
   teaches: group === "artists",
 });
 
-const mailto = (subject: string, body: string) => `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-
 /**
  * One subscriber's copy of an issue. What's at the end depends on the issue and the reader (the user, 2026-12-15:
  * content that encourages them "to join, spread the word, etc as appropriate"): learners are sent to their matches
  * and anyone else to find theirs; artists to their studio, and anyone who doesn't teach yet is invited to start; then
- * a way to tell a friend, with no reward. The words for friends say only what the site itself says.
+ * a box to invite a friend (lib/invite.ts, every issue; the user, 2026-12-31), with no reward. The box is the only
+ * invite to a friend, artists' issues included (the user, 2026-12-31). The words for friends say only what the site itself says.
  */
 export function issueMessage(issue: Pick<IssueRow, "subject" | "intro" | "items" | "audience">, reader: Reader, origin = SITE_URL): Message {
   const forArtists = issue.audience === "artists";
-  const tellLearner = {
-    text: "Know someone who’d love this?",
-    link: {
-      label: "Tell a friend",
-      url: mailto(
-        "Have a look at Blurbule",
-        `Blurbule matches you with makeup pros who share your skin tone, undertone and features, then you learn their tricks in video tutorials and live sessions: ${origin}`,
-      ),
-    },
-  };
-  const tellArtist = {
-    text: "Know a makeup artist who’d love this?",
-    link: {
-      label: "Tell them about Blurbule",
-      url: mailto(
-        "Teach your looks on Blurbule",
-        `On Blurbule, makeup artists teach their looks from wherever they’re comfiest, in video tutorials and live sessions, to learners who share their skin tone, undertone and features: ${origin}/teach`,
-      ),
-    },
-  };
   // The user, 2026-12-18: "teach from the comfort of your home" / "make money straight from your couch", then "shouldnt be exact and redundant, use common sense and creativty": each place says it its own way.
   const invite = "Do makeup professionally? Teach your looks on Blurbule without leaving the house, in video tutorials, live sessions or both, to learners who share your skin tone, undertone and features.";
   const action: Message["action"] = forArtists
@@ -395,10 +375,10 @@ export function issueMessage(issue: Pick<IssueRow, "subject" | "intro" | "items"
   // under it saying the same.
   const invitesArtists = items.some((i) => /\/teach\/?$/.test(i.url ?? ""));
   const closing: NonNullable<Message["closing"]> = forArtists
-    ? [tellArtist]
+    ? []
     : issue.audience === "general" && !reader.teaches && !invitesArtists
-      ? [{ text: "Do makeup professionally? Make money straight from your couch.", link: { label: "Teach on Blurbule", url: `${origin}/teach` } }, tellLearner]
-      : [tellLearner];
+      ? [{ text: "Do makeup professionally? Make money straight from your couch.", link: { label: "Teach on Blurbule", url: `${origin}/teach` } }]
+      : [];
   return {
     to: reader.email,
     subject: issue.subject,
@@ -406,6 +386,8 @@ export function issueMessage(issue: Pick<IssueRow, "subject" | "intro" | "items"
     items: items.map(({ title, text, url }) => ({ title, text, url })),
     action,
     closing,
+    // Every issue ends with a way to invite a friend (the user, 2026-12-31): /invite shares a link to Blurbule.
+    invite: newsletterInvite(origin),
     footnote: ["You’re getting this because you subscribed to Blurbule’s newsletter.", senderLine()].filter(Boolean).join(" "),
     unsubscribe: { page: unsubscribeUrl(origin, reader.token), oneClick: oneClickUrl(origin, reader.token) },
   };

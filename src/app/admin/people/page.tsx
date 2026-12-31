@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { requireUser } from "@/lib/auth";
-import { filterCounts, peopleList, peopleStats, PEOPLE_FILTERS, type ArtistRow, type LearnerRow, type PeopleSide } from "@/lib/admin-people";
+import { filterCounts, heardAboutCounts, peopleList, peopleStats, PEOPLE_FILTERS, type ArtistRow, type LearnerRow, type PeopleSide } from "@/lib/admin-people";
 import { formatUsd } from "@/lib/money";
+import { heardAboutLabel } from "@/lib/heard-about";
 import { adminZone, formatInZone } from "@/lib/zones";
 import { PageSkeleton } from "@/components/ui";
 import { PageIntro, Pills, SearchBox, Segmented, Stats } from "@/components/admin/Dash";
@@ -60,6 +61,7 @@ async function AdminPeople({ searchParams }: { searchParams: PageProps<"/admin/p
   const q = typeof sp.q === "string" ? sp.q.trim().slice(0, 80) : "";
   const rows = await peopleList(side, filter, q);
   const counts = await filterCounts(side);
+  const heard = await heardAboutCounts(side);
   const href = (o: { side?: PeopleSide; show?: string; q?: string }) => {
     const p = new URLSearchParams();
     const s = o.side ?? side;
@@ -124,6 +126,22 @@ async function AdminPeople({ searchParams }: { searchParams: PageProps<"/admin/p
       </div>
 
       <Stats label={side === "learner" ? "Learners in figures" : "Artists in figures"} items={stats} />
+
+      {/* "How did you hear about us?" at sign-up (the user, 2026-12-30), counted by answer, most first. */}
+      {heard.length > 0 && (
+        <section aria-labelledby="heard-h" className="card mt-4 p-5">
+          <h2 id="heard-h" className="text-title font-semibold text-ink">
+            How {side === "learner" ? "learners" : "artists"} heard about us
+          </h2>
+          <ul role="list" className="mt-3 flex flex-wrap gap-2">
+            {heard.map((h) => (
+              <li key={h.heard_about ?? "none"} className="chip bg-paper-2 text-ink">
+                {heardAboutLabel(h.heard_about) ?? "Didn’t say"}: <span className="font-semibold">{Number(h.n)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <div className="mt-8">
         <Pills label={`Show ${side === "learner" ? "learners" : "artists"}`} items={filters.map((f) => ({ label: f.label, count: counts[f.key], href: href({ show: f.key }), current: f.key === filter }))} />

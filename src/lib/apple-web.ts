@@ -10,6 +10,7 @@ import { seal, unseal } from "./sealed";
 import { firstStepAfterGoogle, validTimezone } from "./new-account";
 import { CONFIRM_MINUTES, googleConfigured, type FromPage, type Intent, type PendingSignup } from "./google";
 import { appleLinkOf, appleServicesId, appleUserOf, cleanAppleName, signInWithApple, type AppleProblem, type AppleProfile } from "./apple";
+import { markHeardAsk } from "./heard-about-save";
 
 // Continue with Apple on the website (the user, 2026-12-23: "add Apple to blurbule.com too"), beside Continue with
 // Google, and the same three ways (lib/google.ts): signing in (or signing up someone new, as a learner), connecting Apple
@@ -295,7 +296,11 @@ async function signIn(trip: Trip, profile: AppleProfile, extra: Extra): Promise<
   }
   await startSession(outcome.userId);
   // Someone new goes to their first step: the learner's, or adding teaching (lib/new-account.ts, firstStepAfterGoogle).
-  if (outcome.notice === "new") return firstStepAfterGoogle(trip);
+  if (outcome.notice === "new") {
+    // They skipped the sign-up form, and its "How did you hear about us?": asked once on a page after this one.
+    await markHeardAsk(outcome.userId);
+    return firstStepAfterGoogle(trip);
+  }
   const user = await one<{ role: Role; learns: number; teaches: number }>(
     "SELECT role, learner_since IS NOT NULL AS learns, artist_since IS NOT NULL AS teaches FROM users WHERE id = ?",
     outcome.userId,

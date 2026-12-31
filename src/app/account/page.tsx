@@ -26,6 +26,8 @@ import { AppleButton } from "@/components/AppleButton";
 import { GoogleButton } from "@/components/GoogleButton";
 import { PageSkeleton } from "@/components/ui";
 import { InstallApp } from "@/components/InstallApp";
+import { blockedMembers } from "@/lib/tries";
+import { unblockMember } from "@/app/actions/tries";
 
 export const metadata = { title: "Account" };
 
@@ -42,6 +44,7 @@ function Section({ id, title, children }: { id: string; title: string; children:
 
 async function Account({ searchParams }: { searchParams: PageProps<"/account">["searchParams"] }) {
   const user = await requireUser(undefined, "/account");
+  const blocked = await blockedMembers(user.id);
   // Opened from the iPhone app: the person is in the app already, so no offer to add the site to the home screen.
   const inApp = await openedByApp();
   const pending = await pendingEmail(user.id);
@@ -257,6 +260,25 @@ async function Account({ searchParams }: { searchParams: PageProps<"/account">["
               )}
             </div>
           )}
+        </Section>
+      )}
+
+      {/* Members they blocked on Tries (lib/tries.ts): only once they have, with Unblock beside each. */}
+      {blocked.length > 0 && (
+        <Section id="blocked" title="Blocked members">
+          <p className="-mt-3 mb-4 text-small text-ink-2">You don’t see each other’s Tries or comments. They aren’t told.</p>
+          <ul role="list" className="divide-y divide-line border-y border-line">
+            {blocked.map((b) => (
+              <li key={b.id} className="flex items-center justify-between gap-4 py-3">
+                <span className="min-w-0 truncate font-semibold text-ink">{b.name}</span>
+                <form action={unblockMember.bind(null, b.id)}>
+                  <button className="btn btn-secondary btn-sm" aria-label={`Unblock ${b.name}`}>
+                    Unblock
+                  </button>
+                </form>
+              </li>
+            ))}
+          </ul>
         </Section>
       )}
 

@@ -85,8 +85,8 @@ export const noticeVisibleSql = `((n.kind IN ('payout', 'moderation')
 
 export const noticeSideSql = (side: Side) =>
   side === "artist"
-    ? `((n.kind IN ('look_verified','look_changes','payout','look_video','moderation') AND NOT ${LEARNER_NOTICE_SQL}) OR EXISTS (SELECT 1 FROM bookings nb WHERE nb.id = n.booking_id AND nb.expert_id = n.user_id))`
-    : `(n.kind = 'new_match' OR ${LEARNER_NOTICE_SQL} OR ${ACCOUNT_NOTICE_SQL} OR EXISTS (SELECT 1 FROM bookings nb WHERE nb.id = n.booking_id AND nb.user_id = n.user_id))`;
+    ? `((n.kind IN ('look_verified','look_changes','payout','look_video','moderation','try_artist') AND NOT ${LEARNER_NOTICE_SQL}) OR EXISTS (SELECT 1 FROM bookings nb WHERE nb.id = n.booking_id AND nb.expert_id = n.user_id))`
+    : `(n.kind IN ('new_match','try_learner') OR ${LEARNER_NOTICE_SQL} OR ${ACCOUNT_NOTICE_SQL} OR EXISTS (SELECT 1 FROM bookings nb WHERE nb.id = n.booking_id AND nb.user_id = n.user_id))`;
 
 /**
  * The link to the other side: the switch, for someone on both. Nobody else's menu has a card to join the other side:

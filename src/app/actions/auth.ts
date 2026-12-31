@@ -13,6 +13,7 @@ import { dropPendingSignup, finishPendingSignup, googleConfigured, pendingSignup
 import { appleWebConfigured } from "@/lib/apple";
 import { dropPendingAppleSignup, pendingAppleSignup } from "@/lib/apple-web";
 import { afterSignup, createPasswordAccount, firstStepAfterGoogle, googleSignupSchema } from "@/lib/new-account";
+import { saveHeardAbout } from "@/lib/heard-about-save";
 
 export type AuthState = { error?: string; fieldErrors?: Record<string, string>; ok?: boolean; locked?: boolean } | undefined;
 
@@ -31,6 +32,8 @@ async function createAccount(formData: FormData): Promise<AuthState & { sides?: 
     newsletter: formData.get("newsletter") === "yes",
   });
   if ("fieldErrors" in made) return { fieldErrors: made.fieldErrors };
+  // "How did you hear about us?", when they answered (optional, lib/heard-about.ts).
+  await saveHeardAbout(made.id, formData.get("heardAbout"), formData.get("heardAboutOther"));
   await startSession(made.id);
   // The link to confirm their email goes out once the page has answered, so signing up doesn't wait on the email.
   const origin = await siteOrigin();
@@ -74,6 +77,7 @@ export async function finishGoogleSignup(_prev: AuthState, formData: FormData): 
   const id = await finishPendingSignup(pending, { ...parsed.data, newsletter: formData.get("newsletter") === "yes" });
   await dropPendingSignup(pending.token_hash);
   if (!id) return { error: "There’s already an account with this email address. Log in with Google to open it.", locked: true };
+  await saveHeardAbout(id, formData.get("heardAbout"), formData.get("heardAboutOther"));
   await startSession(id);
   redirect(firstStepAfterGoogle(pending));
 }
@@ -97,6 +101,7 @@ export async function finishAppleSignup(_prev: AuthState, formData: FormData): P
   const id = await finishPendingSignup({ ...pending, provider: "apple" }, { ...parsed.data, newsletter: formData.get("newsletter") === "yes" });
   await dropPendingAppleSignup(pending.token_hash);
   if (!id) return { error: "There’s already an account with this email address. Continue with Apple to open it.", locked: true };
+  await saveHeardAbout(id, formData.get("heardAbout"), formData.get("heardAboutOther"));
   await startSession(id);
   redirect(firstStepAfterGoogle(pending));
 }

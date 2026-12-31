@@ -11,6 +11,8 @@ import { BrandLogo } from "@/components/Logo";
 import { InPageFocus } from "@/components/InPageFocus";
 import { BrokenPhotos } from "@/components/BrokenPhotos";
 import { Flash } from "@/components/Flash";
+import { HeardAsk } from "@/components/HeardAsk";
+import { Analytics, CookieSettingsButton } from "@/components/Analytics";
 import { SITE_URL } from "@/lib/site-url";
 import { one } from "@/lib/db";
 import "./globals.css";
@@ -61,9 +63,18 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <Suspense fallback={<HeaderFallback />}>
           <SiteHeader />
         </Suspense>
+        {/* Google Analytics' cookie card, and visit counts after a yes (components/Analytics.tsx). In Suspense: it reads the
+            page's address (usePathname), which a prerendered page only knows at request time. */}
+        <Suspense fallback={null}>
+          <Analytics />
+        </Suspense>
         <main id="main" className="flex-1 pb-24">
           <Suspense fallback={null}>
             <Flash />
+          </Suspense>
+          {/* Asked once after a Google or Apple sign-up, which skips the form that asks it (components/HeardAsk.tsx). */}
+          <Suspense fallback={null}>
+            <HeardAsk />
           </Suspense>
           {children}
         </main>
@@ -120,6 +131,7 @@ function SiteFooter() {
             <FooterLink href="/terms" small>
               Terms of Service
             </FooterLink>
+            <CookieSettingsButton />
           </ul>
         </div>
       </div>

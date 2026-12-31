@@ -1,5 +1,6 @@
 "use server";
 
+import { rescreenLook } from "@/lib/try-screen";
 import { redirect } from "next/navigation";
 import { refresh } from "@/lib/refresh";
 import { z } from "zod";
@@ -563,6 +564,8 @@ export async function addProduct(lookId: string, _prev: FormState, formData: For
     id, lookId, chapterOk ? d.chapterId : null, d.category, d.brand, d.name, d.shade, d.url,
   );
   if (asks) await keepEditTicks(look, user.id, `Product added: ${productWords(d)}`);
+  // Its Tries' words are read again for the new product (lib/try-screen.ts).
+  await rescreenLook(lookId);
   await reviewAgain(lookId);
   await verifyStoredProduct(id);
   refresh();
@@ -585,6 +588,7 @@ export async function deleteProduct(lookId: string, productId: string, formData?
   const gone = await run("DELETE FROM look_products WHERE id = ? AND look_id = ?", productId, lookId);
   if (gone.changes) {
     if (asks && product) await keepEditTicks(look, user.id, `Product removed: ${productWords(product)}`);
+    await rescreenLook(lookId);
     await reviewAgain(lookId);
   }
   refresh();

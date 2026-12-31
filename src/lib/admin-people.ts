@@ -200,6 +200,17 @@ export async function peopleStats(side: PeopleSide) {
   ))!;
 }
 
+/**
+ * "How did you hear about us?" (the user, 2026-12-30), counted by answer over the accounts on this side now (a deleted
+ * account's answer goes with it), most first. Skipped counts as "Didn't say".
+ */
+export async function heardAboutCounts(side: PeopleSide) {
+  return await all<{ heard_about: string | null; n: number }>(
+    `SELECT u.heard_about, COUNT(*) AS n FROM users u WHERE u.role != 'admin' AND ${side === "learner" ? "u.learner_since" : "u.artist_since"} IS NOT NULL
+      GROUP BY u.heard_about ORDER BY n DESC, u.heard_about`,
+  );
+}
+
 /** How many each filter pill holds. */
 export async function filterCounts(side: PeopleSide) {
   return Object.fromEntries(await Promise.all(PEOPLE_FILTERS[side].map(async (f) => [f.key, (await peopleList(side, f.key, "")).length] as const)));
@@ -212,13 +223,15 @@ export type Person = {
   last_seen_at: string | null; terms_accepted_at: string | null; learner_since: string | null; artist_since: string | null;
   learner_left_at: string | null; artist_left_at: string | null; deleted_at: string | null; deleted: number; has_password: number;
   google: number; ever_learner: number; ever_artist: number; suspended_at: string | null; suspended_note: string | null;
+  /** "How did you hear about us?" at sign-up (lib/heard-about.ts), and what they typed under Other. */
+  heard_about: string | null; heard_about_other: string | null;
 };
 
 export async function person(id: string) {
   return await one<Person>(
     `SELECT u.id, u.name, u.email, u.role, u.timezone, u.created_at, u.email_verified_at, u.last_seen_at, u.terms_accepted_at,
             u.learner_since, u.artist_since, u.learner_left_at, COALESCE(u.artist_left_at, (SELECT e.left_at FROM expert_profiles e WHERE e.user_id = u.id)) AS artist_left_at,
-            u.deleted_at, u.suspended_at, u.suspended_note, u.password_hash = 'deleted' AS deleted, u.password_hash NOT IN ('deleted','none') AS has_password,
+            u.deleted_at, u.suspended_at, u.suspended_note, u.heard_about, u.heard_about_other, u.password_hash = 'deleted' AS deleted, u.password_hash NOT IN ('deleted','none') AS has_password,
             EXISTS (SELECT 1 FROM sign_in_links s WHERE s.user_id = u.id) AS google,
             ${EVER_LEARNER} AS ever_learner, ${EVER_ARTIST} AS ever_artist
        FROM users u WHERE u.id = ? AND u.role != 'admin'`,

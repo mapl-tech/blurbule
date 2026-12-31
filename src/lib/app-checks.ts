@@ -17,6 +17,7 @@ import { formatUsd } from "./money";
 import { newPaymentId, refundPayment, type Payment } from "./payments";
 import { appCheckable, appleCheckRefund, checkedWords, openPaidChecks } from "./look-checks";
 import { notifyPayout } from "./notifications";
+import { mailTeamAlert } from "./mails";
 
 /** The App Store product: one tutorial's check, at $2.59 (Apple's price point for CHECK_CENTS). */
 export const CHECK_PRODUCT_ID = "com.blurbule.app.check";
@@ -46,6 +47,15 @@ export async function startAppCheck(
     token, user.id, JSON.stringify(can.looks.map((l) => l.id)), can.looks.length, nowIso(),
   );
   return { productId: CHECK_PRODUCT_ID, token, quantity: can.looks.length, cents: CHECK_CENTS * can.looks.length };
+}
+
+/**
+ * The artist cancelled at Apple's sheet (StoreKit's userCancelled: nothing was or will be charged), so the purchase the
+ * app started lets go of its tutorials at once, rather than holding them for a day (look-checks.APP_CHECK_WAIT_MS).
+ * Only one of theirs that Apple's charge hasn't come in for.
+ */
+export async function cancelAppCheck(userId: string, token: string) {
+  await run("DELETE FROM app_check_buys WHERE token = ? AND user_id = ? AND payment_id IS NULL", token.toLowerCase(), userId);
 }
 
 /** What finishing a check purchase came to: the tutorials sent to our team, and any left out (`skipped`). */
@@ -109,8 +119,46 @@ export async function recordAppleCheck(t: JWSTransactionDecodedPayload, env: App
   }
   if (r.skipped.length) {
     console.error(`[app checks] Payment ${made.id}: ${r.skipped.length} tutorial(s) couldn't be checked any more (${r.skipped.map((l) => l.id).join(", ")}).`);
+    await tellSkipped(buy.user_id, made.id, t, r.skipped, cents / quantity).catch((err) =>
+      console.error(`[app checks] Couldn't tell artist ${buy.user_id} or our team about payment ${made.id}'s skipped checks.`, err),
+    );
   }
   return { ok: true, paymentId: made.id, opened: r.opened.map((l) => l.id), skipped: r.skipped.map((l) => l.id) };
+}
+
+/**
+ * Apple's charge for a check came in for tutorials that can't be checked any more (the user, 2026-12-30: "yes" to the
+ * money proposal's fix 2): most often one already checked, paid for by card on the website while the app's purchase
+ * waited. Only Apple can refund an App Store purchase, so nothing moves by itself: the artist hears how to ask Apple, as
+ * the app says for a tutorial they already had, and our team is emailed with what they need.
+ */
+async function tellSkipped(userId: string, paymentId: string, t: JWSTransactionDecodedPayload, skipped: { id: string; title: string }[], eachCents: number) {
+  const one_ = skipped.length === 1;
+  await notifyPayout(userId, {
+    title: one_ ? "Your check can be refunded" : "Your checks can be refunded",
+    body: `Apple charged you for our team’s check of ${checkedWords(skipped.map((l) => l.title))}, but ${one_ ? "it" : "they"} couldn’t be checked any more. Ask Apple for a refund at reportaproblem.apple.com.`,
+    path: "/studio/looks",
+    ref: paymentId,
+  });
+  const who = await one<{ display_name: string; email: string }>("SELECT display_name, email FROM users WHERE id = ?", userId);
+  const lines: string[] = [];
+  for (const l of skipped) {
+    const other = await one<{ payment_id: string | null; status: string }>(
+      "SELECT payment_id, status FROM look_checks WHERE look_id = ? AND (payment_id IS NULL OR payment_id <> ?) ORDER BY created_at DESC LIMIT 1",
+      l.id, paymentId,
+    );
+    lines.push(`“${l.title}” (look ${l.id}): ${other ? `already has a check (${other.status}${other.payment_id ? `, payment ${other.payment_id}` : ""}).` : "can’t be checked any more (deleted, off sale or Verified)."}`);
+  }
+  await mailTeamAlert(
+    "A check bought in the app couldn’t go ahead",
+    [
+      `${who?.display_name ?? "An artist"} (${who?.email ?? userId}) paid Apple for our team’s check of ${skipped.length} tutorial${one_ ? "" : "s"} that couldn’t be checked: ${formatUsd(eachCents * skipped.length)} of payment ${paymentId}, Apple transaction ${t.transactionId}${t.purchaseDate ? `, bought ${new Date(t.purchaseDate).toUTCString()}` : ""}.`,
+      ...lines,
+      "Only Apple can refund an App Store purchase, so nothing was refunded here. The artist was told to ask Apple at reportaproblem.apple.com.",
+    ],
+    `/admin/cases/${paymentId}`,
+    "orders",
+  );
 }
 
 /**

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, openedByApp } from "@/lib/auth";
 import { canSeeArtistPage } from "@/lib/face-gate";
 import { all, one } from "@/lib/db";
 import { awaitingTaxInfo, favoriteLooks, getExpertCard, getFaceProfile, toMatchProfile, VERIFIED_FIRST, type Look } from "@/lib/queries";
@@ -19,6 +19,7 @@ import { SaveArtist } from "@/components/SaveArtist";
 import { LookFavorite } from "@/components/LookFavorite";
 import { StickyAction } from "@/components/StickyAction";
 import { FaceGate } from "@/components/FaceGate";
+import { ShareButton } from "@/components/ShareButton";
 import { Check, CheckCircle, ChevronRight } from "@/components/icons";
 import { BackLink, BeforeAfter, PageSkeleton, VerifiedBadge, formatLearnerPrice, formatTutorialPrice } from "@/components/ui";
 import { lengthWords } from "@/lib/booking-rules";
@@ -54,7 +55,11 @@ async function ExpertProfile({ params, searchParams }: { params: PageProps<"/exp
   const expert = await getExpertCard(id, { includeHidden: self || viewer?.role === "admin" });
   if (!expert) notFound();
   // Photo-first (lib/face-gate.ts): without a face photo, only the artist's name and the way to add one.
-  if (!(await canSeeArtistPage(viewer, id))) return <FaceGate kind="artist" heading={expert.name} path={`/experts/${id}`} signedIn={!!viewer} teachesOnly={!!viewer?.teaches && !viewer.learns} />;
+  // Opened from a friend's Share (?shared=1): the gate says a friend shared the page (the user, 2026-12-31).
+  if (!(await canSeeArtistPage(viewer, id))) {
+    const shared = (await searchParams).shared === "1" && !expert.hidden_at ? { artist: expert.name } : undefined;
+    return <FaceGate kind="artist" heading={expert.name} path={`/experts/${id}`} signedIn={!!viewer} teachesOnly={!!viewer?.teaches && !viewer.learns} shared={shared} />;
+  }
   const face = (await getFaceProfile(id, "artist"))!;
   // The back link goes back to the list the artist was opened from (the user, 2026-12-20, of Browse): the Browse deck and
   // the Saved page say which with ?from=; from anywhere else, the learner's matches.
@@ -64,6 +69,8 @@ async function ExpertProfile({ params, searchParams }: { params: PageProps<"/exp
   // Seen only by the artist and our team until their tax information is in (the user, 2026-12-15: "tutorials stop
   // selling"; others don't find the page, queries.VISIBLE).
   const noTax = !expert.hidden_at && (await awaitingTaxInfo(id));
+  // Shared only while anyone may open the page: on show, with tax information in, and not in the iPhone app's pages.
+  const shareable = !expert.hidden_at && !noTax && !(viewer && (await openedByApp()));
 
   const learnerFace = viewer?.learns && !self ? await getFaceProfile(viewer.id, "learner") : undefined;
   // The artist on their own page sees it as learners do, matched with a made-up learner (the user, 2026-12-17): worked
@@ -205,7 +212,14 @@ async function ExpertProfile({ params, searchParams }: { params: PageProps<"/exp
       <div className="artist-head">
         <div className="grid gap-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,23.5rem)] lg:grid-rows-[auto_1fr] lg:gap-x-14 lg:gap-y-8">
           <header className="lg:col-start-1 lg:row-start-1">
-            <h1 className="display artist-name text-ink">{expert.name}</h1>
+            <div className="flex items-start justify-between gap-4">
+              <h1 className="display artist-name min-w-0 text-ink">{expert.name}</h1>
+              {shareable && (
+                <span className="mt-1 shrink-0">
+                  <ShareButton path={`/experts/${id}`} title={`${first} on Blurbule`} text={`${first}’s makeup looks on Blurbule`} />
+                </span>
+              )}
+            </div>
             {/* The artist's own answers from their profile, which they fill in before they can publish: a ticked line
                 each (the user, 2026-12-20: "to fill up empty space, make 9 years doing makeup, known for everyday, soft
                 glam and bold lip separate lines checkmark"). */}

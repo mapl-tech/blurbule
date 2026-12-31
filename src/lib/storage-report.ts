@@ -20,9 +20,10 @@ export function sizeText(bytes: number) {
   return bytes > 0 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : "None";
 }
 
-const STORED: Record<"bare_photo" | "look_photo" | "video" | "recording", string> = {
+const STORED: Record<"bare_photo" | "look_photo" | "video" | "recording" | "try_photo", string> = {
   bare_photo: "Face photos",
   look_photo: "Look photos",
+  try_photo: "Try photos",
   video: "Tutorial videos",
   recording: "Session recordings",
 };

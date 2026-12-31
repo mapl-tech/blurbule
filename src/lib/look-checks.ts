@@ -240,6 +240,33 @@ export async function settleStaleChecks() {
   }
 }
 
+/**
+ * How long a check purchase started in the iPhone app, not yet confirmed by Apple, holds its tutorials (the user,
+ * 2026-12-30: "yes" to the money proposal's fix 2): Ask to Buy waiting for a family organiser, or the app closed right
+ * after Apple charged. Meanwhile the website says so instead of offering the card, so nobody pays for a check twice. A
+ * purchase they cancel at Apple's sheet lets go at once (app-checks.cancelAppCheck).
+ */
+export const APP_CHECK_WAIT_MS = 86_400_000;
+
+/** What a tutorial whose check is being paid for in the app says, in place of the card. */
+export const IN_APP_GOING_THROUGH = "Payment going through in the app.";
+const IN_APP_GOING_THROUGH_NEXT = "Once Apple confirms it, its check goes to our team.";
+
+/** The tutorials of theirs a check purchase started in the app names, while it's going through (APP_CHECK_WAIT_MS). */
+export async function appChecksGoingThrough(expertId: string, now = Date.now()): Promise<Set<string>> {
+  const rows = await all<{ look_ids: string }>(
+    "SELECT look_ids FROM app_check_buys WHERE user_id = ? AND payment_id IS NULL AND created_at > ?",
+    expertId, new Date(now - APP_CHECK_WAIT_MS).toISOString(),
+  );
+  return new Set(rows.flatMap((r) => parseJson<string[]>(r.look_ids, [])));
+}
+
+/** Why a tutorial whose check is being paid for in the app can't be paid for again meanwhile. */
+const goingThroughWords = () => `${IN_APP_GOING_THROUGH} ${IN_APP_GOING_THROUGH_NEXT}`;
+
+/** Where a tutorial whose check is being paid for in the app says so (verifiedBoxOf): a heading, and what's next. */
+export const inAppGoingThrough = () => ({ lead: IN_APP_GOING_THROUGH, text: IN_APP_GOING_THROUGH_NEXT });
+
 /** What an open check means for the artist, when they try to ask for another. */
 function openWords(c: LookCheck) {
   if (c.status === "pending") return "A payment for its check is going through. Try again in a minute.";
@@ -280,7 +307,10 @@ export async function looksToCheck(expertId: string): Promise<{ id: string; titl
     expertId,
   );
   const out: { id: string; title: string; photo: string | null }[] = [];
+  // Not one whose check is being paid for in the app (appChecksGoingThrough).
+  const going = await appChecksGoingThrough(expertId);
   for (const { id, photo_front } of looks) {
+    if (going.has(id)) continue;
     const look = await lookOf(id);
     if (look && !(await cantCheck(look))) out.push({ id, title: look.title, photo: photo_front });
   }
@@ -301,11 +331,12 @@ export async function requestChecks(expertId: string, lookIds: string[]): Promis
   }
   const many = ids.length > 1;
   const looks: CheckLook[] = [];
+  const going = await appChecksGoingThrough(expertId);
   for (const lookId of ids) {
     const look = await lookOf(lookId);
     if (!look || look.expert_id !== expertId) return { error: many ? "We couldn’t find one of those looks. Refresh the page and try again." : "We couldn’t find that look." };
     await settleStale(lookId);
-    const why = await cantCheck(look);
+    const why = (await cantCheck(look)) ?? (going.has(look.id) ? goingThroughWords() : null);
     if (why) return { error: many ? `“${look.title}”: ${why}` : why };
     looks.push(look);
   }
@@ -453,11 +484,12 @@ export async function appCheckable(expertId: string, lookIds: string[]): Promise
   }
   const many = ids.length > 1;
   const looks: CheckLook[] = [];
+  const going = await appChecksGoingThrough(expertId);
   for (const lookId of ids) {
     const look = await lookOf(lookId);
     if (!look || look.expert_id !== expertId) return { error: many ? "We couldn’t find one of those looks. Refresh and try again." : "We couldn’t find that look." };
     await settleStale(lookId);
-    const why = await cantCheck(look);
+    const why = (await cantCheck(look)) ?? (going.has(look.id) ? goingThroughWords() : null);
     if (why) return { error: many ? `“${look.title}”: ${why}` : why };
     const open = await one<LookCheck>(`SELECT * FROM look_checks WHERE look_id = ? AND status IN ${OPEN}`, look.id);
     if (open) return { error: many ? `“${look.title}”: ${openWords(open)}` : openWords(open) };

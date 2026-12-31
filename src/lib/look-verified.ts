@@ -1,6 +1,6 @@
 import "server-only";
 import type { Look } from "@/lib/queries";
-import { cantCheck, checkQuote, checkedItems, lookCheckOf } from "@/lib/look-checks";
+import { appChecksGoingThrough, cantCheck, checkQuote, checkedItems, inAppGoingThrough, lookCheckOf } from "@/lib/look-checks";
 import { artistCard, usableCard } from "@/lib/payments";
 import { coversSpotsAndChecks } from "@/lib/legal";
 import { taxLabel } from "@/lib/sales-tax";
@@ -67,6 +67,9 @@ export async function verifiedBoxOf(look: Look, awarded: boolean, userId: string
     };
   }
   const why = await cantCheck(look);
+  // Its check being paid for in the app, not yet confirmed by Apple (the user, 2026-12-30, the money proposal's fix 2):
+  // said in place of the card, so it isn't paid for twice.
+  if (!why && (await appChecksGoingThrough(userId)).has(look.id)) return { state: "waiting", ...inAppGoingThrough() };
   const card = why ? null : await usableCard(userId);
   const saved = why || card ? null : await artistCard(userId);
   const q = why ? null : await checkQuote(userId);

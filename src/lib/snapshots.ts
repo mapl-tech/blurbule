@@ -389,27 +389,43 @@ export async function forgetSnapshots(lookId: string, current: (string | null)[]
 }
 
 /**
+ * How long a version stays kept for a tutorial purchase started in the iPhone app that Apple hasn't confirmed yet (the
+ * user, 2026-12-30: "yes" to the money proposal's fix 3): Ask to Buy approved late, or the app not opened again for a
+ * while, still gets the version it was bought at. A website checkout's payment names its version from the start.
+ */
+export const APP_BUY_KEEP_MS = 30 * 86_400_000;
+
+/** SQL, true while an unfinished tutorial purchase in the app started since parameter `since` names version `s`. */
+const APP_BUY_NAMES = (s: string) =>
+  `EXISTS (SELECT 1 FROM app_tutorial_buys b WHERE b.snapshot_id = ${s}.id AND b.payment_id IS NULL AND b.created_at > ?)`;
+
+/**
  * Lets go of versions kept for checkouts that never went through (expired or failed, or no payment made), a day on, with
  * any photo or replaced video only they still named: every 6 hours (lib/cleanup.ts). One paid for, held or refunded
- * stays, and so does its video.
+ * stays, and so does its video; so does one an app purchase not yet confirmed names, for 30 days (APP_BUY_KEEP_MS).
  */
-export async function pruneSnapshots() {
+export async function pruneSnapshots(now = Date.now()) {
+  const appSince = new Date(now - APP_BUY_KEEP_MS).toISOString();
   const stale = await all<{ id: string; photo_before: string | null; photo_front: string | null; video_file: string | null }>(
     `SELECT s.id, s.photo_before, s.photo_front, s.video_file FROM look_snapshots s
-      WHERE s.created_at < ? AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.snapshot_id = s.id AND p.status NOT IN ('failed','expired'))`,
-    new Date(Date.now() - 86_400_000).toISOString(),
+      WHERE s.created_at < ? AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.snapshot_id = s.id AND p.status NOT IN ('failed','expired'))
+        AND NOT ${APP_BUY_NAMES("s")}`,
+    new Date(now - 86_400_000).toISOString(), appSince,
   );
   for (const s of stale) {
     if (timeUp()) return;
     // Checked again as it goes, in case a checkout has just started on it.
     const { changes } = await run(
       `DELETE FROM look_snapshots WHERE id = ?
-          AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.snapshot_id = look_snapshots.id AND p.status NOT IN ('failed','expired'))`,
-      s.id,
+          AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.snapshot_id = look_snapshots.id AND p.status NOT IN ('failed','expired'))
+          AND NOT ${APP_BUY_NAMES("look_snapshots")}`,
+      s.id, appSince,
     );
     if (!Number(changes)) continue;
     await run("UPDATE payments SET snapshot_id = NULL WHERE snapshot_id = ?", s.id);
     await run("UPDATE bookings SET snapshot_id = NULL WHERE snapshot_id = ?", s.id);
+    // An app purchase Apple confirms after all this time gets the look as it is then, never a version that's gone.
+    await run("UPDATE app_tutorial_buys SET snapshot_id = NULL WHERE snapshot_id = ?", s.id);
     for (const f of new Set([s.photo_before, s.photo_front])) await deleteReplacedPhoto(f);
     await deleteReplacedVideo(s.video_file);
   }

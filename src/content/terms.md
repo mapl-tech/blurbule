@@ -1,5 +1,5 @@
 # Terms of Service
-Last updated: [EFFECTIVE DATE]
+Last updated: January 1, 2027
 
 These terms are the agreement between you and Blurbule. In short:
 
@@ -15,7 +15,7 @@ The terms limit our responsibility in places, but nothing in them takes away you
 
 ## Who can use Blurbule
 
-These terms are an agreement between you and MAPL TECH Inc., [REGISTERED ADDRESS], which runs Blurbule. “We” and “us” mean MAPL TECH Inc. By creating an account or using Blurbule, you agree to these terms and to our [Privacy Policy](/privacy).
+These terms are an agreement between you and MAPL TECH Inc., which runs Blurbule. “We” and “us” mean MAPL TECH Inc. By creating an account or using Blurbule, you agree to these terms and to our [Privacy Policy](/privacy).
 
 You can use Blurbule if you’re 18 or older, can make a binding agreement, and aren’t barred from using it by the law where you live.
 
@@ -122,7 +122,6 @@ Artists set their own prices, from $1 to $1,000. Prices are in US dollars.
 - **Learners** pay the price shown on the tutorial or session, plus the card processing fee and any applicable taxes, which we show at checkout before you pay. We work out the taxes from the billing address you give there. Nothing else is added. Your receipt shows the taxes, with the registration number of whoever charges them: ours, and the artist’s when they’re registered to charge tax themselves. A refund gives back the tax on what’s refunded.
 - **Artists** receive their price minus their part of Blurbule’s fee and of the cost of processing the payment, and are responsible for any taxes that apply to them. Your Artist portal explains this before you publish a tutorial or offer live sessions. A change to the fee counts as an important change under [Changes](/terms#changes), so we’ll tell you at least 30 days before it takes effect.
 - **Look spots.** An artist’s first 3 published looks are free, and a look taught both as a tutorial and live counts as 2. Drafts are free, and an artist can have one at a time. Each look above 3 takes a look spot: from $1.29 a month, or less each in bundles (3 for $3.69, 5 for $5.79 and 10 for $10.49), charged to the artist’s card on file with the card processing fee and any applicable taxes. Any number of look spots, bought or renewed, costs the same a month as in the Blurbule app, and never more than a bigger number. The month starts when the first look spot is bought and ends on the same date the next month (or on the last day of a month without that date), and a look spot bought partway through a month costs its share of the days left. At the end of each month, look spots renew for every look above 3 the artist has then, and we send a reminder 3 days before. Look spots aren’t refunded, used or not, and look spots the artist isn’t using don’t renew. To pay less, the artist chooses which looks renew: a look they don’t renew stays until the month ends, then it’s deleted, and learners who bought or booked it keep it. Deleting a look stops it counting, without a refund for the rest of the month, and learners who bought or booked it keep it. If a renewal can’t be charged, what’s owed goes on the artist’s balance and comes off their future earnings, their newest looks above 3 are hidden until it’s paid, and those looks are deleted if it’s still unpaid when the next month starts.
-- **Look spots in the Blurbule app.** In the Blurbule app for iPhone and iPad, look spots are an App Store subscription instead: room for 1 to 20 more looks above the free 3, at the price the App Store shows before you subscribe. Apple charges your Apple Account each month from the day you subscribe, adds any applicable taxes, and renews the subscription until you cancel it in your Apple subscriptions. Apple, not Blurbule, decides any refund of it. More room starts at once, and Apple takes off what’s left of your current month. Less room, or cancelling, starts when your month ends: before then, you choose which looks to keep, and the others are deleted that day. Learners who bought or booked one keep it. If your room ends because Apple couldn’t take a payment, your newest looks above what fits are saved as drafts, and they go back on sale by themselves when there’s room again. While look spots bought on the website are running, room can’t be bought in the app, and while room bought in the app is running, look spots can’t be bought on the website. Deleting your account doesn’t cancel the subscription: cancel it in your Apple subscriptions.
 - **Tutorial checks.** An artist can ask our team to check a published tutorial that isn’t Verified yet, for $2.59, charged to their card on file with the card processing fee and any applicable taxes. We tick the same checklist learners tick after buying a tutorial. If every item is met, the video gets the Verified badge. If not, we tell the artist what to change, and check it again for free once they ask. While a check is waiting for us, or for the artist’s changes, learners’ checklists don’t give the tutorial the badge: only our check can. The badge goes with the video, so a new video needs its own check or a learner’s checklist. A check isn’t refunded, including when the look is deleted before it’s checked.
 
 Stripe handles card payments, so we never see your full card number. When you pay Blurbule, that counts as paying the artist. We only charge your card when you choose to pay, and refunds always go back to the card you paid with. If you save a card to pay faster next time, Stripe keeps it, it’s only used when you choose it at checkout, and you can remove it on your Payments page. If you think you’ve been charged by mistake, please contact us first, and we’ll look into it quickly.
@@ -151,7 +150,7 @@ If you ask your bank to reverse a payment (a dispute), our team looks into what 
 
 - Be honest about who you are and your experience.
 - Your face profile photo must be a recent photo of your face, without makeup or filters, and with nobody else in it. Learners never see it, but they do see your skin tone, undertone, skin type and features, because that’s how they find you.
-- Each look’s before and after photos must be of your whole face, whatever the look covers, taken for that look: bare-faced in the before, wearing the finished look in the after, and without filters. They’re shown to learners once you publish the look.
+- Each look’s before and after photos must be of your whole face, whatever the look covers, taken for that look: bare-faced in the before, wearing the finished look in the after, and without filters. They’re shown to learners once you publish the look, and the after photo, with the look’s name and your first name, also shows in the preview of any link to the look that someone shares.
 - Every look you sell, as a tutorial or a live session, must be done on your face, the one in your face profile photo, because that’s what learners are matched on. You can apply the makeup yourself, or have someone else apply it on you.
 - You can change a look at any time, its photos and products included. Learners who’ve already bought or booked it keep it as it was when they paid, on their receipt. In a live session, teach the look as the learner booked it: the session’s page shows it.
 - Upload only content you made or have every right to use, including music and images. Get permission from anyone else who appears.
@@ -187,7 +186,7 @@ You can delete your artist profile, or your whole account, on your [Account](/ac
 
 ### Your content stays yours
 
-You own what you upload. You give Blurbule a worldwide, non-exclusive, royalty-free licence to host, store, copy, adapt and show your content, so we can run Blurbule and show your work on it, for example on your profile and look pages. Adapting means things like making smaller copies of photos and videos, taking out hidden details such as location, and timing your captions to the video. The licence lasts while your content is on Blurbule. For tutorials learners have bought, it continues for as long as they have access, even after you stop selling a tutorial or close your account.
+You own what you upload. You give Blurbule a worldwide, non-exclusive, royalty-free licence to host, store, copy, adapt and show your content, so we can run Blurbule and show your work on it, for example on your profile and look pages, and in the previews of links to your published looks. Adapting means things like making smaller copies of photos and videos, taking out hidden details such as location, and timing your captions to the video. The licence lasts while your content is on Blurbule. For tutorials learners have bought, it continues for as long as they have access, even after you stop selling a tutorial or close your account.
 
 ### What learners get
 
@@ -202,17 +201,31 @@ An artist’s tutorials, live sessions, session recordings and photos stay on Bl
 
 Sharing a link to a page on Blurbule is fine, and so is making notes for yourself, like which products to try. If you break these rules, we may take away your access without a refund and close your account, and the artist or Blurbule may take legal action.
 
+### Tries
+
+Learners who unlocked a look can post a Try on its page: a photo of themselves wearing the look, with a short note. Tries, and the hearts and comments on them, are only for signed-in members. You can talk about the look’s tutorial in a note, comment or reply: if it names what’s in it, such as its products, a makeup brand, a step or a shade, only members who unlocked the look, its artist and the Try’s poster see it. Our team can change who sees a comment.
+
+When you post a Try or a comment:
+
+- post only photos of yourself, wearing the look, with nobody else in them;
+- keep it about the makeup, and never comment on someone’s face, skin, body, weight or age;
+- follow [Rules for everyone](/terms#rules-for-everyone), including [No self-promotion](/terms#no-self-promotion) and [No ads](/terms#no-ads).
+
+Your Try stays yours. The licence in [Your content stays yours](/terms#your-content-stays-yours) covers it while it’s on Blurbule and ends when you delete it. Other members may only look at Tries on Blurbule, under the same rules as in [What learners get](/terms#what-learners-get).
+
+The look’s artist can reply to Tries. You can turn comments off on your own Try and remove comments on it. Anyone signed in can report a Try or a comment, or block a member, with the three dots. Our team reads every report and decides whether to hide what was reported; nothing is hidden automatically. Blocking is private: the member isn’t told. See our [Community rules](/community-rules).
+
 ### Our content
 
 Blurbule’s name, logo, design and software belong to us. Don’t copy them, or use our name or logo to suggest we endorse you, without our written permission. If you send us ideas, we may use them freely without paying you.
 
 ### Reporting content
 
-If you think something on Blurbule breaks the law or these terms, or uses your work without permission, use the Report it link on the look or the artist’s page (you’ll need to log in), or tell us through our [Contact us](/contact?topic=report) page. Say what it is, where it is and why.
+If you think something on Blurbule breaks the law or these terms, or uses your work without permission, use the Report it link on the look or the artist’s page, or Report in the three dots on a Try or a comment (you’ll need to log in), or tell us through our [Contact us](/contact?topic=report) page. Say what it is, where it is and why.
 
 Our team looks at every report. We may take a look down, hide an artist’s page while we look into it, or act as explained in [If we need to act](/terms#if-we-need-to-act). We tell the artist what we did and why, but never who reported them. People who bought a look we take down keep it, unless the law makes us remove it, for example after a valid copyright complaint.
 
-For copyright complaints, include your contact details and signature, the work, where the copy is, and statements that you believe in good faith the use isn’t allowed and that your notice is accurate. Our copyright agent is [COPYRIGHT AGENT].
+For copyright complaints, include your contact details and signature, the work, where the copy is, and statements that you believe in good faith the use isn’t allowed and that your notice is accurate.
 
 ## Rules for everyone
 
@@ -221,8 +234,9 @@ When you use Blurbule, don’t:
 - break the law or anyone else’s rights;
 - harass, threaten, shame or discriminate against anyone, including about their skin, features or appearance;
 - upload sexual, violent, hateful or dangerous content;
+- post a Try of anyone but yourself, or comment on someone’s face or body instead of their makeup;
 - use anyone else’s face for your face profile, or pretend to be someone else;
-- record, screenshot, download, copy, stream or share tutorials, live sessions, session recordings or artists’ photos (see [What learners get](/terms#what-learners-get));
+- record, screenshot, download, copy, stream or share tutorials, live sessions, session recordings or artists’ photos, beyond sharing a link to a look or an artist’s page (see [What learners get](/terms#what-learners-get));
 - share contact details, promote yourself, or arrange bookings or payments outside Blurbule with people you met here (see [No self-promotion](/terms#no-self-promotion));
 - put ads or paid promotion on Blurbule (see [No ads](/terms#no-ads));
 - spam people, or collect information about other users;
@@ -286,7 +300,7 @@ We may change Blurbule and update these terms to improve the service or follow t
 
 ### Governing law
 
-These terms are governed by the law of [GOVERNING LAW: STATE/COUNTRY], and disputes will be heard in its courts. If you’re a consumer, you also keep the protection of the laws where you live, and you can bring a claim in your local courts.
+These terms are governed by the laws of the Province of Ontario and the federal laws of Canada that apply there, and disputes will be heard in the courts of Ontario. If you’re a consumer, you also keep the protection of the laws where you live, and you can bring a claim in your local courts.
 
 ### Talk to us first
 
@@ -302,9 +316,8 @@ If you have a problem, please contact us first. Most things can be sorted out qu
 
 ## Contact us
 
-- Email: [hello@blurbule.example](mailto:hello@blurbule.example), or about an order, a payment, a booking or a refund, [orders@blurbule.example](mailto:orders@blurbule.example)
+- Email: [hello@blurbule.com](mailto:hello@blurbule.com), or about an order, a payment, a booking or a refund, [orders@blurbule.com](mailto:orders@blurbule.com)
 - Our [Contact us](/contact) page
-- By post: MAPL TECH Inc., [REGISTERED ADDRESS]
-- Company number: [COMPANY REGISTRATION NUMBER]
+- Corporation number: 1684186-4
 
 We’ll send notices about your account to the email address on it.

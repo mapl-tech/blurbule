@@ -16,7 +16,8 @@ import { organizationLd } from "@/lib/site-nav";
 // spots were retouched so it holds up close: faint marks on the round mirror and a made-up word on the lash case. The
 // photo before it, an artist filming a tutorial at her vanity (tutorial-at-the-vanity.jpg), is kept, as are
 // learning-at-home.jpg, artist-getting-ready.jpg, recording-tutorial.jpg and artist-at-work.jpg.
-import heroPhoto from "@/assets/hero/following-along-on-her-laptop.jpg";
+// The blush round (2026-12-30, the user picked option 2): the artist on the screen brushes blush onto her cheek.
+import heroPhoto from "@/assets/hero/following-along-applying-blush.jpg";
 import whyBare from "@/assets/sample/why-bare.jpg";
 import whyAfter from "@/assets/sample/why-after.jpg";
 import {
@@ -229,7 +230,7 @@ export default function Home() {
           <div className="s-hero-photo">
             <Image
               src={heroPhoto}
-              alt="A learner at her makeup desk follows a makeup artist on her laptop, brush in hand, as the artist smiles and holds up a blush palette"
+              alt="A learner at her makeup desk follows a makeup artist on her laptop, brush in hand, as the artist sweeps blush onto her cheek"
               fill
               // The first thing on screen: fetched straight away, ahead of the scripts (Next 16 pairs these two for an
               // image at the top of the page, rather than preload).

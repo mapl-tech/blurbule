@@ -101,16 +101,31 @@ export async function startSession(userId: string, from?: { openedFrom: string; 
  * One per render (React's cache); outside a render (actions, route handlers) each call gets a new one, so the cookie is
  * read afresh there.
  */
-const signInCookie = cache((): { read: boolean; token: string | undefined } => ({ read: false, token: undefined }));
+const signInCookie = cache((): { read: boolean; token: string | undefined; inApp: boolean } => ({ read: false, token: undefined, inApp: false }));
 
 /**
- * Whether this browser was signed in by the iPhone app: a page the app opened (lib/app-web.ts), shown inside the app.
- * Digital things aren't sold with a card there (Apple's rule 3.1.1; the user, 2026-12-25): the app sells them through
- * Apple, and these pages say so instead (IN_APP_BUY).
+ * The mark a browser inside the iPhone app keeps (the user, 2026-12-30: "yes" to the money proposal's fix 4): set by
+ * /app-open, which every page the app opens goes through, signed in or not (a slow sign-in, or the login screen's
+ * Privacy and Terms links). It lasts as long as that browser does, so logging in on such a page, or out and in again,
+ * still finds it in the app. Only ever hides card checkout: anyone who sets it themselves just can't pay by card here.
+ */
+export const IN_APP_COOKIE = "bb_in_app";
+
+/**
+ * Whether this page is shown inside the iPhone app: the browser has the app's mark (IN_APP_COOKIE), or the app signed it
+ * in (a page the app opened, lib/app-web.ts). Digital things aren't sold with a card there (Apple's rule 3.1.1; the user,
+ * 2026-12-25): the app sells them through Apple, and these pages say so instead (IN_APP_BUY).
  */
 export async function openedByApp(): Promise<boolean> {
   const seen = signInCookie();
-  const token = seen.read ? seen.token : (await cookies()).get(COOKIE)?.value;
+  let token = seen.token;
+  let inApp = seen.inApp;
+  if (!seen.read) {
+    const jar = await cookies();
+    token = jar.get(COOKIE)?.value;
+    inApp = jar.get(IN_APP_COOKIE)?.value === "1";
+  }
+  if (inApp) return true;
   if (!token) return false;
   return !!(await one<{ x: number }>("SELECT 1 AS x FROM sessions WHERE id = ? AND opened_from IS NOT NULL", token));
 }
@@ -173,6 +188,7 @@ export async function getCurrentUser(): Promise<User | null> {
   const seen = signInCookie();
   seen.read = true;
   seen.token = jar.get(COOKIE)?.value;
+  seen.inApp = jar.get(IN_APP_COOKIE)?.value === "1";
   // Everything after this point (database reads, the current time) is per-request.
   await io();
   if (!token) return null;

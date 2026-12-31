@@ -318,6 +318,25 @@ html:has([data-newsletter-panel]:not([style*="display: none"] *)) [data-footer-n
   @media (hover: hover) { .btn-light:hover:not(:disabled, [aria-disabled="true"]) { background: var(--tint-peach); } }
   .btn-sm { min-height: 44px; padding: 0 16px; font-size: 15px; }
   .btn-lg { min-height: 56px; padding: 0 32px; font-size: 17px; }
+  /* The Share button on a look and an artist's page (components/ShareButton.tsx), and what it says once the link is
+     copied: a small cocoa bubble under it for a few seconds, read out as it shows. */
+  .share-wrap { position: relative; display: inline-flex; flex-direction: column; align-items: flex-end; }
+  .share-btn { padding-inline: 14px 18px; gap: 6px; }
+  /* A shared look's finished photo on the face-photo card (components/FaceGate.tsx): selfie-shaped, like the deck's. */
+  .share-gate-photo {
+    width: 136px; height: auto; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 20px; background: var(--blush-100);
+    box-shadow: 0 14px 30px -18px color-mix(in srgb, var(--cocoa) 55%, transparent);
+  }
+  @media (min-width: 768px) { .share-gate-photo { width: 160px; } }
+  /* Invite a friend (app/invite): the buttons stacked full width on phones, in a row from 640px; the note under them. */
+  .invite-actions { margin-top: 32px; display: flex; flex-direction: column; gap: 12px; width: 100%; }
+  @media (min-width: 640px) { .invite-actions { flex-direction: row; flex-wrap: wrap; justify-content: center; width: auto; } }
+  .invite-said { flex-basis: 100%; margin: 4px 0 0; font-size: 15px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+  .share-said {
+    position: absolute; top: calc(100% + 8px); right: 0; z-index: 5; width: max-content; max-width: min(20rem, 80vw);
+    padding: 6px 14px; border-radius: 16px; background: var(--ink); color: #fff; font-size: 14px; font-weight: 600;
+    line-height: 1.35; overflow-wrap: anywhere; box-shadow: 0 8px 20px -10px color-mix(in srgb, var(--cocoa) 60%, transparent);
+  }
   /* A legal page's Contents button, pinned on phones (LegalContents): it eases in once the list has scrolled away and
      out when the list or the footer is back. Visibility turns off at the end of the fade, so once hidden it's out of
      the tab order and the accessibility tree. */
@@ -1573,6 +1592,8 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
     .fa-tile-price { grid-column: 1 / -1; }
     .fa-tile-film { grid-row: span 2; }
     .fa-thumb { aspect-ratio: auto; flex: 1 1 auto; min-height: 300px; }
+    /* Approved instantly: the whole width under the other tiles, its icon beside the words. */
+    .fa-tile-wide { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 20px; }
   }
   @media (min-width: 1024px) {
     .fa-bento { grid-template-columns: repeat(3, minmax(0, 1fr)); }

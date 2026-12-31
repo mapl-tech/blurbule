@@ -6,7 +6,7 @@ import { siteOrigin } from "@/lib/site";
 import { run } from "@/lib/db";
 import { getPayment, needsTaxPlace, setLearnerPlace, stillPayable, stripeClientSecret, type Payment } from "@/lib/payments";
 import { isLivingCountry } from "@/lib/countries";
-import { caPostalCode, CA_PROVINCES, provincesForPostalCode } from "@/lib/tax-text";
+import { isCaProvince } from "@/lib/tax-text";
 
 // What the checkout page asks the server (components/CheckoutMethods.tsx): Stripe's card form, for the payer's own
 // payment, while it can still be paid.
@@ -61,8 +61,8 @@ export type TaxPlaceState = { error?: string; fieldErrors?: Record<string, strin
 
 /**
  * Where the learner lives, for GST/HST (lib/sales-tax.ts): asked on the checkout page while Blurbule charges it, and kept
- * on their account for next time. In Canada, their postal code says which province (and the territory, for one starting
- * with X). The checkout's total is worked out again (payments.setLearnerPlace).
+ * on their account for next time. In Canada, they choose their province or territory (the user, 2026-12-30). The
+ * checkout's total is worked out again (payments.setLearnerPlace).
  */
 export async function setTaxPlace(paymentId: string, _prev: TaxPlaceState, formData: FormData): Promise<TaxPlaceState> {
   const p = await ownPayment(paymentId);
@@ -70,18 +70,12 @@ export async function setTaxPlace(paymentId: string, _prev: TaxPlaceState, formD
   const country = String(formData.get("country") ?? "").trim().toUpperCase();
   if (!isLivingCountry(country)) return { fieldErrors: { country: "Choose your billing country." } };
   let province: string | null = null;
-  let postalCode: string | null = null;
   if (country === "CA") {
-    postalCode = caPostalCode(String(formData.get("postal_code") ?? ""));
-    if (!postalCode) return { fieldErrors: { postal_code: "Enter your postal code, like K1A 0B1." } };
-    const could = provincesForPostalCode(postalCode);
     const chosen = String(formData.get("province") ?? "").trim().toUpperCase();
-    province = could.length === 1 ? could[0] : could.includes(chosen) ? chosen : null;
-    if (!province) {
-      return { fieldErrors: { province: `Choose ${could.map((c) => CA_PROVINCES[c]).join(" or ")}.` } };
-    }
+    if (!isCaProvince(chosen)) return { fieldErrors: { province: "Choose your province or territory." } };
+    province = chosen;
   }
-  const done = await setLearnerPlace(p.id, { country, province, postalCode });
+  const done = await setLearnerPlace(p.id, { country, province, postalCode: null });
   if (done.error) return { error: done.error };
   refresh();
   return undefined;

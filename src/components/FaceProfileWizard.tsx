@@ -19,7 +19,7 @@ import { ShadePicker, UndertonePicker } from "./SkinTonePicker";
 import { noFaceNote, SkinSpotPhoto, SPOT_NOTE_TONE, spotNote, wholeFaceNote, type Spot, type SpotNote } from "./SkinSpotPhoto";
 import { SkinTypePicker, type SkinTypeChoice } from "./SkinTypePicker";
 import type { SkinType } from "@/lib/skin-types";
-import { AgreementNote, Field, NameFields, NewPasswordField, NewsletterTick, useBrowserTimezone } from "./AuthForms";
+import { AgreementNote, Field, HeardAboutField, NameFields, NewPasswordField, NewsletterTick, useBrowserTimezone } from "./AuthForms";
 import { BeforeAfter } from "./ui";
 import { signupInline, type AuthState } from "@/app/actions/auth";
 import { faceConsentText } from "@/lib/legal";
@@ -562,6 +562,7 @@ function PreviewStep({ preview, onSignedUp, saving }: { preview: Preview | null;
           <NameFields role="learner" errors={fe} />
           <Field label="Email" name="email" type="email" autoComplete="email" inputMode="email" error={fe.email} />
           <NewPasswordField error={fe.password} />
+          <HeardAboutField />
           <NewsletterTick boxed />
           <AgreementNote />
           <button className="btn btn-primary w-full" disabled={pending || saving}>

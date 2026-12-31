@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { Suspense, type ReactNode } from "react";
 import { requireUser } from "@/lib/auth";
 import { artistSide, isSale, LIVE_BOOKED_STATUSES, LIVE_HELD_STATUSES, learnerSide, lookStatusWords, person, teamActions, type ArtistLook, type Person, type Sale, type SessionRow } from "@/lib/admin-people";
+import { heardAboutLabel } from "@/lib/heard-about";
 import { bookingLabel } from "@/lib/bookings";
 import { knownUndertone, shadesName, toShades } from "@/lib/face";
 import { formatUsd } from "@/lib/money";
@@ -316,6 +317,8 @@ async function PersonFile({ params, searchParams }: { params: PageProps<"/admin/
             ["Artist since", p.artist_since ? day(p.artist_since, tz) : p.artist_left_at ? `Deleted ${day(p.artist_left_at, tz)}` : p.ever_artist ? "Deleted (date not recorded)" : "Not an artist"],
             ["Account deleted", p.deleted ? (day(p.deleted_at, tz) ?? "Date not recorded") : "No"],
             ["Time zone", zoneLabel(p.timezone)],
+            // "How did you hear about us?" at sign-up (optional, lib/heard-about.ts).
+            ["Heard about us", heardAboutLabel(p.heard_about) ? `${heardAboutLabel(p.heard_about)}${p.heard_about_other ? `: “${p.heard_about_other}”` : ""}` : "Didn’t say"],
           ]}
         />
       </Block>

@@ -2,8 +2,9 @@
 //   GET: what the app offers: the artist's tutorials that could be checked now, and the price of one check.
 //   POST {action:"start", looks:[id…]}: the product, quantity and token to buy with, or why not.
 //   POST {action:"finish", transactions:[jws…]}: Apple's signed purchases, recorded, their checks sent to our team.
+//   POST {action:"cancel", token}: they cancelled at Apple's sheet, so that purchase lets go of its tutorials at once.
 import { appBody, appJson, appUser } from "@/lib/app-auth";
-import { APP_CHECK_MOST, CHECK_PRODUCT_ID, finishAppChecks, startAppCheck } from "@/lib/app-checks";
+import { APP_CHECK_MOST, CHECK_PRODUCT_ID, cancelAppCheck, finishAppChecks, startAppCheck } from "@/lib/app-checks";
 import { CHECK_CENTS } from "@/lib/look-check-rules";
 import { looksToCheck } from "@/lib/look-checks";
 import { mediaUrl } from "@/lib/media";
@@ -39,6 +40,11 @@ export async function POST(req: Request) {
     if ((await recentAttempts(key, 10)) >= 40) return appJson({ error: "Too many tries. Wait a few minutes, then try again." }, 429);
     await noteAttempt(key);
     return appJson(await finishAppChecks(user.id, strings(body.transactions, 10)));
+  }
+  if (body.action === "cancel") {
+    if (typeof body.token !== "string" || !/^[0-9a-fA-F-]{36}$/.test(body.token)) return appJson({ error: "That request couldn’t be read. Try again." }, 400);
+    await cancelAppCheck(user.id, body.token);
+    return appJson({ ok: true });
   }
   return appJson({ error: "That request couldn’t be read. Try again." }, 400);
 }

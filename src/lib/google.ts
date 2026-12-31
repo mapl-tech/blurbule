@@ -10,6 +10,7 @@ import { NAME_MAX } from "./names";
 import { sitePathOrNull, withFlash } from "./paths";
 import { setNames, startFresh } from "./account";
 import { firstStepAfterGoogle, fullName, insertAccount, validTimezone } from "./new-account";
+import { markHeardAsk } from "./heard-about-save";
 
 // Signing in with Google (the user, 2026-12-11: Google beside email and password). The person goes to Google and comes
 // back to /api/auth/google/callback with a one-time code, which the server swaps for Google's answer about who they are.
@@ -498,6 +499,8 @@ async function signUp(trip: Trip, profile: GoogleProfile): Promise<string> {
   }
   // The app takes them to their first step itself (appSignIn).
   if (trip.app_challenge) return appSignIn(id, trip.app_challenge, "new");
+  // They skipped the sign-up form, and its "How did you hear about us?": asked once on a page after this one.
+  await markHeardAsk(id);
   await startSession(id);
   return firstStepAfterGoogle(trip);
 }

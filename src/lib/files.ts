@@ -7,8 +7,9 @@ import { deleteObject, deletePrefix, putObject } from "./storage";
 import { SPEECH, folderOf, isPlaylist, variantsPrefix } from "./storage-keys";
 import { mediaUrl } from "./media";
 import { PAUSED_SQL, TAX_GIVEN } from "./card-sql";
+import { canSeeTryPhoto } from "./try-access";
 
-export type FileKind = "bare_photo" | "look_photo" | "video" | "recording";
+export type FileKind = "bare_photo" | "look_photo" | "video" | "recording" | "try_photo";
 export type StoredFile = {
   id: string;
   owner_id: string;
@@ -74,7 +75,7 @@ async function preparePhoto(input: Buffer): Promise<Buffer> {
  * Keeps a photo: checked and re-saved (preparePhoto), then put in storage. Tutorial videos don't come through here:
  * they go straight from the artist's browser to storage, in pieces (lib/uploads.ts).
  */
-export async function saveUpload(owner: User, kind: "bare_photo" | "look_photo", file: File): Promise<StoredFile> {
+export async function saveUpload(owner: Pick<User, "id">, kind: "bare_photo" | "look_photo" | "try_photo", file: File): Promise<StoredFile> {
   const mime = file.type.split(";")[0];
   if (!PHOTO_TYPES.includes(mime)) throw new UploadError("That file type isn’t supported. Use a JPG, PNG or WebP.");
   if (file.size > PHOTO_MAX_BYTES) throw new UploadError(tooLarge());
@@ -133,7 +134,7 @@ export async function removeStored(file: Pick<StoredFile, "id" | "kind" | "path"
     else {
       await deleteObject(file.path);
       // Every resized copy goes too: deleting a face has to delete all of it.
-      if (file.kind === "bare_photo" || file.kind === "look_photo") await deletePrefix(variantsPrefix(file.id));
+      if (file.kind === "bare_photo" || file.kind === "look_photo" || file.kind === "try_photo") await deletePrefix(variantsPrefix(file.id));
     }
   } catch (err) {
     console.error(`[files] Couldn't remove file ${file.id} from storage. The clean-up will.`, err);
@@ -163,6 +164,8 @@ export { mediaUrl };
  * - tutorial videos: the expert who made them, and learners who bought the look: its video now, and the one in the
  *   version they bought, which they keep after the artist replaces it (lib/snapshots.ts)
  * - session recordings: the two people in that session
+ * - Tries' photos (lib/tries.ts): members only, signed in, while the Try is on a look that shows Tries, not hidden by our
+ *   team, and neither member has blocked the other
  * A learner's tutorial or recording is paused while a bank dispute of what they paid for it, ruled theirs, is unpaid.
  * Admins can see everything, to help people and look into problems.
  */
@@ -204,6 +207,8 @@ export async function canAccessFile(file: StoredFile, viewer: User | null): Prom
           viewer.id,
         )
       );
+    case "try_photo":
+      return !!viewer && (await canSeeTryPhoto(file.id, viewer.id));
     case "recording":
       return (
         !!viewer &&

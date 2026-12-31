@@ -9,6 +9,8 @@ import { removedLooks } from "@/lib/moderation";
 import { putBack } from "@/app/actions/admin";
 import { PageIntro, Pills, Stats } from "@/components/admin/Dash";
 import { ReportsTable } from "@/components/admin/ReportsTable";
+import { TryReports } from "@/components/admin/TryReports";
+import { tryReportCounts, tryReportItems } from "@/lib/tries";
 import { PageSkeleton } from "@/components/ui";
 
 export const metadata = { title: "Admin: Reports" };
@@ -32,9 +34,11 @@ async function AdminReports({ searchParams }: { searchParams: PageProps<"/admin/
   const show = SHOWS.find((s) => s.key === sp.show)?.key ?? "open";
   const c = await reportCounts();
   const items = await reportItems(show, tz);
+  const tryItems = await tryReportItems(show);
+  const tc = await tryReportCounts();
   const notice = typeof sp.report === "string" ? NOTICES[sp.report] : undefined;
   const removed = await removedLooks();
-  const counts = { open: c.open, decided: c.decided, all: c.open + c.decided };
+  const counts = { open: c.open + tc.open, decided: c.decided + tc.decided, all: c.open + c.decided + tc.open + tc.decided };
   // Reports that led to a refund or a bank dispute are on the Cases tab now (the user, 2026-12-13).
   const moved = await movedReports();
 
@@ -51,9 +55,11 @@ async function AdminReports({ searchParams }: { searchParams: PageProps<"/admin/
         items={[
           {
             label: "Waiting for you",
-            value: String(c.open),
-            note: c.open ? `${c.openProblems} from learners who paid, ${formatUsd(c.atStake)} at stake` : "Nothing to decide",
-            tone: c.open ? "warn" : "plain",
+            value: String(c.open + tc.open),
+            note: c.open + tc.open
+              ? `${c.openProblems} from learners who paid, ${formatUsd(c.atStake)} at stake${tc.open ? `; ${tc.open} about Tries` : ""}`
+              : "Nothing to decide",
+            tone: c.open + tc.open ? "warn" : "plain",
           },
           {
             label: "Refunded, last 30 days",
@@ -104,6 +110,19 @@ async function AdminReports({ searchParams }: { searchParams: PageProps<"/admin/
         ) : (
           <ReportsTable items={items} tz={tz} openKey={typeof sp.open === "string" ? sp.open : undefined} />
         )}
+      </section>
+
+      {/* Tries and their comments members reported (lib/tries.ts): our team hides one or leaves it up. */}
+      <section aria-labelledby="try-reports-h" className="mt-14">
+        <h2 id="try-reports-h" className="display display-4 text-ink">
+          Tries and comments
+        </h2>
+        <p className="mt-2 max-w-[44rem] text-small text-ink-2">
+          {show === "open"
+            ? `Reported by members, the newest first. Hide one that breaks the community rules, or leave it up: nothing is hidden until you decide. ${tc.open ? "" : "None waiting."}`
+            : "Reported by members, the newest first. Put back one that was hidden by mistake."}
+        </p>
+        {tryItems.length > 0 ? <TryReports items={tryItems} tz={tz} /> : show !== "open" && <p className="mt-4 border-y border-line py-5 text-small text-ink-2">None here yet.</p>}
       </section>
 
       {removed.length > 0 && (

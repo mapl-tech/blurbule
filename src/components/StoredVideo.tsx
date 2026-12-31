@@ -37,6 +37,53 @@ function Player({ src, hls, videoRef, watchOnly, children, ...props }: Props) {
   const [failed, setFailed] = useState(false);
   // Each try sets the video up afresh; a retry picks up where it stopped, and plays.
   const [attempt, setAttempt] = useState(0);
+
+  // Full screen on a phone turns a landscape video sideways (the user, 2026-12-30: "allow videos to be rotatable (to
+  // landscape) on mobile screen"), where the browser lets a page turn the screen (Chrome on Android), and lets go when
+  // full screen ends. Safari on an iPhone plays full screen in its own player, which turns with the phone by itself.
+  useEffect(() => {
+    const el = elementRef.current;
+    const orientation = typeof screen !== "undefined" ? (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }) : null;
+    if (!el || !orientation?.lock) return;
+    let locked = false;
+    const full = () => document.fullscreenElement === el;
+    // Sideways for a wide (or square) video; a tall one stays upright. A video not started yet has no size until it
+    // loads, so that waits for its first frame's size.
+    const turn = () => {
+      if (!full() || !el.videoWidth || el.videoWidth < el.videoHeight) return;
+      orientation.lock!("landscape").then(
+        () => {
+          locked = true;
+          // Left full screen while the phone was turning.
+          if (!full()) {
+            locked = false;
+            try {
+              orientation.unlock();
+            } catch {}
+          }
+        },
+        () => {},
+      );
+    };
+    const onChange = () => {
+      if (full()) {
+        const phone = matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 600;
+        if (!phone) return;
+        if (el.videoWidth) turn();
+        else el.addEventListener("loadedmetadata", turn, { once: true });
+      } else if (locked) {
+        locked = false;
+        try {
+          orientation.unlock();
+        } catch {}
+      }
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onChange);
+      el.removeEventListener("loadedmetadata", turn);
+    };
+  }, [elementRef]);
   const resumeAt = useRef(0);
 
   useEffect(() => {

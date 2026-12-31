@@ -89,6 +89,10 @@ async function SignupColumn({ searchParams }: { searchParams: PageProps<"/signup
               <ul role="list" className="s-checks su-checks mb-8">
                 <li>
                   <Check />
+                  Approved instantly
+                </li>
+                <li>
+                  <Check />
                   Your first {FREE_LOOKS} looks are free
                 </li>
                 <li>

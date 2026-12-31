@@ -159,6 +159,16 @@ export function Camera({ className = "size-5" }: IconProps) {
   );
 }
 
+/** A photo camera: taking or posting a photo (Camera is the video camera of live sessions). */
+export function PhotoCamera({ className = "size-5" }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>
+      <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h2l1.2-2h4.6l1.2 2h2A1.5 1.5 0 0 1 17 7.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z" {...line} />
+      <circle cx="10" cy="10.75" r="2.75" {...line} />
+    </svg>
+  );
+}
+
 /** A person: an artist's profile. */
 export function Person({ className = "size-5" }: IconProps) {
   return (
@@ -450,6 +460,26 @@ export function Clock({ className = "size-5" }: IconProps) {
     <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>
       <circle cx="10" cy="10" r="7" {...line} />
       <path d="M10 6v4.2l2.8 1.8" {...line} />
+    </svg>
+  );
+}
+
+/** Sharing a link: an arrow rising out of an open box, as phones draw it. */
+export function ShareUp({ className = "size-5" }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>
+      <path d="M10 12.2V3.2M6.6 6.4 10 3l3.4 3.4" {...line} />
+      <path d="M7.2 9H5.6c-.9 0-1.6.7-1.6 1.6v5c0 .9.7 1.6 1.6 1.6h8.8c.9 0 1.6-.7 1.6-1.6v-5c0-.9-.7-1.6-1.6-1.6h-1.6" {...line} />
+    </svg>
+  );
+}
+
+/** A link to copy: two chain links. */
+export function LinkChain({ className = "size-5" }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>
+      <path d="M8.6 11.4a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2l-1 1" {...line} />
+      <path d="M11.4 8.6a3 3 0 0 0-4.2 0l-2.6 2.6a3 3 0 0 0 4.2 4.2l1-1" {...line} />
     </svg>
   );
 }

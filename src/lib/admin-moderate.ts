@@ -1,4 +1,5 @@
 import "server-only";
+import { triesPhotosOf } from "./tries";
 import { all, nowIso, one, run, tx } from "./db";
 import { deleteFile } from "./files";
 import { deleteFace } from "./queries";
@@ -154,6 +155,8 @@ export async function deleteListing(lookId: string, note: string, adminId: strin
   const files = [
     row.photo_before, row.photo_front, row.photo_left, row.photo_right, row.video_file,
     ...(await all<{ id: string | null }>("SELECT source_file AS id FROM video_jobs WHERE look_id = ?", lookId)).map((j) => j.id),
+    // Tries of it go with it (lib/tries.ts), and their photos.
+    ...(await triesPhotosOf([lookId])),
   ].flatMap((id) => (id ? [id] : []));
   // Checkouts started for it and never paid can't be finished now, on Stripe's form either (payments.closeCheckouts);
   // the versions kept for them go with it.

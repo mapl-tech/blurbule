@@ -7,6 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { sitePathOrNull } from "@/lib/paths";
 import { finishAppleSignup, finishGoogleSignup, login, signup, type AuthState } from "@/app/actions/auth";
 import { NAME_MAX } from "@/lib/names";
+import { HEARD_ABOUT, HEARD_OTHER_MAX } from "@/lib/heard-about";
 import { MIN_AGE } from "@/lib/legal";
 import { PASSWORD_MANAGER_RULES, PASSWORD_MAX, PASSWORD_RULES } from "@/lib/password-rules";
 import type { Side } from "@/lib/sides";
@@ -333,6 +334,7 @@ function FinishSignupForm({ provider, email, first, last }: { provider: "google"
         </p>
       </div>
       <input type="hidden" name="timezone" value={tz} />
+      <HeardAboutField />
       <NewsletterTick boxed />
       <AgreementNote />
       <button className="btn btn-primary w-full" disabled={pending}>
@@ -393,6 +395,7 @@ export function SignupForm({
         {params.getAll("depth").map((d) => (
           <input key={d} type="hidden" name="depth" value={d} />
         ))}
+        <HeardAboutField />
         <NewsletterTick boxed />
         <AgreementNote />
         <button className="btn btn-primary w-full" disabled={pending}>
@@ -441,6 +444,41 @@ export function LoginForm() {
         </Link>
       </p>
     </form>
+  );
+}
+
+/**
+ * "How did you hear about us?" (the user, 2026-12-30), optional: it starts on an empty choice, and skipping it is fine.
+ * Choosing Other opens a short box to say where. Sent with the form (heardAbout, heardAboutOther) and kept on the account
+ * (lib/heard-about.ts).
+ */
+export function HeardAboutField() {
+  const id = useId();
+  const [choice, setChoice] = useState("");
+  return (
+    <div className="flex flex-col gap-3">
+      <div>
+        <label htmlFor={`${id}-q`} className="field-label">
+          How did you hear about us? <span className="font-normal text-ink-2">(optional)</span>
+        </label>
+        <select id={`${id}-q`} name="heardAbout" value={choice} onChange={(e) => setChoice(e.target.value)} className="input">
+          <option value="">Choose one</option>
+          {HEARD_ABOUT.map((h) => (
+            <option key={h.key} value={h.key}>
+              {h.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      {choice === "other" && (
+        <div>
+          <label htmlFor={`${id}-o`} className="field-label">
+            Where? <span className="font-normal text-ink-2">(optional)</span>
+          </label>
+          <input id={`${id}-o`} name="heardAboutOther" type="text" maxLength={HEARD_OTHER_MAX} autoComplete="off" className="input" />
+        </div>
+      )}
+    </div>
   );
 }
 

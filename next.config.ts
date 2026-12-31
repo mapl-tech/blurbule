@@ -28,6 +28,8 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     // Read from disk as pages are made: the blog's posts (lib/blog.ts) and the legal pages (lib/legal-doc.ts).
     "/*": ["./src/content/**/*.md"],
+    // A look's link preview picture (lib/share-card.tsx): the site's letters and logo, read from disk as it's drawn.
+    "/looks/[id]/share-card": ["./src/assets/share-card/*"],
   },
   outputFileTracingExcludes: {
     "/*": SERVER_NEVER_READS,

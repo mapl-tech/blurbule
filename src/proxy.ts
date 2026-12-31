@@ -6,12 +6,12 @@ import { NextResponse, type NextRequest } from "next/server";
  *
  * What other services call stays open, because each has a check of its own (OPEN): Stripe’s, Wise’s and Apple’s webhooks (each
  * signed by its sender), Netlify's timer (/api/cron, CRON_SECRET), the video worker (/api/video-jobs, VIDEO_WORKER_SECRET), and the
- * unsubscribe and confirmation links in newsletter emails (a token per subscriber: following the confirmation link is
+ * unsubscribe and confirmation links in newsletter emails, and the link that turns off the reminders to get started (a token per subscriber or account: following the confirmation link is
  * all it takes to confirm, the user 2026-12-15). So does the site's built code (/_next/static), which
  * holds nobody's data. The lock runs on every address and decides from the address as the site will read it
  * (request.nextUrl: "/api/cron/../learn" is "/learn"), so no spelling of an address slips past it.
  */
-const OPEN = new Set(["/api/stripe/webhook", "/api/wise/webhook", "/api/apple/notifications", "/api/cron", "/api/video-jobs", "/api/newsletter/unsubscribe", "/newsletter/unsubscribe", "/newsletter/confirm"]);
+const OPEN = new Set(["/api/stripe/webhook", "/api/wise/webhook", "/api/apple/notifications", "/api/cron", "/api/video-jobs", "/api/newsletter/unsubscribe", "/newsletter/unsubscribe", "/newsletter/confirm", "/api/reminders/off", "/reminders/off"]);
 const OPEN_FOLDER = "/_next/static/";
 
 export async function proxy(request: NextRequest) {

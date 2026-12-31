@@ -14,6 +14,8 @@ import { LEARNER_PORTAL, noticeSideSql } from "@/lib/portal";
 import { TAX_GIVEN } from "@/lib/card-sql";
 import { PageSkeleton, formatWhen } from "@/components/ui";
 import { ArrowRight } from "@/components/icons";
+import { myTries } from "@/lib/tries";
+import { MyTriesGrid } from "@/components/MyTries";
 
 export const metadata = { title: LEARNER_PORTAL };
 
@@ -77,6 +79,7 @@ async function Overview() {
   );
   const saved = (await pickedArtists(profile ? toMatchProfile(profile) : null, user.id, "saved")).slice(0, 4);
   const payments = await learnerPayments(user.id, 3);
+  const tries = await myTries(user);
   const news = await all<News>(
     // The learner side's notices only (someone who also teaches has theirs in the studio), and no new match with an
     // artist learners can't find now: hidden since (bookings.hideArtist), or whose tax information isn't in, as on the
@@ -263,6 +266,20 @@ async function Overview() {
           </p>
         </Card>
       </div>
+
+      {/* Their Tries (lib/tries.ts), once they've posted one: the latest four, and the way to all of them. */}
+      {tries.length > 0 && (
+        <section aria-labelledby="tries-h" className="card p-5 md:p-6">
+          <h2 id="tries-h" className="display display-4 text-ink">
+            Your Tries
+          </h2>
+          <p className="mt-1 text-small text-ink-2">How your looks turned out. Only members see them.</p>
+          <MyTriesGrid tries={tries.slice(0, 4)} className="mt-4" />
+          <Link href="/tries" className="link mt-4 inline-flex min-h-11 items-center text-small font-semibold">
+            All your Tries
+          </Link>
+        </section>
+      )}
 
       {/* Someone who only learns: teaching is a step away, with the same account. */}
       {!user.teaches && user.role !== "admin" && (

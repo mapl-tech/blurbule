@@ -22,6 +22,8 @@ export type AdminCounts = {
   payouts: number;
   /** Reports sent with “Report it” still open. */
   reported: number;
+  /** Reports of Tries and their comments waiting for our team (lib/tries.ts). */
+  triesReported: number;
   /** Artists hidden from learners. */
   hidden: number;
   /** Blog posts waiting for approval. */
@@ -80,6 +82,7 @@ export async function adminCounts(): Promise<AdminCounts> {
     payouts,
     // One for each report sent with "Report it", as the Reports tab lists them.
     reported: await count("SELECT COUNT(*) AS n FROM reports WHERE status = 'open'"),
+    triesReported: await count("SELECT COUNT(*) AS n FROM try_reports WHERE status = 'open'"),
     hidden: await count("SELECT COUNT(*) AS n FROM expert_profiles WHERE hidden_at IS NOT NULL AND left_at IS NULL"),
     drafts: await count("SELECT COUNT(*) AS n FROM blog_posts WHERE status = 'draft'"),
     issue,
@@ -100,7 +103,7 @@ export function tabCounts(c: AdminCounts): AdminTabCounts {
     payments: c.payouts,
     // Hidden artists are on People › Artists (the user, 2026-12-13), each with their file to show them again.
     people: c.hidden,
-    reports: c.reports + c.reportFixes + c.reported,
+    reports: c.reports + c.reportFixes + c.reported + c.triesReported,
     blog: c.drafts,
     newsletter: c.issue,
     affiliates: c.links,

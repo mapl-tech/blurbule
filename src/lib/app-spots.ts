@@ -9,6 +9,8 @@ import { COUNTS_SQL, FREE_LOOKS, LOOK_WEIGHT_SQL, SPOTS_MAX_BUY, fitLooksToRoom,
 import { appPlanOf, type AppSpotPlan } from "./app-spot-room";
 import { timeUp } from "./job-runs";
 import { centsOfTutorialProduct } from "./app-tutorials";
+import { formatUsd } from "./money";
+import { mailTeamAlert } from "./mails";
 
 // Look spots in the iPhone app, as an App Store subscription (the user, 2026-12-25: "yes" to what Claude described):
 //   - "Room for N more looks", 1 to 20, each its own auto-renewable subscription in one subscription group, ranked so
@@ -21,7 +23,9 @@ import { centsOfTutorialProduct } from "./app-tutorials";
 //     the site's Cancel renewal does: the others are deleted that day. Cancelling is in their Apple subscriptions, which
 //     the app opens; the app then asks which looks to keep when the month ends.
 //   - A payment Apple can't take, a refund or the month ending without a renewal ends the room: the newest looks that no
-//     longer fit go back to drafts and come back on sale when there's room again (look-spots.fitLooksToRoom).
+//     longer fit go back to drafts and come back on sale when there's room again (look-spots.fitLooksToRoom). Room set to
+//     renew waits up to a day for Apple's renewal after its month ends (the user, 2026-12-30; app-spot-room.RENEWAL_WAIT_MS),
+//     and the site never charges for, or records as owed, looks the app's room paid for (look-spots.renewDue).
 //   - An artist already paying for spots on the site sees their room in the app but can't buy room there until that
 //     month is over, and the site doesn't sell spots while the app's room runs, so nobody pays twice.
 //   - Each charge for it (the first month, each renewal, more room part-way through a month) is kept as a payment, kind
@@ -79,11 +83,11 @@ function roomChargeCents(t: JWSTransactionDecodedPayload, spots: number): number
  * its own; Apple gives back what was left of the old month itself without saying how much (its monthly statement has
  * it), so the old one stays as it was charged. Inside applyRoomTransaction's transaction.
  */
-async function keepRoomPayment(t: JWSTransactionDecodedPayload, spots: number, expertId: string) {
+async function keepRoomPayment(t: JWSTransactionDecodedPayload, spots: number, expertId: string): Promise<boolean> {
   const cents = roomChargeCents(t, spots);
-  if (cents === null || !t.transactionId || !t.originalTransactionId) return;
+  if (cents === null || !t.transactionId || !t.originalTransactionId) return false;
   const appleCents = Math.round(cents * APPLE_COMMISSION);
-  await run(
+  const { changes } = await run(
     `INSERT OR IGNORE INTO payments (id, user_id, expert_id, kind, ref_id, price_cents, user_fee_cents, expert_fee_cents, total_cents, expert_net_cents,
        platform_cents, status, provider, provider_ref, paid_at, buyer_country, transfer_ref,
        apple_transaction_id, apple_environment, apple_cents, apple_storefront, apple_currency, apple_price_milli)
@@ -91,6 +95,58 @@ async function keepRoomPayment(t: JWSTransactionDecodedPayload, spots: number, e
     await newPaymentId(), expertId, expertId, t.originalTransactionId, cents, cents, cents - appleCents, t.transactionId, iso(t.purchaseDate) ?? nowIso(),
     t.storefront ? (COUNTRY[t.storefront] ?? t.storefront) : null,
     t.transactionId, String(t.environment), appleCents, t.storefront ?? null, t.currency ?? null, typeof t.price === "number" ? t.price : null,
+  );
+  return Number(changes) > 0;
+}
+
+/** "January 24, 2027", in UTC: for our team's emails, which give exact dates. */
+const utcDay = (at: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", year: "numeric", month: "long", day: "numeric" }).format(new Date(at));
+
+/**
+ * Apple charged for room while look spots bought on the website for the same days were running (the user, 2026-12-30:
+ * "yes" to the money proposal's fix 1, refunds "by hand"): the app asks again before Apple's sheet opens, but two phones,
+ * or a purchase a family organiser approves later, can still get here. Nothing is refunded by itself: our team is
+ * emailed with the artist, both purchases, the days they share and what each cost, and refunds the website's
+ * overlapping days by hand if it's right to. Once per Apple charge (keepRoomPayment's payment is new).
+ */
+async function tellTeamRoomOverlap(expertId: string, t: JWSTransactionDecodedPayload, spots: number) {
+  const bought = iso(t.purchaseDate);
+  const ends = iso(t.expiresDate);
+  if (!bought || !ends) return;
+  const site = await all<{ id: string; spots: number; cycle_start: string; cycle_end: string; cents: number; tax_cents: number; status: string; payment_id: string | null }>(
+    `SELECT id, spots, cycle_start, cycle_end, cents, tax_cents, status, payment_id FROM look_spots
+      WHERE expert_id = ? AND status IN ('paid','owed') AND cycle_end > ? AND cycle_start < ? ORDER BY cycle_start, created_at`,
+    expertId, bought, ends,
+  );
+  if (!site.length) return;
+  const who = await one<{ display_name: string; email: string }>("SELECT display_name, email FROM users WHERE id = ?", expertId);
+  const paid = await one<{ id: string; price_cents: number; apple_currency: string | null; apple_price_milli: number | null }>(
+    "SELECT id, price_cents, apple_currency, apple_price_milli FROM payments WHERE apple_transaction_id = ? AND kind = 'room'",
+    t.transactionId,
+  );
+  const appleAmount = paid?.apple_currency && typeof paid.apple_price_milli === "number"
+    ? new Intl.NumberFormat("en-US", { style: "currency", currency: paid.apple_currency }).format(Number(paid.apple_price_milli) / 1000)
+    : formatUsd(paid?.price_cents ?? 0);
+  const DAY = 86_400_000;
+  const lines = site.map((r) => {
+    const from = Math.max(Date.parse(r.cycle_start), Date.parse(bought));
+    const to = Math.min(Date.parse(r.cycle_end), Date.parse(ends));
+    const shared = Math.max(1, Math.round((to - from) / DAY));
+    const month = Math.max(1, Math.round((Date.parse(r.cycle_end) - Date.parse(r.cycle_start)) / DAY));
+    return `Website: ${r.spots} look spot${r.spots === 1 ? "" : "s"}, ${utcDay(r.cycle_start)} to ${utcDay(r.cycle_end)}, ${formatUsd(Number(r.cents))}${
+      Number(r.tax_cents) ? ` plus ${formatUsd(Number(r.tax_cents))} tax` : ""
+    } (${r.status}${r.payment_id ? `, payment ${r.payment_id}` : ""}). Shared with the app’s room: ${utcDay(new Date(from).toISOString())} to ${utcDay(new Date(to).toISOString())}, ${shared} of its ${month} days.`;
+  });
+  await mailTeamAlert(
+    "Look spots paid for twice: in the app and on the website",
+    [
+      `${who?.display_name ?? "An artist"} (${who?.email ?? expertId}) paid Apple for room for ${spots} more look${spots === 1 ? "" : "s"} while look spots bought on the website were running.`,
+      `App: ${appleAmount}${paid ? ` (payment ${paid.id})` : ""}, Apple transaction ${t.transactionId}, ${utcDay(bought)} to ${utcDay(ends)}.`,
+      ...lines,
+      "Nothing was refunded automatically. If it’s right to, refund the website’s overlapping days by hand. Only Apple can refund the app’s charge.",
+    ],
+    `/admin/people/${expertId}`,
+    "orders",
   );
 }
 
@@ -127,6 +183,7 @@ export async function applyRoomTransaction(t: JWSTransactionDecodedPayload, rene
   }
   if (renewal && renewal.originalTransactionId !== otid) return { error: "That renewal information is for another subscription.", status: 400 };
   const purchased = t.purchaseDate;
+  let fresh = false;
   const r = await tx<Applied>(async () => {
     const existing = await one<AppSpotPlan>("SELECT * FROM app_spot_plans WHERE original_transaction_id = ? FOR UPDATE", otid);
     const owner = t.appAccountToken ? await one<{ id: string }>("SELECT id FROM users WHERE app_account_token = ?", t.appAccountToken.toLowerCase()) : null;
@@ -174,10 +231,16 @@ export async function applyRoomTransaction(t: JWSTransactionDecodedPayload, rene
       );
     }
     // The charge itself, kept as a payment once (the user, 2026-12-30).
-    await keepRoomPayment(t, spots, expertId);
+    fresh = await keepRoomPayment(t, spots, expertId);
     return { plan: (await one<AppSpotPlan>("SELECT * FROM app_spot_plans WHERE original_transaction_id = ?", otid))! };
   });
   if ("plan" in r) {
+    // A new charge while website look spots ran: our team hears, to refund the website's days by hand.
+    if (fresh && !t.revocationDate) {
+      await tellTeamRoomOverlap(r.plan.expert_id, t, spots).catch((err) =>
+        console.error(`[app spots] Couldn't tell our team about Apple transaction ${t.transactionId} overlapping website look spots.`, err),
+      );
+    }
     // Refunded by Apple (its REFUND notification, or the app sending the transaction after): the payment too.
     if (t.revocationDate) await roomRefunded(t);
     // Looks they chose not to keep stay chosen only while they're still going (cancelled, or less room next time).
@@ -373,9 +436,9 @@ export async function chooseRoomKeep(expertId: string, tz: string, shown: string
 }
 
 /**
- * The scheduled step (lib/scheduled.ts): artists whose room paid for in the app ended or came back lately (a month
- * over without a renewal, a grace period run out, or one Apple's notifications didn't reach us about), their looks
- * fitted to their room.
+ * The scheduled step (lib/scheduled.ts), run before the site's look spots: artists whose room paid for in the app ended
+ * or came back lately (a month over without a renewal, after the day's wait for one, a grace period run out, or one
+ * Apple's notifications didn't reach us about), their looks fitted to their room.
  */
 export async function settleAppSpots(now = Date.now()) {
   const since = new Date(now - 40 * 86_400_000).toISOString();

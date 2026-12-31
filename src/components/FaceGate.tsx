@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Face, Lock } from "./icons";
 import { HeroCtaWatch } from "./HeroCtaWatch";
+import { photoSrcSet } from "@/lib/media";
 
 /**
  * What an artist's page or a look's page shows someone without a face photo (lib/face-gate.ts), on the same address:
@@ -8,6 +9,9 @@ import { HeroCtaWatch } from "./HeroCtaWatch";
  * them back here once their photo is saved. Nothing else of the page: no photos, prices or details. One card in the
  * middle of the page, and its button is the page's one main action: the header's "Find my matches" steps back while
  * it shows (HeroCtaWatch), as both lead to the same step.
+ *
+ * Opened from a friend's Share (?shared=1, components/ShareButton.tsx; the user, 2026-12-31), it says a friend shared it,
+ * and a look's card adds its finished photo, its name and its artist's first name: what the link's preview already showed.
  */
 export function FaceGate({
   kind,
@@ -15,6 +19,7 @@ export function FaceGate({
   path,
   signedIn,
   teachesOnly = false,
+  shared,
 }: {
   kind: "artist" | "look";
   heading: string;
@@ -25,16 +30,39 @@ export function FaceGate({
    * see other artists' pages). They already have their photo, so they're asked to add learning, which uses it.
    */
   teachesOnly?: boolean;
+  /** From a friend's Share: the artist's first name, and for a look, its finished photo when it's public. */
+  shared?: { artist: string; photo?: string | null };
 }) {
   const back = encodeURIComponent(path);
+  const title =
+    shared && kind === "look" ? "A friend shared this look with you" : shared && kind === "artist" ? `A friend shared ${heading}’s page with you` : heading;
   return (
     <div className="container-page pt-8 pb-12 md:pt-16 md:pb-20">
       <div className="card mx-auto flex max-w-[44rem] flex-col items-center px-6 py-10 text-center md:px-14 md:py-14">
-        <span aria-hidden className="mb-5 flex size-14 items-center justify-center rounded-full bg-blush-100 text-rose-700">
-          <Face className="size-7" />
-        </span>
+        {shared?.photo ? (
+          // eslint-disable-next-line @next/next/no-img-element -- a media-route photo with its own widths (lib/media.ts)
+          <img
+            src={`${shared.photo}?w=320`}
+            srcSet={photoSrcSet(shared.photo)}
+            sizes="160px"
+            alt={`${heading}, finished`}
+            width={160}
+            height={213}
+            className="share-gate-photo mb-6"
+          />
+        ) : (
+          <span aria-hidden className="mb-5 flex size-14 items-center justify-center rounded-full bg-blush-100 text-rose-700">
+            <Face className="size-7" />
+          </span>
+        )}
         <p className="s-label s-label-peach mb-4">{teachesOnly ? "For learners" : "Face photo first"}</p>
-        <h1 className="display display-2 text-balance text-ink">{heading}</h1>
+        <h1 className="display display-2 text-balance text-ink">{title}</h1>
+        {shared && kind === "look" && (
+          <p className="mt-3 text-balance text-body font-semibold text-ink" data-shared-look>
+            {heading}
+            {shared.artist && <span className="font-normal text-ink-2"> by {shared.artist}</span>}
+          </p>
+        )}
         <p className="lede mt-4 max-w-[34rem]">
           {teachesOnly
             ? kind === "artist"

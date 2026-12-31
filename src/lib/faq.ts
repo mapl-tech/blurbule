@@ -177,6 +177,38 @@ export const FAQ_GROUPS: FaqGroup[] = [
     ],
   },
   {
+    id: "tries",
+    title: "Tries",
+    items: [
+      {
+        id: "what-are-tries",
+        q: "What are Tries?",
+        a: "Photos learners post on a look’s page to show how it turned out on them. Members can heart them and comment, and the look’s artist can reply with a tip.",
+      },
+      {
+        id: "who-can-post",
+        q: "Who can post a Try?",
+        a: "Learners who unlocked the look, by buying its tutorial or having a live session for it. You can post up to 10 a day.",
+      },
+      {
+        id: "who-sees-tries",
+        q: "Who can see my Try?",
+        a: "Only signed-in Blurbule members, on the look’s page. If your note or a comment names what’s in the tutorial, like a product or a step, only people who unlocked the look see that part. People who aren’t signed in can’t see it, and nor can anyone you’ve blocked. We never use Try photos for matching.",
+      },
+      {
+        id: "delete-try",
+        q: "Can I delete a Try?",
+        a: "Anytime. Tap the three dots on it and choose Delete. Its photo, hearts and comments go for good.",
+      },
+      {
+        id: "unkind-comment",
+        q: "Someone left an unkind comment. What can I do?",
+        a: "Tap the three dots on it to report it or block them. Our team reads every report and decides what to hide. On your own Try, you can also remove comments or turn them off.",
+        link: { href: "/community-rules", label: "Read the community rules" },
+      },
+    ],
+  },
+  {
     id: "artists",
     title: "For makeup artists",
     items: [
@@ -213,11 +245,6 @@ export const FAQ_GROUPS: FaqGroup[] = [
         a: `Your first ${FREE_LOOKS} published looks are free, and a look you teach both as a tutorial and live counts as 2. Drafts are free: you can have one at a time, so publish or delete it to start another. Each look above 3 takes a look spot: from ${SPOT_PRICE_WORDS} a month, or less each in bundles (${SPOT_BUNDLE_WORDS}), charged to your card on file with the card processing fee and any applicable taxes. Any number costs the same a month as in the Blurbule app, and you see the price before you pay. Look spots renew on the same date each month for each look above 3 you have then, and we remind you 3 days before. They aren’t refunded, used or not. To stop paying for a look, cancel its renewal on your Looks page: it stays until they renew, then it’s deleted. Learners who bought or booked it keep it. If a renewal can’t be charged, it’s owed, your newest looks above 3 are hidden until it’s paid, and they’re deleted if it’s still unpaid when the next month starts.`,
       },
       {
-        id: "look-spots-app",
-        q: "How do look spots work in the Blurbule app?",
-        a: "In the app for iPhone and iPad, look spots are an App Store subscription: choose room for 1 to 20 more looks on your Looks tab, at the price the App Store shows. Apple charges your Apple Account each month and adds any applicable taxes, and it renews until you cancel it in your Apple subscriptions. Apple decides any refund. More room starts at once. Less room, or cancelling, starts when your month ends, and before then you choose which looks to keep: the others are deleted that day, and learners who bought or booked one keep it. If your room ends because Apple couldn’t take a payment, your newest looks above what fits are saved as drafts and go back on sale by themselves when there’s room again. You can’t pay for look spots on the website and in the app at the same time. Deleting your account doesn’t cancel the subscription.",
-      },
-      {
         id: "team-check",
         q: "Can your team check my tutorial for the Verified badge?",
         a: "Yes. A Verified badge gives learners more confidence to buy your look, and you don’t have to wait for a learner’s checklist. Open a published tutorial in your studio and choose to have it checked: it’s $2.59, charged to your card on file with the card processing fee and any applicable taxes. Our team watches it and ticks the same checklist learners do. If every item is met, it gets the badge. If not, we tell you what to change, and check it again for free once you ask. While a check is waiting for us, or for your changes, learners’ checklists don’t give it the badge: only our check can. The badge goes with the video, so a new video needs its own check or a learner’s fully ticked checklist. A check isn’t refunded, even if you delete the look before it’s checked.",
@@ -235,7 +262,7 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "artist-face",
         q: "Who can see my face?",
-        a: "Your face profile photo is only for matching, so learners never see it. Learners see your skin tone, undertone, skin type and features, on your profile and next to your looks, and the before and after photos of each look you publish, so they can see how close your face is to theirs. Someone who scans their face before making an account sees only their three closest matches: if you’re one of them, your first name and one look’s before and after photos. Your measurements aren’t shown.",
+        a: "Your face profile photo is only for matching, so learners never see it. Learners see your skin tone, undertone, skin type and features, on your profile and next to your looks, and the before and after photos of each look you publish, so they can see how close your face is to theirs. Anyone can share a link to a published look: wherever it goes, its preview shows the look’s after photo, its name and your first name, and so does the page it opens for someone who hasn’t added a face photo.",
       },
       {
         id: "affiliate",

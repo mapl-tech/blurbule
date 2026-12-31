@@ -1,4 +1,5 @@
 import "server-only";
+import { triesPhotosOf } from "./tries";
 import { DateTime } from "luxon";
 import { all, one, run, tx, newId, nowIso } from "./db";
 import { MIN_CARD_CHARGE_CENTS, formatUsd } from "./money";
@@ -17,7 +18,7 @@ import { closeChecks } from "./look-checks";
 import { claimReminder, forgetUnsent } from "./reminders";
 import { timeUp } from "./job-runs";
 import { FREE_LOOKS, SPOT_BUNDLE_WORDS, SPOT_CENTS, SPOT_REMIND_DAYS, SPOTS_MAX_BUY, looksWords, spotsMonthCents } from "./look-spot-rules";
-import { PLAN_GIVES_ROOM_SQL, appPlanOf, appRoomOf } from "./app-spot-room";
+import { PLAN_GIVES_ROOM_SQL, PLAN_ROOM_SQL, appPlanOf, appRoomOf, hadAppRoom, roomTimes } from "./app-spot-room";
 
 // ---------------------------------------------------------------------------------------------
 // Look spots (the user, 2026-12-15: "the looks should have 3 maximum free (tutorials and live sessions combined)", and
@@ -46,7 +47,10 @@ import { PLAN_GIVES_ROOM_SQL, appPlanOf, appRoomOf } from "./app-spot-room";
 // Room can also be paid for in the iPhone app, as an App Store subscription (the user, 2026-12-25; lib/app-spots.ts): its
 // room counts like spots bought here, and the site neither sells spots nor renews for looks it covers while it runs, so
 // nobody pays twice. When it ends, the newest looks that no longer fit go back to drafts, which are free, and come back
-// on sale by themselves when there's room again (fitLooksToRoom).
+// on sale by themselves when there's room again (fitLooksToRoom). For an artist who has had room in the app, the site
+// charges only for look spots bought here: looks above those follow the app's rules, never a charge or something owed
+// here (the user, 2026-12-30: "implement the best" of the look spots proposal; renewDue). Room set to renew waits up to
+// a day for Apple's renewal after its month ends (app-spot-room.RENEWAL_WAIT_MS).
 // An artist can delete any look of theirs: one learners bought or booked goes from their studio and stops counting,
 // and those learners keep it, with its records (the user, 2026-12-15: "they can delete it but people that already bought
 // it keep it (records of it remains)").
@@ -159,7 +163,8 @@ export type Spots = {
   until: string | null;
   /** Looks they can still add without buying a spot. None while a renewal is owed. */
   room: number;
-  /** Their looks above the free ones, less those they chose not to renew: what the next renewal charges for. */
+  /** Their looks above the free ones, less those they chose not to renew: what the next renewal charges for (at most the
+   * spots bought here, for an artist who has had room in the app). */
   extra: number;
   /** A renewal their card couldn't pay: its looks are hidden until it's paid. */
   owed: SpotRow | null;
@@ -240,8 +245,11 @@ export async function spotsOf(expertId: string, now = Date.now()): Promise<Spots
   const ending = await unrenewed(expertId);
   // Room paid for in the app counts like spots bought here; renewals here charge only for looks above it.
   const app = await appRoomOf(expertId, now);
+  // Having had room in the app, only the look spots bought here renew here (the user, 2026-12-30; renewDue).
+  const above = Math.max(0, looks - weightOf(ending) - FREE_LOOKS - app);
+  const extra = (await hadAppRoom(expertId)) ? Math.min(above, paid) : above;
   return {
-    looks, twoWays, paid, until, room: owed ? 0 : Math.max(0, FREE_LOOKS + app + paid - looks), extra: Math.max(0, looks - weightOf(ending) - FREE_LOOKS - app),
+    looks, twoWays, paid, until, room: owed ? 0 : Math.max(0, FREE_LOOKS + app + paid - looks), extra,
     owed, hidden, ending, app,
   };
 }
@@ -414,11 +422,23 @@ export async function buySpots(expertId: string, n: number): Promise<{ ok: strin
 }
 
 /**
+ * The look spots an artist bought here for the month that ends at `end` (bought, renewed, or free to start with, and
+ * still standing: paid, free or owed), the most the next renewal charges an artist who has had room in the app for.
+ */
+async function boughtFor(expertId: string, end: string) {
+  return Number(
+    (await one<{ n: number }>("SELECT COALESCE(SUM(spots), 0) AS n FROM look_spots WHERE expert_id = ? AND cycle_end = ? AND status IN ('paid','owed','free')", expertId, end))!.n,
+  );
+}
+
+/**
  * Settles an artist's month once it has ended: a renewal still owed for it lapses (its hidden looks are deleted, and it
  * stays owed), the looks they chose not to renew are deleted (endUnrenewed), then the next month is charged for every
  * look above the free ones they have left. With none, nothing runs until they buy a spot again. Also starts the month
  * of an artist with looks above the free ones and none running: free the first time (they had them before look spots
- * began), charged otherwise (looks they got back). Safe to call at any moment: each ending is settled once.
+ * began), charged otherwise (looks they got back). For an artist who has had room in the app, only the spots bought here
+ * renew, and none start here: looks above those go back to drafts (the user, 2026-12-30). Safe to call at any moment:
+ * each ending is settled once.
  */
 export async function renewDue(expertId: string, now = Date.now()): Promise<void> {
   const ep = await one<{ spots_until: string | null; spots_day: number | null }>("SELECT spots_until, spots_day FROM expert_profiles WHERE user_id = ?", expertId);
@@ -445,8 +465,14 @@ export async function renewDue(expertId: string, now = Date.now()): Promise<void
     // The looks they chose not to renew go now (below), so the renewal doesn't count them.
     const ending = await unrenewed(expertId, ended ?? new Date(now).toISOString());
     // Looks the room paid for in the app covers aren't charged here.
-    const extra = Math.max(0, (await lookCount(expertId)) - weightOf(ending) - FREE_LOOKS - (await appRoomOf(expertId, now)));
-    if (!ended && !extra) return null;
+    const above = Math.max(0, (await lookCount(expertId)) - weightOf(ending) - FREE_LOOKS - (await appRoomOf(expertId, now)));
+    // An artist who has had room in the app is charged here only for the look spots they bought here (the month that
+    // ended's): looks above those were the app's, and follow its rules when its room ends (fitLooksToRoom, below), even
+    // when Apple's notice is late. Never a month started here for them, a free one included.
+    const appRules = await hadAppRoom(expertId);
+    const extra = appRules ? Math.min(above, ended ? await boughtFor(expertId, ended) : 0) : above;
+    const fit = above > extra;
+    if (!ended && !extra) return fit ? { fitOnly: true as const } : null;
     // The next month follows on from the last one, on the date their months began on, unless the last ended longer ago
     // than a month: then a new one starts now, on today's date.
     const follows = !!ended && Date.parse(monthEnd(ended, tz, cur.spots_day)) > now;
@@ -455,11 +481,18 @@ export async function renewDue(expertId: string, now = Date.now()): Promise<void
     const end = monthEnd(start, tz, day);
     const first = !ended && !(await one("SELECT 1 FROM look_spots WHERE expert_id = ?", expertId));
     await run("UPDATE expert_profiles SET spots_until = ?, spots_day = ? WHERE user_id = ?", extra ? end : null, extra ? day : null, expertId);
-    return { ending, extra, start, end, first };
+    return { ending, extra, start, end, first, fit };
   });
   if (!claim) return;
+  // The app's looks with no room left: back to drafts (or deleted, those chosen not to keep), never charged here.
+  if ("fitOnly" in claim) {
+    await fitLooksToRoom(expertId, now);
+    return;
+  }
   if (claim.ending.length) await endUnrenewed(expertId, claim.ending);
-  const { extra, start, end, first } = claim;
+  const { extra, start, end, first, fit } = claim;
+  // Before the renewal is charged, so a renewal the card can't pay hides only the looks it was for.
+  if (fit) await fitLooksToRoom(expertId, now, extra ? { room: FREE_LOOKS + (await appRoomOf(expertId, now)) + extra } : undefined);
   if (!extra) return;
   const id = newId();
   if (first) {
@@ -663,14 +696,26 @@ async function hideExtras(expertId: string) {
  * then, with more looks than room, their newest published ones go back to drafts, which are free and don't count, marked
  * (unpaid_app) to come back; with room to spare, those come back on sale, oldest first, as many as fit and are still
  * ready. Nothing while a renewal here is owed: its own hiding stands. What went and what came back.
+ * `opts.room`: the room to fit to instead, for a renewal here about to be charged (renewDue).
  */
-export async function fitLooksToRoom(expertId: string, now = Date.now()): Promise<{ off: string[]; back: string[] }> {
+export async function fitLooksToRoom(expertId: string, now = Date.now(), opts: { room?: number } = {}): Promise<{ off: string[]; back: string[] }> {
   const none = { off: [] as string[], back: [] as string[] };
+  // A month of look spots here that has ended is settled first (renewed for the spots bought here, which fits the looks
+  // itself), so the room it renews is counted: the app's room is settled before the site's (lib/scheduled.ts).
+  if (opts.room === undefined) {
+    const ep = await one<{ spots_until: string | null }>("SELECT spots_until FROM expert_profiles WHERE user_id = ?", expertId);
+    if (ep?.spots_until && Date.parse(ep.spots_until) <= now) await renewDue(expertId, now);
+  }
   const due = await unrenewed(expertId, new Date(now).toISOString());
   if (due.length) await endUnrenewed(expertId, due);
   const s = await spotsOf(expertId, now);
   if (s.owed) return none;
-  const room = FREE_LOOKS + s.app + s.paid;
+  // A renewal here whose card charge is still going through counts as its room meanwhile: its looks aren't taken off.
+  const renewing = s.until
+    ? Number((await one<{ n: number }>("SELECT COALESCE(SUM(spots), 0) AS n FROM look_spots WHERE expert_id = ? AND cycle_end = ? AND kind = 'renew' AND status = 'pending'", expertId, s.until))!.n)
+    : 0;
+  // `opts.room`: the room a renewal here is about to charge for (renewDue), before its look spots are paid.
+  const room = opts.room ?? FREE_LOOKS + s.app + s.paid + renewing;
   // Under a lock on the artist's row, so two changes at once never both take looks off, or both bring them back.
   const r = await tx(async () => {
     await one("SELECT 1 FROM expert_profiles WHERE user_id = ? FOR UPDATE", expertId);
@@ -894,10 +939,12 @@ export async function removeLook(lookId: string, actorId: string | null): Promis
   // Checkouts under way for it can't be finished once it's gone, and the versions kept for them go with it.
   await lookLeftSale(lookId, { actorId });
   const photos = [look.photo_before, look.photo_front, look.photo_left, look.photo_right];
+  // Tries of it go with it (lib/tries.ts), and their photos.
+  const tryPhotos = await triesPhotosOf([lookId]);
   await forgetSnapshots(lookId, photos);
   await run("DELETE FROM look_favorites WHERE look_id = ?", lookId);
   await run("DELETE FROM looks WHERE id = ?", lookId);
-  for (const f of [...photos, look.video_file]) await deleteFile(f);
+  for (const f of [...photos, look.video_file, ...tryPhotos]) await deleteFile(f);
   return "deleted";
 }
 
@@ -989,13 +1036,15 @@ async function remindRenewals(now: number) {
  */
 export async function settleLookSpots(now = Date.now()) {
   await spotsPaidCheck();
+  const [at, since] = roomTimes(now);
   const due = await all<{ user_id: string }>(
     `SELECT e.user_id FROM expert_profiles e
       WHERE (e.spots_until IS NOT NULL AND e.spots_until <= ?)
          OR (e.spots_until IS NULL AND e.left_at IS NULL
              AND (SELECT COALESCE(SUM(${LOOK_WEIGHT_SQL()}), 0) FROM looks l WHERE l.expert_id = e.user_id AND ${COUNTS_SQL()})
-               > ? + (SELECT COALESCE(MAX(p.spots), 0) FROM app_spot_plans p WHERE p.expert_id = e.user_id AND ${PLAN_GIVES_ROOM_SQL("p", "?")}))`,
-    new Date(now).toISOString(), FREE_LOOKS, new Date(now).toISOString(), new Date(now).toISOString(),
+               > ? + (SELECT COALESCE(MAX(${PLAN_ROOM_SQL("p", "?")}), 0) FROM app_spot_plans p WHERE p.expert_id = e.user_id AND ${PLAN_GIVES_ROOM_SQL("p", "?", "?")}))`,
+    // spots_until; the free looks; PLAN_ROOM_SQL's two times; PLAN_GIVES_ROOM_SQL's three.
+    at, FREE_LOOKS, at, at, at, at, since,
   );
   for (const a of due) {
     if (timeUp()) break;

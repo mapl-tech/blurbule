@@ -212,7 +212,7 @@ export default function ForArtistsPage() {
                 See every fee
               </a>
             </div>
-            <Ticks className="mt-6" items={["Free to join", `Your first ${FREE_LOOKS} looks are free`, "No following needed"]} />
+            <Ticks className="mt-6" items={["Free to join", "Approved instantly", `Your first ${FREE_LOOKS} looks are free`, "No following needed"]} />
             {/* The header's button is the artists' own here, and steps back while this one shows. */}
             <span hidden data-header-cta="teach" />
             <HeroCtaWatch target="hero-cta" />
@@ -314,6 +314,19 @@ export default function ForArtistsPage() {
               </span>
               <h3 className="display s-h4 s-tint-ink">Wear the Verified badge</h3>
               <p className="s-body text-cocoa">Verified tutorials come first on your page.</p>
+            </li>
+            {/* No approval step (the user, 2026-12-30: "approval is immediate and that they can start selling look
+                immediately after signing up, no waitlist"; wording "Approved instantly"): publishing needs only their
+                face profile, artist profile and a saved card (lib/studio.ts, publishProblems). Runs the full width
+                under the others from 768px. */}
+            <li className="s-tint s-tint-peach fa-tile fa-tile-wide">
+              <span className="s-icon s-icon-peach" aria-hidden>
+                <Check />
+              </span>
+              <div>
+                <h3 className="display s-h4 s-tint-ink">Approved instantly</h3>
+                <p className="s-body mt-2 text-cocoa">No waitlist. Set up your profile and start selling looks right away.</p>
+              </div>
             </li>
           </ul>
         </div>
