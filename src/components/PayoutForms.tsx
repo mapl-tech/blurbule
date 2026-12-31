@@ -5,7 +5,7 @@ import { useActionForm } from "./useActionForm";
 import { saveCardTestMode, savePayoutDetails, saveTaxDetails, startCardSetup, type FormState } from "@/app/actions/studio";
 import { ADDRESS_COUNTRIES, US_STATES } from "@/lib/payout-countries";
 import { MIN_AGE } from "@/lib/legal";
-import { ALWAYS_ISSUES_TIN, CA_PROVINCES, SELLER_TAX_CERTIFICATION, tinLabel } from "@/lib/tax-text";
+import { ALWAYS_ISSUES_TIN, CA_PROVINCES, SELLER_TAX_CERTIFICATION, regionForPostCode, tinLabel } from "@/lib/tax-text";
 import {
   AU_STATES,
   LOCAL_CURRENCIES,
@@ -492,6 +492,7 @@ export function TaxForm({ current, firstName, lastName }: { current: TaxDefaults
   const [state, action, pending] = useActionForm<FormState, FormData>(saveTaxDetails, undefined);
   const fe = state?.fieldErrors ?? {};
   const [country, setCountry] = useState(current?.country ?? "");
+  const [region, setRegion] = useState(current?.region ?? "");
   const [noTin, setNoTin] = useState(false);
   const [gst, setGst] = useState<"none" | "registered">(current?.gst ?? "none");
   const canSayNoTin = !!country && !ALWAYS_ISSUES_TIN.has(country);
@@ -510,13 +511,14 @@ export function TaxForm({ current, firstName, lastName }: { current: TaxDefaults
       <fieldset className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
         <legend className="mb-3 text-body font-semibold text-ink">Where you live</legend>
         <div className="max-w-[360px]">
-          <label htmlFor="tax-country" className="field-label">Country you live in for tax</label>
+          <label htmlFor="tax-country" className="field-label">Country</label>
           <select
             id="tax-country"
             name="country"
             value={country}
             onChange={(e) => {
               setCountry(e.target.value);
+              setRegion("");
               setNoTin(false);
             }}
             autoComplete="country"
@@ -532,23 +534,40 @@ export function TaxForm({ current, firstName, lastName }: { current: TaxDefaults
         <Field
           id="tax-street"
           name="street"
-          label="Home street address"
-          hint="Your home, not a P.O. box. Include the apartment or unit number."
+          label="Street address"
+          hint="Your home, with unit number. No P.O. boxes."
           autoComplete="address-line1"
           required
           defaultValue={current?.street}
           error={fe.street}
         />
+        {/* The postal or ZIP code first: it fills in the province or state, which they can still change (the user,
+            2026-12-31: "is it sufficient to just have country and city or postal code" → "yes do it"). */}
         <div className="grid gap-5 sm:grid-cols-3">
+          <Field
+            id="tax-post"
+            key={`post-${country}`}
+            name="postCode"
+            label={country === "US" ? "ZIP code" : "Postal code"}
+            autoComplete="postal-code"
+            inputMode={country === "US" ? "numeric" : undefined}
+            defaultValue={current?.country === country ? current.postCode : undefined}
+            required={country === "CA" || country === "US"}
+            error={fe.postCode}
+            onInput={(e) => {
+              const found = regionForPostCode(country, e.currentTarget.value);
+              if (found) setRegion(found);
+            }}
+          />
           <Field id="tax-city" name="city" label="City or town" autoComplete="address-level2" defaultValue={current?.city} required error={fe.city} />
           {country === "CA" || country === "US" ? (
             <div>
               <label htmlFor="tax-region" className="field-label">{country === "CA" ? "Province or territory" : "State"}</label>
               <select
                 id="tax-region"
-                key={country}
                 name="region"
-                defaultValue={current?.country === country ? current.region : ""}
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
                 autoComplete="address-level1"
                 required
                 className="input"
@@ -560,19 +579,8 @@ export function TaxForm({ current, firstName, lastName }: { current: TaxDefaults
               <Err id="tax-region-err" msg={fe.region} />
             </div>
           ) : (
-            <Field id="tax-region" name="region" label="State, province or region (optional)" autoComplete="address-level1" defaultValue={current?.country === country ? current.region : undefined} error={fe.region} />
+            <Field id="tax-region" key={`region-${country}`} name="region" label="State, province or region (optional)" autoComplete="address-level1" defaultValue={current?.country === country ? current.region : undefined} error={fe.region} />
           )}
-          <Field
-            id="tax-post"
-            key={`post-${country}`}
-            name="postCode"
-            label={country === "US" ? "ZIP code" : "Postal code"}
-            autoComplete="postal-code"
-            inputMode={country === "US" ? "numeric" : undefined}
-            defaultValue={current?.country === country ? current.postCode : undefined}
-            required={country === "CA" || country === "US"}
-            error={fe.postCode}
-          />
         </div>
       </fieldset>
 
