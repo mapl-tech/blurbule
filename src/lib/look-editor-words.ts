@@ -8,7 +8,7 @@ import { FREE_LOOKS } from "@/lib/look-spot-rules";
 /** A price an artist sets: what comes off it, behind an ⓘ by its label (the user, 2026-12-15). */
 export const PRICE_WORDS = {
   why: "What we deduct",
-  deducted: `We deduct a ${Math.round(EXPERT_FEE_RATE * 100)}% platform fee, your half of the card processing fee, and any applicable taxes.`,
+  deducted: `We deduct a ${Math.round(EXPERT_FEE_RATE * 100)}% platform fee and any applicable taxes on it.`,
   /** After it, the price learners see for the one typed (the user, 2026-12-24: just say "Learners see (insert price)"). */
   learnersSee: "Learners see {price}.",
 } as const;

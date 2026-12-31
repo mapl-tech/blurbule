@@ -91,7 +91,8 @@ async function paidFacts(p: Payment, openProblem: boolean, tz: string): Promise<
   const rows = [
     { label: "Artist’s price", value: formatUsd(p.price_cents) },
     { label: `Added to the artist’s price (${paidPercent(p.user_fee_cents, p.price_cents)}%)`, value: formatUsd(p.user_fee_cents) },
-    { label: "Card processing, learner’s half", value: formatUsd(learnerCard) },
+    // All of the card fee the learner's since 2026-12-31; a sale before it was split, half each, and keeps that split.
+    { label: artistCard > 0 ? "Card processing, learner’s half" : "Card processing fee", value: formatUsd(learnerCard) },
     // A registered artist's own GST/HST on their price (option B), and Blurbule's, for a learner in Canada.
     ...(p.tax_artist_cents > 0 ? [{ label: "Artist’s own GST/HST added", value: formatUsd(p.tax_artist_cents) }] : []),
     ...(p.tax_cents - p.ptax_cents > 0 ? [{ label: `${p.tax_province ? taxLabel(p.tax_province) : "GST/HST"} added, for Blurbule`, value: formatUsd(p.tax_cents - p.ptax_cents) }] : []),
@@ -99,7 +100,7 @@ async function paidFacts(p: Payment, openProblem: boolean, tz: string): Promise<
     ...(p.ptax_cents > 0 && p.tax_province ? [{ label: `${provincialLabel(p.tax_province, p.ptax_name)} added, for the province`, value: formatUsd(p.ptax_cents) }] : []),
     { label: "Learner paid", value: formatUsd(p.total_cents), strong: true },
     { label: `Platform fee taken off (${paidPercent(p.expert_fee_cents, p.price_cents)}%)`, value: `−${formatUsd(p.expert_fee_cents)}` },
-    { label: "Card processing, artist’s half", value: `−${formatUsd(artistCard)}` },
+    ...(artistCard > 0 ? [{ label: "Card processing, artist’s half", value: `−${formatUsd(artistCard)}` }] : []),
     { label: "Artist’s share", value: formatUsd(p.expert_net_cents), strong: true },
     ...(p.tax_artist_cents > 0 ? [{ label: "Plus their own GST/HST, passed to them", value: formatUsd(p.tax_artist_cents) }] : []),
     { label: "Blurbule keeps (what was added and the platform fee)", value: formatUsd(p.user_fee_cents + p.expert_fee_cents) },

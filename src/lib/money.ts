@@ -5,12 +5,16 @@
 //     a tutorial's is then rounded up to the next whole dollar, as the iPhone app has to charge it (the user, 2026-12-28:
 //     "the app and website prices should match exactly": $20 → $27; tutorialShownCents). A live session's isn't.
 //   -20% platform fee deducted from what the expert receives (it was 10%).
-// The learner's half of the card processing fee and any taxes are added at checkout, each its own line (the user,
-// 2026-12-24: the card fee moves out of the price they see; it was built into it).
-// Payment processing, the card processor's fee on each payment, is shared by both too (the user, 2026-12-11): half is
-// built into the learner's price and half comes off what the expert receives, so the platform keeps its full 20%.
-// Example: a $30.00 video → shown as $40.00; the learner pays $40.91 with the card fee, the expert receives $23.09,
-// Stripe takes about $1.82, and Blurbule keeps $16.00. (Before 2026-12-24: $20.00 → $22.57, the expert $17.43.)
+// The card processing fee and any taxes are added at checkout, each its own line (the user, 2026-12-24: the card fee
+// moves out of the price they see; it was built into it).
+// Payment processing, the card processor's fee on each payment, is the learner's, all of it (the user, 2026-12-31: "each
+// person will cover costs related to their thing, for example card processing fee on the learner and any processing fee
+// on the artist from paying them"; the proposal approved: "yes"). The artist's pay is their price less the 20% platform
+// fee (and any applicable taxes on it); Wise's fee comes off each payout. Until then it was shared, half each (the user,
+// 2026-12-11): a payment made before keeps its own split, which its stored columns say (price − fee − net = the artist's
+// half), never worked out again.
+// Example: a $30.00 video → shown as $40.00; the learner pays $41.85 with the card fee, the expert receives $24.00,
+// Stripe takes about $1.85, and Blurbule keeps $16.00. (2026-12-24 to 2026-12-31, half each: $40.91, the expert $23.09.)
 
 // With its extension: tests and tools load this file straight into Node, which needs it.
 import { wholeDollarPriceAtLeast } from "./apple-prices.ts";
@@ -71,9 +75,9 @@ export type FeeBreakdown = {
   shownCents: number;
   userFeeCents: number;
   expertFeeCents: number;
-  /** The learner's half of payment processing, built into their price. */
+  /** Payment processing, all of it the learner's since 2026-12-31: its own line at checkout. */
   userCardCents: number;
-  /** The expert's half, taken off what they receive. */
+  /** The expert's share of payment processing: none since 2026-12-31 (it was half). Kept so callers read one shape. */
   expertCardCents: number;
   totalCents: number;
   expertNetCents: number;
@@ -81,14 +85,6 @@ export type FeeBreakdown = {
   platformCents: number;
 };
 
-/**
- * A sale's fees. `taxCents`: the taxes added on top of it, all of them (GST/HST, a province's own, a registered artist's
- * own): the processor charges on those too, and its charge on them is shared the same way, half each, so Blurbule doesn't
- * pay it (the user, 2026-12-19: "work it out so we dont pay it"). Without them (prices shown before checkout), what a
- * sale with no taxes costs. `artistTaxCents`: for a tutorial rounded up to the next whole dollar, the taxes its sale would
- * have with a third added and not rounded up (splitFeesWithTax works them out), which the artist's half of the card fee
- * is on; otherwise the same as `taxCents`.
- */
 /** The share of a price added for the learner and taken off for the artist: today's, or a payment's own (paidRates). */
 export type FeeRates = { learner: number; expert: number };
 export const FEE_RATES: FeeRates = { learner: LEARNER_FEE_RATE, expert: EXPERT_FEE_RATE };
@@ -113,26 +109,24 @@ export const tutorialRates = (priceCents: number): FeeRates =>
 export const tutorialFees = (priceCents: number, processor: Processor = PROCESSOR, taxCents = 0) =>
   splitFees(priceCents, processor, taxCents, tutorialRates(priceCents));
 
-export function splitFees(priceCents: number, processor: Processor = PROCESSOR, taxCents = 0, rates: FeeRates = FEE_RATES, artistTaxCents = taxCents): FeeBreakdown {
+/**
+ * A sale's fees. `taxCents`: the taxes added on top of it, all of them (GST/HST, a province's own, a registered artist's
+ * own): the processor charges on those too, and its charge on them is the learner's with the rest of the card fee, so
+ * Blurbule doesn't pay it (the user, 2026-12-19: "work it out so we dont pay it"). Without them (prices shown before
+ * checkout), what a sale with no taxes costs. The artist's pay is their price less their platform fee, whatever the
+ * taxes and the card fee (the user, 2026-12-31), so a tutorial rounded up to the next whole dollar doesn't touch it.
+ */
+export function splitFees(priceCents: number, processor: Processor = PROCESSOR, taxCents = 0, rates: FeeRates = FEE_RATES): FeeBreakdown {
   if (!Number.isInteger(priceCents) || priceCents < 0) throw new Error("Price must be a whole number of cents");
   const userFeeCents = Math.round(priceCents * rates.learner);
   const expertFeeCents = Math.round(priceCents * rates.expert);
-  // The processor charges on the whole amount the learner pays, taxes included, and that includes the learner's half of
-  // its charge: card = percent × (price + platform fee + taxes + card / 2) + fixed, solved for card and rounded up.
+  // The processor charges on the whole amount the learner pays, taxes included, and that includes its own charge, which
+  // the learner pays all of: card = percent × (price + added amount + taxes + card) + fixed, solved for card, rounded up.
   const { percent, fixedCents } = processor;
-  const card = (feeCents: number, tax: number) =>
-    priceCents > 0 ? Math.ceil((percent * (priceCents + feeCents + Math.max(0, tax)) + fixedCents) / (1 - percent / 2)) : 0;
-  const cardCents = card(userFeeCents, taxCents);
-  const userCardCents = Math.ceil(cardCents / 2);
-  // A tutorial's price rounded up to the next whole dollar (tutorialShownCents) doesn't touch the artist's pay: their half
-  // of the card fee is what it'd be with a third added, with that sale's taxes (`artistTaxCents`), and the card fee on the
-  // rounded-up part is Blurbule's (the user, 2026-12-28, the write-up approved: "The artist's pay doesn't change ... The
-  // rounding goes into Blurbule's platform fee"). The learner pays half of the whole fee, as on any sale.
-  const third = Math.round(priceCents * LEARNER_FEE_RATE);
-  const artistCardCents = userFeeCents > third ? card(third, artistTaxCents) : cardCents;
-  const expertCardCents = artistCardCents - Math.ceil(artistCardCents / 2);
+  const userCardCents = priceCents > 0 ? Math.ceil((percent * (priceCents + userFeeCents + Math.max(0, taxCents)) + fixedCents) / (1 - percent)) : 0;
+  const expertCardCents = 0;
   const totalCents = priceCents + userFeeCents + userCardCents;
-  const expertNetCents = priceCents - expertFeeCents - expertCardCents;
+  const expertNetCents = priceCents - expertFeeCents;
   return {
     priceCents,
     shownCents: priceCents + userFeeCents,
@@ -147,25 +141,16 @@ export function splitFees(priceCents: number, processor: Processor = PROCESSOR, 
 }
 
 /**
- * A sale's fees with its taxes (splitFees): the taxes are worked out on the learner's half of the card fee (lib/sales-tax.ts
+ * A sale's fees with its taxes (splitFees): the taxes are worked out on the learner's card fee (lib/sales-tax.ts
  * learnerTax), and the card fee on the taxes, so both are worked out again until neither changes (each only grows, so it
  * settles, in a step or two). `taxOf` gives all the taxes on these fees, and what to keep of how they were worked out.
  */
 export function splitFeesWithTax<T>(priceCents: number, taxOf: (f: FeeBreakdown) => { cents: number; detail: T }, processor: Processor = PROCESSOR, rates: FeeRates = FEE_RATES) {
-  // A tutorial rounded up to the next whole dollar (tutorialRates): the artist's half of the card fee is on the sale as it'd
-  // be with a third added, with its taxes then (splitFees), so the rounding doesn't touch their pay, taxed or not.
-  const rounded = Math.round(priceCents * rates.learner) > Math.round(priceCents * LEARNER_FEE_RATE);
-  const artistTaxCents = rounded ? settleTax(priceCents, taxOf, processor, { learner: LEARNER_FEE_RATE, expert: rates.expert }).taxCents : undefined;
-  return settleTax(priceCents, taxOf, processor, rates, artistTaxCents);
-}
-
-/** splitFeesWithTax's working: the taxes and the card fee, worked out again until neither changes. */
-function settleTax<T>(priceCents: number, taxOf: (f: FeeBreakdown) => { cents: number; detail: T }, processor: Processor, rates: FeeRates, artistTaxCents?: number) {
-  let fees = splitFees(priceCents, processor, 0, rates, artistTaxCents ?? 0);
+  let fees = splitFees(priceCents, processor, 0, rates);
   let tax = taxOf(fees);
   for (let i = 0; i < 8 && tax.cents > 0; i++) {
-    const next = splitFees(priceCents, processor, tax.cents, rates, artistTaxCents ?? tax.cents);
-    if (next.userCardCents === fees.userCardCents && next.expertCardCents === fees.expertCardCents) break;
+    const next = splitFees(priceCents, processor, tax.cents, rates);
+    if (next.userCardCents === fees.userCardCents) break;
     fees = next;
     tax = taxOf(fees);
   }

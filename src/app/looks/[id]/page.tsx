@@ -200,6 +200,8 @@ async function LookDetail({
   const canBook = !!live && !isOwner && (!viewer || viewer.learns);
   // Learners and visitors buy; an artist who doesn't learn can't (their own looks are already open to them).
   const canBuy = tutorialOn && !unlocked && !paused && !hidden && (!viewer || viewer.learns);
+  // Before buying a tutorial: its chapters and a peek at its shopping list, under the photos (Preview).
+  const peek = tutorialShown && !unlocked && (chapters.length > 0 || products.length > 0);
   // Opened inside the iPhone app: the tutorial is bought through Apple there, never with a card here (auth.openedByApp).
   const inApp = canBuy && openedInApp;
   // A learner pays once their email is confirmed; until then the card says so and offers the link again.
@@ -361,8 +363,11 @@ async function LookDetail({
           )}
         </header>
 
-        <div className="lg:col-start-1 lg:row-span-2 lg:row-start-1">
-          <figure className="lg:sticky lg:top-24">
+        {/* Before buying, "What's inside" sits right under the photos from 1024px (the user, 2026-12-31: "'whats inside'
+            should be under this photo directly"), the photos then not held in view, or they'd slide over it. On phones the
+            column's parts join the page's own order, and it comes last, after the details and the ways to buy. */}
+        <div className={peek ? "contents lg:col-start-1 lg:row-span-2 lg:row-start-1 lg:block" : "lg:col-start-1 lg:row-span-2 lg:row-start-1"}>
+          <figure className={peek ? "" : "lg:sticky lg:top-24"}>
             <AngleViewer
               name={first}
               // This look's own two photos, straight on: the artist bare-faced, then wearing it. (Their face profile
@@ -378,6 +383,11 @@ async function LookDetail({
               </figcaption>
             )}
           </figure>
+          {peek && (
+            <div className="order-last lg:order-none">
+              <Preview chapters={chapters} products={products} unlockHref={canBuy ? "#buy-h" : null} />
+            </div>
+          )}
         </div>
 
         <div className="flex flex-col gap-6 lg:col-start-2 lg:row-start-2">
@@ -463,7 +473,7 @@ async function LookDetail({
                 <LookKindChip kind={look.kind} />
               </p>
               <p className="mt-2.5 text-small text-ink-2">{inside}</p>
-              {/* The price the learner sees, the same as the app's: their half of the card processing fee and any taxes
+              {/* The price the learner sees, the same as the app's: the card processing fee and any taxes
                   are added at checkout, each its own line (lib/money.ts, lib/sales-tax.ts). */}
               <div className="mt-5 border-t border-line pt-5">
                 <p className="display text-[44px] leading-none text-ink tabular-nums">{formatUsd(fees.shownCents)}</p>
@@ -596,8 +606,7 @@ async function LookDetail({
         />
       ) : (
         <>
-          <Preview first={first} chapters={chapters} products={products} />
-          {/* Not bought as a tutorial, but learnt live: the products from their session. */}
+          {/* "What's inside" is under the photos, above. Not bought as a tutorial, but learnt live: the products from their session. */}
           {sessionProducts && <LiveProducts products={sessionProducts} note={`From your live session with ${first}, as you booked it.`} />}
         </>
       )}
@@ -696,12 +705,15 @@ function SkinNote({ artist, artistType, yourType }: { artist: string; artistType
   );
 }
 
-/** Before buying: the shape of the tutorial (its chapters and shades), with the video and products held back. */
-function Preview({ first, chapters, products }: { first: string; chapters: LookChapter[]; products: LookProduct[] }) {
-  const shades = products.filter((p) => p.shade_hex);
-  if (!chapters.length && !shades.length) return null;
+/**
+ * Before buying: the shape of the tutorial (its chapters, and a sneak peek at its shopping list), with the video and
+ * products held back (the user, 2026-12-31: the products "should only be for people that unlocked the look"). The shades
+ * beside it ("The shades … wears") were removed the same day ("remove this").
+ */
+function Preview({ chapters, products, unlockHref }: { chapters: LookChapter[]; products: LookProduct[]; unlockHref: string | null }) {
+  if (!chapters.length && !products.length) return null;
   return (
-    <section className="mt-16 grid gap-10 md:mt-24 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:gap-16" aria-labelledby="inside-h">
+    <section className="mt-6 max-w-[40rem] lg:mt-12" aria-labelledby="inside-h">
       <div>
         <h2 id="inside-h" className="display display-3 text-ink">
           What’s inside
@@ -716,28 +728,67 @@ function Preview({ first, chapters, products }: { first: string; chapters: LookC
             ))}
           </ol>
         )}
+        {products.length > 0 && <ShoppingPeek products={products} unlockHref={unlockHref} />}
         <p className="mt-4 flex items-center gap-2 text-small text-ink-2">
           <Lock className="size-4 text-rose-700" />
           The video and every product unlock with the tutorial.
         </p>
       </div>
-      {shades.length > 0 && (
-        <div>
-          <h3 className="text-title font-semibold text-ink">The shades {first} wears</h3>
-          <ul role="list" className="mt-5 grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3">
-            {shades.map((p) => (
-              <li key={p.id} className="flex flex-col gap-2">
-                <Swatch hex={p.shade_hex} glossy={p.category === "Lipstick"} className="h-9 w-full max-w-[120px]" />
-                <span className="text-label leading-snug text-ink-2">
-                  <span className="block font-semibold text-ink">{p.category}</span>
-                  {p.shade}
-                </span>
-              </li>
-            ))}
-          </ul>
+    </section>
+  );
+}
+
+/**
+ * Before buying, a sneak peek at the shopping list (the user, 2026-12-31: "give a sneak peek to what the artist used but
+ * blur out the rest so its obvious you have to pay to access the full list"): the first product in full, the rest as
+ * blurred rows. The blurred rows are plain bars, not the products' words, so nothing held back reaches the browser
+ * (products are for buyers: the user, 2026-12-31), and the count is the real one. With fewer than three products, one
+ * shown would be most of the list, so then every row is blurred.
+ */
+function ShoppingPeek({ products, unlockHref }: { products: LookProduct[]; unlockHref: string | null }) {
+  const shown = products.length >= 3 ? products[0] : null;
+  const held = shown ? products.slice(1) : products;
+  const rows = held.slice(0, 3);
+  return (
+    <div className="card mt-8 p-5 md:p-6">
+      <h3 className="text-title font-semibold text-ink">Shopping list ({products.length})</h3>
+      {shown && (
+        <div className="flex items-center gap-4 border-b border-line py-3.5">
+          <Swatch hex={shown.shade_hex} glossy={shown.category === "Lipstick"} className="h-7 w-14" />
+          <div className="min-w-0 flex-1">
+            <p className="text-tag text-ink-3">{shown.category}</p>
+            <p className="text-small leading-snug text-ink">
+              <span className="font-semibold">{shown.brand}</span> {shown.name}
+            </p>
+            {shown.shade && <p className="text-label text-ink-2">Shade {shown.shade}</p>}
+          </div>
         </div>
       )}
-    </section>
+      <div className="relative">
+        <ul role="list" aria-hidden="true" inert className="peek-rows divide-y divide-line">
+          {rows.map((p, i) => (
+            <li key={p.id} className="flex items-center gap-4 py-3.5">
+              <Swatch hex={p.shade_hex} glossy={p.category === "Lipstick"} className="h-7 w-14" />
+              <div className="flex-1 space-y-2">
+                <span className="block h-2.5 w-16 rounded-full bg-ink/20" />
+                <span className={`block h-3 rounded-full bg-ink/35 ${["w-48", "w-40", "w-52"][i]}`} />
+              </div>
+            </li>
+          ))}
+        </ul>
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center">
+          <p className="flex items-center gap-2 text-small font-semibold text-ink">
+            <Lock className="size-4 text-rose-700" />
+            {held.length} more {held.length === 1 ? "product" : "products"}{shown ? "" : " inside"}
+          </p>
+          {unlockHref && (
+            <a href={unlockHref} className="btn btn-primary btn-sm">
+              Unlock
+            </a>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 

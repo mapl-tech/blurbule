@@ -9,6 +9,8 @@ import type { noNoticesText } from "./notices";
 export const APP_LIVE_GIVES: readonly (readonly [string, string])[] = [
   ["The full product list", "Every shade and where to buy it, after your session."],
   ["A replay to keep", "Rewatch it anytime in your library."],
+  // Ad-free (the user, 2026-12-30), as the website's booking page says it.
+  ["Uninterrupted and ad-free", "Live and on the replay."],
 ];
 
 /** A learner's Sessions tab, under its title (the site's LEARNER_SESSIONS_LEDE, lib/sessions-list.ts). */
@@ -19,7 +21,8 @@ export const APP_NO_PROFILE_SESSIONS_BODY = "Live sessions are with your matches
 
 /** The Library tab's line under its title: what's in it (the site's own count), or what it's for while it's empty. */
 export function appLibraryLede(looks: number, recordings: number) {
-  return looks + recordings > 0 ? libraryLede(looks, recordings) : "Your tutorials and session replays live here.";
+  // Ad-free (the user, 2026-12-30), as the website's library says it.
+  return looks + recordings > 0 ? `${libraryLede(looks, recordings)} Every one plays uninterrupted and ad-free.` : "Your tutorials and session replays live here.";
 }
 /** The empty Library's card (the site's EMPTY_LIBRARY body, lib/library.ts). */
 export const APP_EMPTY_LIBRARY_BODY = "Unlock a tutorial and it lands here, ready to rewatch.";

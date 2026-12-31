@@ -71,7 +71,7 @@ async function cantBuy(user: { id: string; learns: number | boolean; email_verif
   if (await suspendedNote(user.id)) return "Your account can’t buy tutorials right now.";
   // Outside the US the app can't point to the website (the user, 2026-12-28: "A").
   if ((await learnerOwes(user.id)) > 0)
-    return fees === "app-link" ? "Pay what you owe first: your account page on blurbule.com says how." : "You can’t unlock tutorials until what you owe is paid.";
+    return fees === "app-link" ? "Pay what you owe first: your Payments page on blurbule.com says how." : "You can’t unlock tutorials until what you owe is paid.";
   const look = await one<{ expert_id: string; price_cents: number }>(`SELECT l.expert_id, l.price_cents FROM looks l WHERE l.id = ? AND ${TUTORIAL_ON_SALE_SQL}`, lookId);
   if (!look) return "This tutorial isn’t on sale any more.";
   if (look.expert_id === user.id) return "This is your own look.";

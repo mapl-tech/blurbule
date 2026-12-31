@@ -952,8 +952,8 @@ export async function setLearnerPlace(
 }
 
 /**
- * GST/HST on what Blurbule charges an artist on a sale (its fee and their share of the card processing), when they live
- * in Canada (sales-tax.artistFeeTax). Worked out once: as the sale is paid if their tax information is in, otherwise
+ * GST/HST on what Blurbule charges an artist on a sale (its fee, and on a sale made before 2026-12-31 their half of the
+ * card processing: price − fee − share, as it was sold, never worked out again), when they live in Canada (sales-tax.artistFeeTax). Worked out once: as the sale is paid if their tax information is in, otherwise
  * before their share is sent (payouts.payArtist), as their tax information is needed by then. It comes off their share
  * in the ledger, a line of its own, never more than what's left of it: a sale whose share was all given back to the
  * learner carries no fee, so no tax on one.

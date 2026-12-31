@@ -22,13 +22,14 @@ const QUICK: FaqItem[] = ["delete", "tutorial-refund", "cancel", "charged", "pay
 });
 
 /**
- * Each line is already said on the site, in the form's own hints: we read every message (an idea or feedback), we add
- * the browser and device to a bug report (a bug), never send a password (logging in). That we reply by email is said
- * by the button.
+ * Each line is already said on the site, in the form's own hints: we read every message (an idea or feedback), what
+ * makes a bug report useful (a bug; the user, 2026-12-31, asked for something other than "We add your browser and
+ * device for you", which the Privacy Policy's Messages line still says), never send a password (logging in). That we
+ * reply by email is said by the button.
  */
 const GOOD_TO_KNOW = [
   { icon: <Heart className="size-[18px]" />, text: "We read every message." },
-  { icon: <Phone className="size-[18px]" />, text: "Reporting a bug? We add your browser and device for you." },
+  { icon: <Phone className="size-[18px]" />, text: "Spotted a bug? Tell us what you did and what happened." },
   { icon: <Lock className="size-[18px]" />, text: "Never send us your password." },
 ];
 

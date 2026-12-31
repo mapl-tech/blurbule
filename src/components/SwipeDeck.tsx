@@ -48,12 +48,13 @@ const reduced = () => typeof window !== "undefined" && matchMedia("(prefers-redu
  * afresh from the server's matches each time they come back from a link (bfcacheId), so an artist put back in the deck
  * on the Saved page is there; Back and Forward still show it as they left it.
  */
-export function SwipeDeck(props: { items: DeckItem[]; end: ReactNode }) {
+/** `practice`: the tour's example cards (TourDeck): swipes, Save, Pass and Undo work as ever, and nothing is stored. */
+export function SwipeDeck(props: { items: DeckItem[]; end: ReactNode; practice?: boolean }) {
   const { bfcacheId } = useRouter();
   return <Deck key={bfcacheId} {...props} />;
 }
 
-function Deck({ items, end }: { items: DeckItem[]; end: ReactNode }) {
+function Deck({ items, end, practice = false }: { items: DeckItem[]; end: ReactNode; practice?: boolean }) {
   const [queue, setQueue] = useState(items);
   const [history, setHistory] = useState<{ item: DeckItem; choice: Choice }[]>([]);
   const [leaving, setLeaving] = useState<string | null>(null);
@@ -109,6 +110,9 @@ function Deck({ items, end }: { items: DeckItem[]; end: ReactNode }) {
     if (!deck || !topId) return;
     const screen = document.createElement("div");
     screen.style.cssText = "position:fixed;top:0;left:0;width:0;height:100svh;visibility:hidden;pointer-events:none";
+    // A ruler, not part of the page: out of reach and unheard (made while the tour has the rest of the page inert too).
+    screen.inert = true;
+    screen.setAttribute("aria-hidden", "true");
     document.body.append(screen);
     const fit = () => {
       const card = deck.querySelector<HTMLElement>('[data-pos="0"] .deck-card');
@@ -193,7 +197,7 @@ function Deck({ items, end }: { items: DeckItem[]; end: ReactNode }) {
     // finished leaving if the answer failed sooner than that.
     let gone = false;
     let failedEarly = false;
-    pickArtist(item.id, choice, lookId)
+    (practice ? Promise.resolve({ ok: true as const }) : pickArtist(item.id, choice, lookId))
       .then((r) => {
         if ("error" in r) throw new Error(r.error);
       })
@@ -225,7 +229,7 @@ function Deck({ items, end }: { items: DeckItem[]; end: ReactNode }) {
       setHistory((h) => [...h, { item, choice }]);
       setLeaving(null);
       setStatus(
-        `${choice === "saved" ? `Saved ${item.name}.` : `Passed on ${item.name}.`} ${next ? `Next: ${next.name}, ${next.score}% Blurbule match.` : "That’s everyone for now."}`,
+        `${choice === "saved" ? `Saved ${item.name}.` : `Passed on ${item.name}.`} ${next ? `Next: ${next.name}${practice ? "" : `, ${next.score}% Blurbule match`}.` : "That’s everyone for now."}`,
       );
     }, wait);
   }
@@ -239,7 +243,7 @@ function Deck({ items, end }: { items: DeckItem[]; end: ReactNode }) {
     setQueue((q) => [last.item, ...q.filter((x) => x.id !== last.item.id)]);
     if (!reduced()) setEntering({ id: last.item.id, choice: last.choice });
     setStatus(`${last.item.name} is back on top.`);
-    unpickArtist(last.item.id)
+    (practice ? Promise.resolve({ ok: true as const }) : unpickArtist(last.item.id))
       .then((r) => {
         if ("error" in r) throw new Error(r.error);
       })
@@ -355,7 +359,7 @@ function Deck({ items, end }: { items: DeckItem[]; end: ReactNode }) {
 
       {top ? (
         <>
-          <div ref={deckRef} data-swipe-deck className="deck">
+          <div ref={deckRef} data-swipe-deck data-practice={practice ? "" : undefined} className="deck">
             {queue.slice(0, DRAWN).map((item, pos) => {
               const isTop = pos === 0;
               const enter = entering?.id === item.id ? entering : null;
@@ -407,7 +411,7 @@ function Deck({ items, end }: { items: DeckItem[]; end: ReactNode }) {
 
           {/* Right after the deck, as the fit expects. The buttons stay pinned to the bottom of the screen while the card is taller than it. */}
           <div className="deck-controls grid grid-cols-[1fr_auto_1fr] items-start gap-3">
-            <button type="button" onClick={() => choose("passed")} className="deck-btn justify-self-end">
+            <button type="button" data-deck-pass onClick={() => choose("passed")} className="deck-btn justify-self-end">
               <span className="deck-btn-face deck-btn-pass border border-line-strong bg-card text-ink">
                 <Cross className="size-6" />
               </span>

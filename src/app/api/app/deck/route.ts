@@ -7,11 +7,13 @@ import { formatUsd } from "@/lib/money";
 import { allArtists, deckLooks, getFaceProfile, getPicks, shortlist, toMatchProfile, STYLE_TAGS } from "@/lib/queries";
 import { cap } from "@/lib/text";
 import { appPrice } from "@/lib/app-store";
+import { allTutorialProducts, tutorialProductId } from "@/lib/app-tutorials";
 
 // The iPhone app's swipe decks, as the site's /matches ("matches") and /browse ("all") build them (components/DeckPage):
 // the same artists in the same order, the same filters, and the same words, so the app and the site never disagree.
 
 const PRICE_CAPS = [15, 25, 40, 60];
+const TUTORIAL_PRODUCTS = new Set(allTutorialProducts().map((p) => p.id));
 
 export async function GET(req: Request) {
   const user = await appUser();
@@ -86,7 +88,11 @@ export async function GET(req: Request) {
       max,
       live,
       styles: STYLE_TAGS.map((value) => ({ value, label: cap(value) })),
-      prices: PRICE_CAPS.map((value) => ({ value, label: formatUsd(value * 100) })),
+      // Each cap with the App Store product at that price, so the app shows it in the learner's own currency.
+      prices: PRICE_CAPS.map((value) => {
+        const productId = tutorialProductId(value * 100);
+        return { value, label: formatUsd(value * 100), productId: TUTORIAL_PRODUCTS.has(productId) ? productId : null };
+      }),
     },
     hasPicks: picks.size > 0,
     cards: deck.map((m) => {

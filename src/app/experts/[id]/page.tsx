@@ -343,9 +343,11 @@ async function ExpertProfile({ params, searchParams }: { params: PageProps<"/exp
                     )}
                     {/* The whole card is the link, and the button says where it goes: the tutorial's own page, where
                         it's unlocked (the user, 2026-12-11: "it should be more obvious that clicking this takes me to a
-                        new page where i can unlock the tutorial"). */}
+                        new page where i can unlock the tutorial"). "Watch", owned or not (2026-12-31: "should say watch",
+                        of "See the tutorial"; then "just watch not 'watch the tutorial'": the price beside it
+                        already says "to unlock"). */}
                     <span className={`btn btn-sm ${canUnlock && !l.owned ? "btn-primary" : "btn-secondary"}`}>
-                      {l.owned ? "Watch the tutorial" : "See the tutorial"}
+                      Watch
                       <ChevronRight className="-mr-1 size-4" />
                     </span>
                   </div>

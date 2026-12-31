@@ -54,6 +54,7 @@ export function DeckCardFrame({
   photos,
   href,
   heading: Heading = "h2",
+  example = false,
 }: {
   name: string;
   score: number;
@@ -62,6 +63,8 @@ export function DeckCardFrame({
   href?: string;
   /** A picture of a card, outside the deck, isn't a heading of the page it sits on. */
   heading?: "h2" | "p";
+  /** One of the tour's made-up artists (TourDeck): the chip says so, in place of a match. */
+  example?: boolean;
 }) {
   const row = "-mx-2 flex min-h-12 items-center justify-between gap-3 rounded-[12px] px-2";
   // Not draggable: pressing on the link and moving would drag the link itself (as a browser does) instead of the card.
@@ -70,7 +73,7 @@ export function DeckCardFrame({
     // card the fit makes smaller keeps the look of the home page's picture of the deck (the user, 2026-12-19: "use this
     // border radius").
     <div className="h-full [container-type:inline-size]">
-      <article aria-label={`${name}, ${score}% Blurbule match`} className="deck-card flex h-full flex-col rounded-[6.8cqw] border border-line bg-card p-3 shadow-lift">
+      <article aria-label={example ? `${name}, example artist` : `${name}, ${score}% Blurbule match`} className="deck-card flex h-full flex-col rounded-[6.8cqw] border border-line bg-card p-3 shadow-lift">
         {/* The finished look whole and as wide as the card, never cropped (the user, 2026-12-19: "the photo shouldnt be
             cutoff, everything should be contained in what you see"). */}
         <div data-deck-photo className="relative">
@@ -94,7 +97,13 @@ export function DeckCardFrame({
               is space now"), in the colours of the site's strong chips, as the reasons for a match wear them ("change
               the chip to this color scheme"): tangerine-deep on blush-200, 6.1:1. */}
           <p className="self-start rounded-full bg-blush-200 px-3 py-1.5 text-[clamp(12px,3.9cqw,14px)] leading-none font-semibold text-rose-800">
-            <span className="tabular-nums">{score}%</span> Blurbule match
+            {example ? (
+              "Example artist"
+            ) : (
+              <>
+                <span className="tabular-nums">{score}%</span> Blurbule match
+              </>
+            )}
           </p>
         </div>
       </article>

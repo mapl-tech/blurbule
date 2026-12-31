@@ -76,13 +76,6 @@ function SendRow({ button }: { button: ReactNode }) {
           We’ll reply by email, <span className="whitespace-nowrap">to the address above.</span>
         </p>
       </div>
-      <p className="border-t border-card-edge pt-5 text-base leading-relaxed text-cocoa-2">
-        We use what you send to answer you and to fix problems: see our{" "}
-        <Link href="/privacy" className="py-1 font-semibold text-tangerine-ink underline decoration-tangerine-ink/40 underline-offset-4 hover:decoration-tangerine-ink">
-          Privacy Policy
-        </Link>
-        .
-      </p>
     </>
   );
 }

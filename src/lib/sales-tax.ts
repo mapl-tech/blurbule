@@ -169,8 +169,8 @@ export type LearnerTax = {
 
 /**
  * GST/HST on a learner's payment, by the learner's home province. Blurbule's own charges to the learner (the service
- * fee, and their share of the card processing, charged whatever the way of paying, so not an exempt card surcharge) are
- * taxed for anyone living in Canada; the artist's price as priceTaxedBy says.
+ * fee, and the card processing fee, all of it theirs since 2026-12-31, charged whatever the way of paying, so not an
+ * exempt card surcharge) are taxed for anyone living in Canada; the artist's price as priceTaxedBy says.
  */
 export function learnerTax(
   learner: TaxPlace | null,
@@ -205,8 +205,8 @@ export function learnerTax(
 }
 
 /**
- * GST/HST on what Blurbule charges an artist on a sale (its platform fee and their share of the card processing), when
- * they live in Canada: their province's rate. None for an artist who lives elsewhere (a service exported), or who hasn't
+ * GST/HST on what Blurbule charges an artist on a sale (its platform fee, and on a sale made before 2026-12-31 their half
+ * of the card processing, which its stored columns say: payments.applyArtistFeeTax), when they live in Canada: their province's rate. None for an artist who lives elsewhere (a service exported), or who hasn't
  * given their tax information yet (it's worked out again when they do: lib/payments.ts).
  */
 export function artistFeeTax(seller: SellerTax, fees: { expertFeeCents: number; expertCardCents: number }) {

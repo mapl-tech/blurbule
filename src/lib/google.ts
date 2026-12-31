@@ -497,10 +497,11 @@ async function signUp(trip: Trip, profile: GoogleProfile): Promise<string> {
     }
     id = made;
   }
+  // They skipped the sign-up form, and its "How did you hear about us?": asked once after this, on a page of the site or
+  // in the app (its one-time card, api/app/heard).
+  await markHeardAsk(id);
   // The app takes them to their first step itself (appSignIn).
   if (trip.app_challenge) return appSignIn(id, trip.app_challenge, "new");
-  // They skipped the sign-up form, and its "How did you hear about us?": asked once on a page after this one.
-  await markHeardAsk(id);
   await startSession(id);
   return firstStepAfterGoogle(trip);
 }

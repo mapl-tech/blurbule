@@ -16,6 +16,7 @@ import { PageSkeleton, formatWhen } from "@/components/ui";
 import { ArrowRight } from "@/components/icons";
 import { myTries } from "@/lib/tries";
 import { MyTriesGrid } from "@/components/MyTries";
+import { EvenRows, FadeBox } from "@/components/FadeBox";
 
 export const metadata = { title: LEARNER_PORTAL };
 
@@ -52,15 +53,14 @@ async function Overview() {
 
   const profile = await getFaceProfile(user.id, "learner");
   const features = profile ? parseJson<PartialFeatureSet>(profile.features, {}) : {};
+  // The features their matches are made from, each its own chip on the card.
   const face = profile
     ? [
         `${shadesName(toShades(profile.skin_depth, profile.skin_depth_2))} skin`,
         knownUndertone(profile.undertone) && `${profile.undertone} undertone`,
         features.lidType && lidPhrase(features.lidType),
         features.eyeShape && `${features.eyeShape} eyes`,
-      ]
-        .filter(Boolean)
-        .join(", ")
+      ].filter((f): f is string => Boolean(f))
     : null;
 
   const upcoming = await all<Upcoming>(
@@ -121,8 +121,8 @@ async function Overview() {
       )}
 
       {/* Cards in a row as tall as each other, as they were (the user, 2026-12-19: "reverting this to the previous style,
-          boxes same height"). */}
-      <div className="grid gap-5 xl:grid-cols-2">
+          boxes same height"), and since 2026-12-31 as tall as the shorter of the two, the other's extra fading out (EvenRows). */}
+      <EvenRows className="grid gap-5 xl:grid-cols-2">
         <Card id="next" title="Up next" more={{ href: "/sessions", label: "All sessions" }}>
           {upcoming.length ? (
             <ul role="list" className="divide-y divide-line">
@@ -255,17 +255,22 @@ async function Overview() {
         </Card>
 
         <Card id="face" title="Your face profile" more={{ href: "/profile", label: profile ? "Edit face profile" : "Add your photo" }}>
-          <p className="text-ink">
-            {face ? (
-              <>
-                <span className="font-semibold">Matched on:</span> {face}.
-              </>
-            ) : (
-              "No face profile yet, so there’s nothing to match on. One selfie fixes that."
-            )}
-          </p>
+          {face?.length ? (
+            <>
+              <p className="text-small text-ink-2">Your matches are made from:</p>
+              <ul role="list" className="mt-3 flex flex-wrap gap-2">
+                {face.map((f) => (
+                  <li key={f} className="s-chip">
+                    {f.charAt(0).toUpperCase() + f.slice(1)}
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="text-ink">No face profile yet, so there’s nothing to match on. One selfie fixes that.</p>
+          )}
         </Card>
-      </div>
+      </EvenRows>
 
       {/* Their Tries (lib/tries.ts), once they've posted one: the latest four, and the way to all of them. */}
       {tries.length > 0 && (
@@ -312,7 +317,7 @@ function Card({ id, title, more, children }: { id: string; title: string; more: 
       <h2 id={`${id}-h`} className="display display-4 mb-4 text-ink">
         {title}
       </h2>
-      <div className="flex-1">{children}</div>
+      <FadeBox>{children}</FadeBox>
       <Link href={more.href} className="link mt-4 inline-flex min-h-11 items-center self-start text-small font-semibold">
         {more.label}
       </Link>
@@ -340,11 +345,14 @@ function Empty({ text, href, label }: { text: string; href?: string; label?: str
 function Thumb({ id, round = false }: { id: string | null; round?: boolean }) {
   const url = mediaUrl(id);
   const shape = round ? "size-12 rounded-full" : "h-16 w-12 rounded-[12px]";
-  return url ? (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img src={url} srcSet={photoSrcSet(url)} sizes="64px" alt="" className={`${shape} shrink-0 bg-blush-100 object-cover object-[50%_35%]`} />
-  ) : (
-    <span aria-hidden className={`${shape} shrink-0 bg-blush-100`} />
+  // The soft tile is its own box, so a photo that can't be loaded (hidden by BrokenPhotos) still leaves the tile.
+  return (
+    <span aria-hidden className={`${shape} block shrink-0 overflow-hidden bg-blush-100`}>
+      {url && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={url} srcSet={photoSrcSet(url)} sizes="64px" alt="" className="size-full object-cover object-[50%_35%]" />
+      )}
+    </span>
   );
 }
 

@@ -275,7 +275,7 @@ export async function studioEarnings(user: Pick<User, "id" | "timezone">, fees: 
   // payout to it came back or was refused: payouts.payArtist sends nothing until then), then their tax information.
   const blocked = !account || accountProblem(account) ? "account" : !tax ? "tax" : null;
   const stats: EarningsStat[] = [
-    { label: "Earned so far", value: formatUsd(balance.lifetime), note: "After the platform fee, your half of the card processing fee and any refunds", warn: false },
+    { label: "Earned so far", value: formatUsd(balance.lifetime), note: "After our fees and any refunds", warn: false },
     {
       label: "Waiting to be sent",
       value: formatUsd(balance.waiting),
@@ -336,6 +336,7 @@ export async function studioEarnings(user: Pick<User, "id" | "timezone">, fees: 
       if (Number(f.tax_artist_cents) > 0) shareLines.push({ label: "GST/HST you charged", note: "Yours to pay to the tax office", cents: Number(f.tax_artist_cents) });
       shareLines.push({ label: `Platform fee (${paidPercent(Number(f.expert_fee_cents), Number(f.price_cents))}%)`, cents: -Number(f.expert_fee_cents) });
       const cardCents = Number(f.price_cents) - Number(f.expert_fee_cents) - Number(f.expert_net_cents);
+      // None on a sale since 2026-12-31 (the learner pays all of the card fee); one before keeps the half it was sold with.
       if (cardCents > 0) shareLines.push({ label: "Payment processing", note: "Your half of the card processing fee", cents: -cardCents });
     } else if (earning) shareLines.push({ label: "Your share of the sale", cents: earning });
     for (const l of own) if (l.type === "reversal") shareLines.push({ label: l.memo, cents: Number(l.amount_cents) });

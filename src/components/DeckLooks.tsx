@@ -44,16 +44,16 @@ export function DeckLooks({ photos, looks }: { photos: ReactNode[]; looks: { id:
       <div aria-hidden className="absolute inset-0" onClick={tap} />
       {/* How many looks there are, and which this is: small dots on a soft dark pill, so they show on any photo. */}
       <div aria-hidden className="pointer-events-none absolute inset-x-0 top-[2.8cqw] flex justify-center">
-        <span className="flex gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--cocoa)_50%,transparent)] px-2 py-1.5">
+        <span data-look-dots className="flex gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--cocoa)_50%,transparent)] px-2 py-1.5">
           {looks.map((l, i) => (
             <span key={l.id} className={`size-1.5 rounded-full ${i === at ? "bg-white" : "bg-white/50"}`} />
           ))}
         </span>
       </div>
-      <button type="button" aria-label="Previous look" aria-disabled={at === 0 || undefined} onClick={() => go(at - 1)} className={`${ARROW} left-[2.8cqw]`}>
+      <button type="button" data-look-arrow="prev" aria-label="Previous look" aria-disabled={at === 0 || undefined} onClick={() => go(at - 1)} className={`${ARROW} left-[2.8cqw]`}>
         <ChevronLeft className="size-5" />
       </button>
-      <button type="button" aria-label="Next look" aria-disabled={at === count - 1 || undefined} onClick={() => go(at + 1)} className={`${ARROW} right-[2.8cqw]`}>
+      <button type="button" data-look-arrow="next" aria-label="Next look" aria-disabled={at === count - 1 || undefined} onClick={() => go(at + 1)} className={`${ARROW} right-[2.8cqw]`}>
         <ChevronRight className="size-5" />
       </button>
       <p className="sr-only" aria-live="polite">

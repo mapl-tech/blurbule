@@ -124,9 +124,15 @@ export function AfterPhoto({ after, name, children }: { after: string | null; na
 /** A product shade, painted like a swatch on the back of a hand. Decorative: the shade name sits beside it as text. */
 export function Swatch({ hex, glossy, className = "h-7 w-14" }: { hex: string | null; glossy?: boolean; className?: string }) {
   if (!hex) {
-    // A product with no shade (a clear primer, a translucent powder): an empty space the swatch's size keeps the
-    // names in line (design review, 2026-12-19: a dashed outline read as a missing picture).
-    return <span aria-hidden className={`inline-block shrink-0 ${className}`} />;
+    // A product with no shade (a clear primer, a translucent powder, a colour not given): a dashed circle in the swatch's
+    // space, keeping the names in line (the user, 2026-12-31: "use dashed circle for each", of the empty space there).
+    return (
+      <span aria-hidden className={`inline-flex shrink-0 items-center justify-center ${className}`}>
+        <svg viewBox="0 0 28 28" className="h-full max-h-7 w-auto">
+          <circle cx="14" cy="14" r="12.5" fill="none" stroke="var(--line-strong)" strokeWidth="1.5" strokeDasharray="3.2 2.6" />
+        </svg>
+      </span>
+    );
   }
   return (
     <svg viewBox="0 0 96 40" aria-hidden className={`shrink-0 ${className}`} preserveAspectRatio="none">

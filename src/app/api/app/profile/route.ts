@@ -1,7 +1,7 @@
 import { firstSide, profileSide } from "@/lib/auth";
 import { appJson, appUser } from "@/lib/app-auth";
 import { faceDeleteDetail } from "@/lib/confirmations";
-import { parseJson } from "@/lib/db";
+import { one, parseJson } from "@/lib/db";
 import { describeSkin, depthName, FEATURE_KEYS, FEATURES, knownUndertone, skinHex, toShades, UNDERTONES, type PartialFeatureSet } from "@/lib/face";
 import { ARTIST_PORTAL, LEARNER_PORTAL } from "@/lib/portal";
 import { getFaceProfile } from "@/lib/queries";
@@ -34,6 +34,9 @@ export async function GET() {
     // The way into each portal, in the site's words (lib/portal.ts otherSide), for someone on both sides.
     switchTo: user.learns && user.teaches ? { learner: `Switch to ${LEARNER_PORTAL}`, artist: `Switch to ${ARTIST_PORTAL}` } : null,
     memberSince: user.created_at,
+    // Signed up with Google or Apple without the sign-up form: the app's one-time "How did you hear about us?" card
+    // (api/app/heard), until they save or skip it, here or on the site.
+    heardAsk: !!(await one("SELECT 1 FROM users WHERE id = ? AND heard_prompt = 'due'", user.id)),
   };
   const links = {
     // Where the profile's main button leads: a learner's matches, or an artist's studio.

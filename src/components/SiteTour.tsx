@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { useSearchParams } from "next/navigation";
-import { Bookmark, Camera, PlaySquare, Sparkle, UserCircle } from "@/components/icons";
+import { Bookmark, Camera, CardStack, PlaySquare, Sparkle, UserCircle } from "@/components/icons";
 
 /**
  * A learner's first look around the site (the user, 2026-12-26: "yes, add the tour to the website too. Also, make sure
@@ -17,20 +17,26 @@ import { Bookmark, Camera, PlaySquare, Sparkle, UserCircle } from "@/components/
  * portal menu, opened for the tour and held open, MobileMenu). The rest of the page is dimmed and out of reach (inert),
  * and the step's card is a modal dialog: focus stays in it, Escape skips, and focus goes back where it was after.
  *
+ * The step after the swipe (the user, 2026-12-31: "it should be explained in the tutorial that the multiple dots means
+ * you can use the arrow to see different looks same artist and that swipe changes artists") lights up the top card's
+ * photo: its dots pulse, its arrows show on a computer, and the hand taps through the artist's looks (DeckLooks), which
+ * go back to the first when the step ends.
+ *
  * Fun to go through: the light glides from place to place and pulses gold, each card pops up with a sticker that
  * bounces, the dots fill in as it goes, a hand shows the swipe on the top card with the deck's own Save and Pass stamps,
  * a card flies to Saved, and Let's go! ends with confetti. Nothing moves on its own for more than five seconds (WCAG
  * 2.2.2). With less motion asked for, the cards fade in and out, and nothing else moves.
  */
 
-type Step = "welcome" | "swipe" | "saved" | "library" | "sessions" | "you";
-const STEPS: Step[] = ["welcome", "swipe", "saved", "library", "sessions", "you"];
+type Step = "welcome" | "swipe" | "looks" | "saved" | "library" | "sessions" | "you";
+const STEPS: Step[] = ["welcome", "swipe", "looks", "saved", "library", "sessions", "you"];
 /** The steps the dots count (the welcome only asks). */
-const COUNTED: Step[] = ["swipe", "saved", "library", "sessions", "you"];
+const COUNTED: Step[] = ["swipe", "looks", "saved", "library", "sessions", "you"];
 
 const TITLE: Record<Step, string> = {
   welcome: "Welcome to Blurbule!",
   swipe: "Swipe to choose",
+  looks: "More looks, same artist",
   saved: "Your saves live here",
   library: "Your library",
   sessions: "Live sessions",
@@ -44,6 +50,10 @@ function lineFor(step: Step, touch: boolean): string {
       return "Want a quick look around? It only takes a moment.";
     case "swipe":
       return touch ? "Swipe right to save an artist, left to pass. The buttons work too." : "Drag right to save an artist, left to pass. Buttons and arrow keys work too.";
+    case "looks":
+      return touch
+        ? "Dots on a photo mean the artist has more looks. Tap the photo’s sides to flip through. A swipe moves on to the next artist."
+        : "Dots on a photo mean the artist has more looks. Use the arrows on the photo to flip through. A swipe moves on to the next artist.";
     case "saved":
       return "Everyone you save lands in Saved. Passed on someone? They wait under Passed, just in case.";
     case "library":
@@ -64,8 +74,8 @@ const SPOT: Partial<Record<Step, string>> = {
 };
 
 /** Room left round each place inside the light, and the light's corners: a pill round a menu row. */
-const PAD: Record<Step, number> = { welcome: 0, swipe: 10, saved: 5, library: 5, sessions: 5, you: 8 };
-const ROUND: Record<Step, number> = { welcome: 999, swipe: 34, saved: 999, library: 999, sessions: 999, you: 22 };
+const PAD: Record<Step, number> = { welcome: 0, swipe: 10, looks: 6, saved: 5, library: 5, sessions: 5, you: 8 };
+const ROUND: Record<Step, number> = { welcome: 999, swipe: 34, looks: 30, saved: 999, library: 999, sessions: 999, you: 22 };
 
 /** A hand with its finger up, as the sticker and the big hand over the card. */
 const HAND = "M10 13V4.75a1.6 1.6 0 0 1 3.2 0V11m0-.6a1.6 1.6 0 0 1 3.2 0v1.4m0-.6a1.6 1.6 0 0 1 3.2 0v3.4a6.2 6.2 0 0 1-6.2 6.2h-1a5.2 5.2 0 0 1-4.1-2l-2.7-3.5a1.6 1.6 0 0 1 2.5-2L10 16.2";
@@ -83,6 +93,7 @@ function Hand({ className = "size-5" }: { className?: string }) {
 const STICKER: Record<Step, (p: { className?: string }) => ReactElement> = {
   welcome: Sparkle,
   swipe: Hand,
+  looks: CardStack,
   saved: Bookmark,
   library: PlaySquare,
   sessions: Camera,
@@ -95,7 +106,8 @@ type Point = { x: number; y: number };
  * may be tall there (a very small screen), its words scrolling inside it. */
 type Spot = { step: Step; left: number; top: number; dock: boolean; room?: number };
 /** Where the hand goes on the top card, and the highest it may go (just inside the card's top). */
-type HandAt = Point & { min: number };
+/** `back`: the looks step's way across, in pixels, from the Next arrow (or the photo's right side) to Previous (its left). */
+type HandAt = Point & { min: number; back?: number };
 type Bit = { dx: number; dy: number; r: number; w: number; d: number; c: string; round: boolean };
 type Burst = { x: number; y: number; n: number; bits: Bit[] };
 
@@ -139,6 +151,36 @@ function deckParts(): HTMLElement[] {
 }
 
 const topCard = () => document.querySelector<HTMLElement>('[data-swipe-deck] > [data-pos="0"]');
+
+/** The looks step's taps, in milliseconds from its start: forward twice, then back twice (globals.css tour-tap, whose
+ * presses land at these times: its 0.9s delay, then 7.5%, 30%, 60% and 82.5% of 8s). */
+const TAPS: [number, "next" | "prev"][] = [
+  [1500, "next"],
+  [3300, "next"],
+  [5700, "prev"],
+  [7500, "prev"],
+];
+
+/** The swipe step's lean, right then left (globals.css tour-hand moves the hand in time with it). */
+const SWIPE_MS = 5200;
+
+/** How long the passed example card takes to leave (SwipeDeck's MOVE_MS), with a moment after. */
+const PASS_MS = 420;
+
+/** The tour's example deck (TourDeck), its top artist with one look and the next with several: the top one passed, by
+ * the deck's own Pass button. False, and nothing done, on any other deck. */
+function passExample(): boolean {
+  const deck = shown("[data-swipe-deck][data-practice]");
+  const top = deck?.querySelector('[data-pos="0"]');
+  const under = deck?.querySelector('[data-pos="1"]');
+  if (!deck || !top || !under || top.querySelector("[data-look-dots]") || !under.querySelector("[data-look-dots]")) return false;
+  const pass = deck.parentElement?.querySelector<HTMLButtonElement>("[data-deck-pass]");
+  if (!pass) return false;
+  pass.click();
+  return true;
+}
+/** The top card's photo, with its look dots and arrows (DeckLooks). */
+const topPhoto = () => topCard()?.querySelector<HTMLElement>("[data-deck-look]") ?? null;
 
 /** The header's menu (MobileMenu) with this place in it, when its button is on screen (below 1024px). */
 function menuWith(selector: string): HTMLDetailsElement | null {
@@ -188,7 +230,9 @@ function boxOf(els: HTMLElement[]): Box | null {
  * max-height: 640px). */
 const SHORT = 640;
 
-function place(light: Box | null, w: number, h: number, vw: number, vh: number): Omit<Spot, "step"> {
+/** `squeeze`: whether the card may be made shorter, its words scrolling, to sit beside the light rather than over it. Not
+ * for the looks step: the photo's lower part can be covered, and its words should show whole. */
+function place(light: Box | null, w: number, h: number, vw: number, vh: number, squeeze = true): Omit<Spot, "step"> {
   const m = vh <= SHORT ? 12 : 16;
   const gap = vh <= SHORT ? 12 : 18;
   const x = (v: number) => Math.max(m, Math.min(v, vw - w - m));
@@ -204,7 +248,7 @@ function place(light: Box | null, w: number, h: number, vw: number, vh: number):
   // words scrolling inside the card and its buttons in view, so the place itself is never covered.
   const below = vh - m - (light.top + light.height + gap);
   const above = light.top - gap - m;
-  if (Math.max(below, above) >= 176) {
+  if (squeeze && Math.max(below, above) >= 176) {
     return below >= above ? { left, top: light.top + light.height + gap, dock: false, room: below } : { left, top: m, dock: false, room: above };
   }
   return { left, top: vh - m - h, dock: true };
@@ -234,6 +278,9 @@ function useView() {
 const inBrowser = () => true;
 const onServer = () => false;
 const noChange = () => () => {};
+
+/** A touch screen, or a window as narrow as a phone's. */
+const PHONE = "(pointer: coarse), (max-width: 767px)";
 
 function useMedia(query: string) {
   return useSyncExternalStore(
@@ -275,7 +322,9 @@ export function SiteTour({ seenKey }: { seenKey: string }) {
   const [fly, setFly] = useState<{ from: Point; to: Point; n: number } | null>(null);
   const [confetti, setConfetti] = useState<Burst | null>(null);
   const reduced = useMedia("(prefers-reduced-motion: reduce)");
-  const touch = useMedia("(pointer: coarse)");
+  // Phone words and moves on a touch screen, and on any phone-sized window too (a narrow window with a mouse; the user,
+  // 2026-12-31: "the mobile features should also work when screen is mobile size").
+  const touch = useMedia(PHONE);
   const rootRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const goRef = useRef<HTMLButtonElement>(null);
@@ -288,9 +337,21 @@ export function SiteTour({ seenKey }: { seenKey: string }) {
   const targets = useRef<HTMLElement[]>([]);
   /** The deck's top card while the swipe step is on (where the hand goes, and where a card flies to Saved from). */
   const top = useRef<HTMLElement | null>(null);
+  /** The top card's photo while the looks step is on (where the hand taps). */
+  const photo = useRef<HTMLElement | null>(null);
   const held = useRef<HTMLDetailsElement | null>(null);
   const was = useRef<Step | null>(null);
   const ending = useRef(false);
+  /** Bumped each time the tour's example cards are drawn in the deck's place (TourDeck), so the swipe step's lean plays
+   * on them, not on the learner's own top card they replaced. */
+  const [drawn, setDrawn] = useState(0);
+  useEffect(() => {
+    const swapped = () => setDrawn((n) => n + 1);
+    window.addEventListener("tour-deck", swapped);
+    return () => window.removeEventListener("tour-deck", swapped);
+  }, []);
+  /** The example artist on top being passed, between the swipe and looks steps. */
+  const passing = useRef(false);
   const storageKey = `blurbule.tour.${seenKey}`;
 
   useEffect(() => {
@@ -326,7 +387,10 @@ export function SiteTour({ seenKey }: { seenKey: string }) {
     let menu: HTMLDetailsElement | null = null;
     const selector = SPOT[s];
     if (s === "swipe") els = deckParts();
-    else if (selector) {
+    else if (s === "looks") {
+      const p = topPhoto();
+      els = p ? [p] : deckParts();
+    } else if (selector) {
       let el = shown(selector);
       // Already showing in the menu the tour opened for the step before: kept open for this one too.
       const inside = el?.closest<HTMLDetailsElement>("details[data-header-menu]");
@@ -345,24 +409,46 @@ export function SiteTour({ seenKey }: { seenKey: string }) {
     held.current = menu;
     targets.current = els;
     top.current = s === "swipe" ? topCard() : null;
+    photo.current = s === "looks" ? topPhoto() : null;
     els[0]?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, []);
 
   const measure = useCallback(() => {
     setBox(boxOf(targets.current));
+    const p = photo.current?.getBoundingClientRect();
+    if (p && p.width > 0) {
+      // The looks step: the fingertip (up and to the left of the hand's middle) on the Next arrow with a mouse, on the
+      // photo's right side on a touch screen.
+      const next = photo.current?.querySelector('[data-look-arrow="next"]')?.getBoundingClientRect();
+      const mouse = !window.matchMedia(PHONE).matches && next && next.width > 0;
+      const at = mouse ? { x: next.left + next.width / 2, y: next.top + next.height / 2 } : { x: p.left + p.width * 0.8, y: p.top + p.height * 0.35 };
+      const prev = photo.current?.querySelector('[data-look-arrow="prev"]')?.getBoundingClientRect();
+      const back = mouse && prev && prev.width > 0 ? prev.left + prev.width / 2 - at.x : -p.width * 0.6;
+      setHand({ x: at.x + 6, y: at.y + 24, min: Math.max(p.top, 0) + 24, back });
+      return;
+    }
     const r = top.current?.getBoundingClientRect();
     setHand(r && r.width > 0 ? { x: r.left + r.width / 2, y: r.top + r.height * 0.45, min: Math.max(r.top, 0) + 40 } : null);
   }, []);
+
+  // While the tour is open the deck shows its two made-up artists (TourDeck), and the learner's own once it's over.
+  useLayoutEffect(() => {
+    const html = document.documentElement;
+    if (step) html.setAttribute("data-tour-open", "");
+    else html.removeAttribute("data-tour-open");
+  }, [step]);
+  useEffect(() => () => document.documentElement.removeAttribute("data-tour-open"), []);
 
   // Each step: its place found and measured before the screen is drawn, so the light glides straight there.
   useLayoutEffect(() => {
     if (!step) return;
     const before = was.current;
     was.current = step;
-    const from = before === "swipe" && step === "saved" ? top.current?.getBoundingClientRect() : null;
+    // (From the looks step since 2026-12-31; the swipe step before that.)
+    const from = (before === "swipe" || before === "looks") && step === "saved" ? topCard()?.getBoundingClientRect() : null;
     find(step);
     measure();
-    // Saved, straight after the swipe step: a card flies from the deck to Saved.
+    // Saved, straight after the deck's steps: a card flies from the deck to Saved.
     const to = targets.current[0]?.getBoundingClientRect();
     if (from && to && !reduced) {
       setFly({ from: { x: from.left + from.width / 2, y: from.top + from.height * 0.4 }, to: { x: to.left + to.width / 2, y: to.top + to.height / 2 }, n: Date.now() });
@@ -382,13 +468,20 @@ export function SiteTour({ seenKey }: { seenKey: string }) {
       if (!targets.current.some(onScreen)) find(step);
       later();
     };
+    // The example cards drawn in the deck's place (TourDeck): the step's place found again, on them.
+    const swapped = () => {
+      find(step);
+      later();
+    };
     const watch = new ResizeObserver(later);
     for (const el of targets.current) watch.observe(el);
+    window.addEventListener("tour-deck", swapped);
     window.addEventListener("resize", resized);
     window.addEventListener("scroll", later, true);
     return () => {
       cancelAnimationFrame(frame);
       watch.disconnect();
+      window.removeEventListener("tour-deck", swapped);
       window.removeEventListener("resize", resized);
       window.removeEventListener("scroll", later, true);
     };
@@ -403,7 +496,7 @@ export function SiteTour({ seenKey }: { seenKey: string }) {
     // As tall as it would be with no limit (its words may be scrolling inside a limit set for the step before).
     const words = wordsRef.current;
     const tall = card.offsetHeight + (words ? words.scrollHeight - words.clientHeight : 0);
-    setSpot({ step, ...place(light, card.offsetWidth, tall, view.w, view.h) });
+    setSpot({ step, ...place(light, card.offsetWidth, tall, view.w, view.h, step !== "looks") });
   }, [step, box, view]);
 
   // Words that scroll inside the card fade out at its foot, as a sign there's more.
@@ -415,7 +508,7 @@ export function SiteTour({ seenKey }: { seenKey: string }) {
   const ready = !!step && spot?.step === step;
   // The hand stays in sight: where the card's docked over the deck's lower part (a short screen), it shows the swipe
   // on the part of the top card above it.
-  const handAt = hand && ready && spot.dock && spot.top < hand.y + 48 ? { x: hand.x, y: Math.max(hand.min, spot.top - 48) } : hand;
+  const handAt = hand && ready && spot.dock && spot.top < hand.y + 48 ? { ...hand, y: Math.max(hand.min, spot.top - 48) } : hand;
 
   // Focus on the step's main button as each card shows: a screen reader reads the card's heading and words with it.
   useEffect(() => {
@@ -435,6 +528,7 @@ export function SiteTour({ seenKey }: { seenKey: string }) {
       held.current = null;
       targets.current = [];
       top.current = null;
+      photo.current = null;
       setBox(null);
       setLeaving(true);
       window.setTimeout(() => {
@@ -528,26 +622,60 @@ export function SiteTour({ seenKey }: { seenKey: string }) {
     [],
   );
 
-  // The swipe step: the top card leans right with the deck's own Save stamp, then left with its Pass stamp, then
-  // back, as the hand shows the swipe (3.6 seconds, once). It starts a second in, once the light and the tour's card
+  // The swipe step: the top card leans right with the deck's own Save stamp and holds there, then left with its Pass
+  // stamp and holds, then comes back, as the hand shows the swipe (5.2 seconds, once; the user, 2026-12-31: "there should
+  // be the hand holding either direction with the pass save tags on the picture as its about to be swiped"). It starts a second in, once the light and the tour's card
   // have landed, so the hand isn't one more thing moving at the start (globals.css: the hand's own delay).
   useEffect(() => {
     if (step !== "swipe" || reduced) return;
     const card = topCard();
     if (!card) return;
     const ease = "cubic-bezier(.45,0,.25,1)";
-    const timing: KeyframeAnimationOptions = { duration: 3600, delay: 1000 };
+    const timing: KeyframeAnimationOptions = { duration: SWIPE_MS, delay: 1000 };
     const lean = (t: string, offset: number): Keyframe => ({ transform: t, offset, easing: ease });
     const show = (opacity: number, offset: number): Keyframe => ({ opacity, offset, easing: ease });
     const runs = [
       card.animate(
-        [lean("none", 0), lean("none", 0.08), lean("translateX(26px) rotate(4deg)", 0.28), lean("translateX(26px) rotate(4deg)", 0.4), lean("translateX(-26px) rotate(-4deg)", 0.6), lean("translateX(-26px) rotate(-4deg)", 0.72), lean("none", 0.9), lean("none", 1)],
+        [lean("none", 0), lean("none", 0.06), lean("translateX(26px) rotate(4deg)", 0.22), lean("translateX(26px) rotate(4deg)", 0.44), lean("translateX(-26px) rotate(-4deg)", 0.6), lean("translateX(-26px) rotate(-4deg)", 0.82), lean("none", 0.94), lean("none", 1)],
         timing,
       ),
-      card.querySelector<HTMLElement>(".deck-stamp-save")?.animate([show(0, 0), show(0, 0.14), show(1, 0.28), show(1, 0.4), show(0, 0.5), show(0, 1)], timing),
-      card.querySelector<HTMLElement>(".deck-stamp-pass")?.animate([show(0, 0), show(0, 0.48), show(1, 0.6), show(1, 0.72), show(0, 0.82), show(0, 1)], timing),
+      card.querySelector<HTMLElement>(".deck-stamp-save")?.animate([show(0, 0), show(0, 0.12), show(1, 0.22), show(1, 0.44), show(0, 0.5), show(0, 1)], timing),
+      card.querySelector<HTMLElement>(".deck-stamp-pass")?.animate([show(0, 0), show(0, 0.52), show(1, 0.6), show(1, 0.82), show(0, 0.9), show(0, 1)], timing),
     ];
     return () => runs.forEach((run) => run?.cancel());
+  }, [step, reduced, drawn]);
+
+  // The looks step: the hand taps forward twice, each tap showing the artist's next look (when there is one), then
+  // crosses to Previous and taps back twice, slowly, in time with the hand's own taps (globals.css tour-tap; the user,
+  // 2026-12-31: "make the navigation through other looks same artist slower and after going forward, go backward").
+  // Back to the first look when the step ends, as the deck was, wherever it had got to.
+  useEffect(() => {
+    if (step !== "looks") return;
+    const html = document.documentElement;
+    html.setAttribute("data-tour-step", "looks");
+    const box = topPhoto();
+    const arrow = (dir: "next" | "prev") => box?.querySelector<HTMLButtonElement>(`[data-look-arrow="${dir}"]`) ?? null;
+    let moved = 0;
+    const tap = (dir: "next" | "prev") => () => {
+      const button = arrow(dir);
+      if (button && button.getAttribute("aria-disabled") !== "true") {
+        button.click();
+        moved += dir === "next" ? 1 : -1;
+      }
+    };
+    const timers = reduced ? [] : TAPS.map(([ms, dir]) => window.setTimeout(tap(dir), ms));
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+      html.removeAttribute("data-tour-step");
+      // One look back at a time, each after the deck has drawn the last (two clicks at once would both count from the
+      // same look).
+      const back = (n: number) => {
+        if (n <= 0) return;
+        arrow("prev")?.click();
+        window.setTimeout(() => back(n - 1), 60);
+      };
+      back(moved);
+    };
   }, [step, reduced]);
 
   // The card flying to Saved: across, and up then down, so it travels in an arc.
@@ -588,10 +716,20 @@ export function SiteTour({ seenKey }: { seenKey: string }) {
     : { left: view.w / 2, top: view.h / 2, width: 0, height: 0, borderRadius: 999 };
   const Icon = step ? STICKER[step] : Sparkle;
   const next = () => {
-    if (!step) return;
+    if (!step || passing.current) return;
     const i = STEPS.indexOf(step);
-    if (i === STEPS.length - 1) end(true);
-    else setStep(STEPS[i + 1]);
+    if (i === STEPS.length - 1) return end(true);
+    // From the swipe step to the looks step, the example deck's top artist (one look) is passed, as a swipe would, so
+    // the next one, with several looks, is on top for it: what "A swipe moves on to the next artist" says.
+    if (step === "swipe" && passExample()) {
+      passing.current = true;
+      window.setTimeout(() => {
+        passing.current = false;
+        setStep("looks");
+      }, PASS_MS);
+      return;
+    }
+    setStep(STEPS[i + 1]);
   };
 
   return createPortal(
@@ -601,11 +739,11 @@ export function SiteTour({ seenKey }: { seenKey: string }) {
           <div aria-hidden className="tour-light" data-empty={box ? undefined : ""} style={light} />
           {/* Keys unique among these siblings: the pulse and the card are both new each step. */}
           {box && <div key={`pulse-${step}`} aria-hidden className="tour-pulse" style={light} />}
-          {step === "swipe" && handAt && (
-            <div aria-hidden className="tour-hand" style={{ left: handAt.x, top: handAt.y }}>
+          {(step === "swipe" || step === "looks") && handAt && (
+            <div key={`hand-${step}-${drawn}`} aria-hidden className="tour-hand" data-tap={step === "looks" ? "" : undefined} style={{ left: handAt.x, top: handAt.y, "--back-x": `${handAt.back ?? 0}px` } as CSSProperties}>
               <svg viewBox="0 0 24 24">
-                <path d={reduced ? BOTH_WAYS : HAND} fill="none" stroke="var(--cocoa)" strokeWidth="4.4" strokeLinecap="round" strokeLinejoin="round" />
-                <path d={reduced ? BOTH_WAYS : HAND} fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                <path d={reduced && step === "swipe" ? BOTH_WAYS : HAND} fill="none" stroke="var(--cocoa)" strokeWidth="4.4" strokeLinecap="round" strokeLinejoin="round" />
+                <path d={reduced && step === "swipe" ? BOTH_WAYS : HAND} fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
           )}

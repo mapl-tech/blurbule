@@ -11,6 +11,7 @@ import { cap } from "@/lib/text";
 import { tutorialPriceCents } from "@/components/ui";
 import { DeckCard } from "@/components/DeckCard";
 import { SwipeDeck } from "@/components/SwipeDeck";
+import { TourDeck } from "@/components/TourDeck";
 import { Dropdown } from "@/components/Dropdown";
 import { Bell, Bookmark } from "@/components/icons";
 import { PushToggle } from "@/components/PushToggle";
@@ -251,16 +252,19 @@ export async function DeckPage({ mode, searchParams }: { mode: DeckMode; searchP
         </header>
 
         <section aria-label={mode === "all" ? "All artists, one at a time" : "Your matches, one at a time"} data-tour="deck" className="mt-5 [grid-area:deck] lg:mt-0">
-          <SwipeDeck
-            key={`${f.style}|${f.maxPrice}|${f.live}`}
-            end={end}
-            items={deck.map((m, i) => ({
-              id: m.id,
-              name: m.name,
-              score: m.score,
-              card: <DeckCard m={m} looks={looks.get(m.id)} first={i === 0} from={mode === "all" ? "browse" : undefined} />,
-            }))}
-          />
+          {/* The tour's two made-up artists in place of these while it's open (TourDeck). */}
+          <TourDeck>
+            <SwipeDeck
+              key={`${f.style}|${f.maxPrice}|${f.live}`}
+              end={end}
+              items={deck.map((m, i) => ({
+                id: m.id,
+                name: m.name,
+                score: m.score,
+                card: <DeckCard m={m} looks={looks.get(m.id)} first={i === 0} from={mode === "all" ? "browse" : undefined} />,
+              }))}
+            />
+          </TourDeck>
         </section>
 
         <div className="mt-10 flex flex-col gap-6 [grid-area:side] lg:mt-10">

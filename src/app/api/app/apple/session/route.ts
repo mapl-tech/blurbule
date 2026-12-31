@@ -1,4 +1,5 @@
 import { createSession } from "@/lib/auth";
+import { markHeardAsk } from "@/lib/heard-about-save";
 import { appBody, appJson } from "@/lib/app-auth";
 import { FRESH_APPLE } from "@/lib/flash-text";
 import { appChallengeOk } from "@/lib/google";
@@ -41,6 +42,9 @@ export async function POST(req: Request) {
   if (outcome.kind === "finish") {
     return appJson({ finish: { signup: outcome.signup, email: outcome.email, firstName: outcome.firstName, lastName: outcome.lastName } });
   }
+  // Someone new who skipped the "Almost there" screen (Apple gave their name) is asked "How did you hear about us?" once,
+  // by the app's one-time card (api/app/heard), as the site asks after its own sign-up with Apple.
+  if (outcome.notice === "new") await markHeardAsk(outcome.userId);
   const { token, expires } = await createSession(outcome.userId);
   return appJson({
     token,

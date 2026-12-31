@@ -802,7 +802,7 @@ async function SessionDetail({ params, searchParams }: { params: PageProps<"/ses
                       <dt>Platform fee, {paidPercent(payment.expert_fee_cents, payment.price_cents)}%</dt>
                       <dd>−{formatUsd(payment.expert_fee_cents)}</dd>
                     </div>
-                    {/* Your half of payment processing: what's left once the fee is off (none on payments made before it was shared). */}
+                    {/* Your half of payment processing, on a payment made while it was shared (2026-12-11 to 2026-12-31): what's left once the fee is off. None before or since. */}
                     {payment.price_cents - payment.expert_fee_cents - payment.expert_net_cents > 0 && (
                       <div>
                         <dt>Payment processing</dt>

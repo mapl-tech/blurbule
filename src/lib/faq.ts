@@ -232,7 +232,7 @@ export const FAQ_GROUPS: FaqGroup[] = [
       {
         id: "earn",
         q: "How much do I earn?",
-        a: `You set your own prices. From each tutorial or live session you sell, we deduct a ${ARTIST_SERVICE_PERCENT}% platform fee and your share of the card processing fee (the learner pays the other share), and any applicable taxes on our fees. The rest is what you earn. Wise’s fee comes off each transfer to you.`,
+        a: `You set your own prices. From each tutorial or live session you sell, we deduct a ${ARTIST_SERVICE_PERCENT}% platform fee and any applicable taxes on our fees. The rest is what you earn. Learners pay the card processing fee, and Wise’s fee comes off each transfer to you.`,
       },
       {
         id: "payouts",

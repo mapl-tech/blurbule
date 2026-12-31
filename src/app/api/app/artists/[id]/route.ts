@@ -128,7 +128,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/app/artists/[id
               price: l.owned ? null : formatUsd(appPrice(l.price_cents).totalCents),
               productId: l.owned ? null : tutorialProductId(appPrice(l.price_cents).totalCents),
               priceNote: !l.owned && canUnlock ? "to unlock" : null,
-              button: l.owned ? "Watch the tutorial" : "See the tutorial",
+              button: "Watch", // the user, 2026-12-31: "just watch"
               primary: canUnlock && !l.owned,
             })),
           }
@@ -169,5 +169,8 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/app/artists/[id
       rows: rows.map((r) => ({ key: r.key, label: r.label, theirs: cap(r.theirs), yours: r.yours ? cap(r.yours) : null, likeness: r.likeness })),
     },
     canReport: !self && !expert.hidden_at && viewer.role !== "admin",
+    // The page's Share (the user, 2026-12-31), as the site's: only while anyone may open it (on show, tax information in).
+    // The app shares the site's address, which opens for a friend with the site's "A friend shared this" welcome.
+    share: !expert.hidden_at && !noTax ? { path: `/experts/${id}?shared=1`, title: `${expert.name} on Blurbule`, text: `${expert.name}’s makeup looks on Blurbule` } : null,
   });
 }

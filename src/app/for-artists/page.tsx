@@ -131,7 +131,9 @@ const FEES: { what: string; cost: string; note: string }[] = [
   {
     what: "Each sale",
     cost: `${ARTIST_SERVICE_PERCENT}% platform fee`,
-    note: "Plus your share of the card processing fee and any applicable taxes on our fees. Learners pay their own fees on top of your price.",
+    // The learner pays the card processing fee, all of it (the user, 2026-12-31: "each person will cover costs related to
+    // their thing"), and Wise's fee comes off each payout ("yes and fees from payout").
+    note: "Plus any applicable taxes on our fees. Wise’s fee comes off each payout.",
   },
   {
     what: "A check by our team",
@@ -147,10 +149,14 @@ const FEES: { what: string; cost: string; note: string }[] = [
   },
 ];
 
-const PAID: { title: string; body: string; icon: ReactNode }[] = [
-  { title: "Through Wise", body: "To a bank or Wise account in your name. Wise’s fee comes off each transfer.", icon: <Bank /> },
+// "pill" is what the green pills under the fees say on their own (the user, 2026-12-31: "i dont understnad the green
+// bullet points, make them more rrelevant"): each says how getting paid works in plain words; the fine print keeps the
+// titles with the details.
+const PAID: { title: string; pill: string; body: string; icon: ReactNode }[] = [
+  { title: "Through Wise", pill: "Paid to your bank", body: "To a bank or Wise account in your name. Wise’s fee comes off each transfer.", icon: <Bank /> },
   {
     title: "Sale by sale",
+    pill: "Paid per sale",
     body: `Sent once the learner confirms it had everything, or ${REPORT_HOURS} hours later if they report no problem.`,
     icon: <Clock />,
   },
@@ -158,6 +164,7 @@ const PAID: { title: string; body: string; icon: ReactNode }[] = [
   // artist's share after fees and when Wise sends it (studio/earnings).
   {
     title: "Track every sale",
+    pill: "Track payouts",
     body: "Your Earnings page shows each sale, your share after fees, and when Wise sends it.",
     icon: <Receipt />,
   },
@@ -208,11 +215,8 @@ export default function ForArtistsPage() {
             <p className="s-lede mt-6 max-w-[30rem]">Teach your looks to learners who share your features. You set the price.</p>
             <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-6">
               <Join id="hero-cta" />
-              <a href="#costs" className={`inline-flex min-h-11 items-center justify-center text-[16px] ${LINK}`}>
-                See every fee
-              </a>
             </div>
-            <Ticks className="mt-6" items={["Free to join", "Approved instantly", `Your first ${FREE_LOOKS} looks are free`, "No following needed"]} />
+            <Ticks className="mt-6" items={["Free to join", "Approved instantly", "No following needed"]} />
             {/* The header's button is the artists' own here, and steps back while this one shows. */}
             <span hidden data-header-cta="teach" />
             <HeroCtaWatch target="hero-cta" />
@@ -401,13 +405,13 @@ export default function ForArtistsPage() {
           <p className="mx-auto mt-5 max-w-[44rem] text-center text-[16px] leading-relaxed text-balance text-cocoa-2">
             Every other fee is in the fine print below.
           </p>
-          <ul role="list" className="fa-paid mt-12">
+          <ul role="list" aria-label="How you get paid" className="fa-paid mt-12">
             {PAID.map((p) => (
               <li key={p.title} className="fa-pill">
                 <span className="s-icon s-icon-sm s-icon-round s-icon-olive" aria-hidden>
                   {p.icon}
                 </span>
-                {p.title}
+                {p.pill}
               </li>
             ))}
           </ul>

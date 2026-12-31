@@ -52,6 +52,8 @@ import {
 /** What the app says instead of a line about paying our fees: outside the US (in Canada, of any line but the card's). */
 export const NO_FEES = {
   publish: "This look can’t be published from the app right now.",
+  /** All it needs is room, which the app sells on its Looks tab, in every App Store (the user approved, 2026-12-30). */
+  room: "No room for this one yet. Add room on the Looks tab.",
   both: "Taught both ways, a look counts as 2 of your looks, and there’s no room for another right now. Teach it one way for now.",
   bothNote: "Taught both ways, this look counts as 2 of your looks.",
   card: "This look can’t be sold as a video tutorial from the app right now.",
@@ -76,6 +78,8 @@ const onlyCard = (said: string) =>
  * else, nothing about fees; on the site, unchanged.
  */
 export function appLine(text: string, fees: FeesShown, instead: string = NO_FEES.publish) {
+  // Only room is missing (lib/look-spots.ts noRoomToPublish): the app sells room, so it says where, in the US too.
+  if (fees !== "site" && instead === NO_FEES.publish && /^Buy a look spot/.test(text)) return NO_FEES.room;
   if (fees === "app-none") return aboutFees(text) ? instead : text;
   if (fees === "app-card") return aboutFees(text) ? (onlyCard(appCardWords(text)) ? appCardWords(text) : instead) : text;
   return fees === "app-link" ? appCardWords(text) : text;
@@ -268,6 +272,7 @@ export async function appLookEditor(user: Pick<User, "id" | "timezone">, id: str
         const text = appLine(p, fees);
         // The card's line keeps its way to the Payouts page (from the app in the US and Canada: on blurbule.com, logged
         // in); a line said without fees has nowhere to go.
+        // The room line keeps its way to the Looks tab, where the app sells room (/studio/looks?spot=1).
         return { text, to: text === NO_FEES.publish ? null : problemTarget(p, CHECKLIST_PROBLEM, CHAPTERS_PROBLEM) };
       }),
       button: PUBLISH_WORDS.publish,

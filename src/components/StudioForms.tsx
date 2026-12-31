@@ -40,7 +40,7 @@ function Err({ msg, id }: { msg?: string; id: string }) {
 }
 
 /**
- * A price an artist sets, with what's taken from it: the platform fee (20% since 2026-12-24; it was 10%) and their share of card processing (the user,
+ * A price an artist sets, with what's taken from it: the platform fee (20% since 2026-12-24; it was 10%) and any applicable taxes on it (their share of card processing until 2026-12-31; the user,
  * 2026-12-12: "artists should know that we deduct 10% service fee and processing fees from how much they charge"; renamed
  * the platform fee on 2026-12-18: "change service fee everywhere to say platform fee").
  * Still no take-home amount (2026-12-11: "dont specify ANYWHERE how much they receive").

@@ -286,7 +286,9 @@ export async function GET(req: Request, ctx: RouteContext<"/api/app/looks/[id]">
             agree: "I want to watch it straight away, and I understand I can’t cancel for a refund once it’s unlocked.",
             agreeMissing: "Tick the box to unlock the tutorial.",
             button: `Unlock for ${formatUsd(price.totalCents)}`,
-            small: "One payment, no subscription, no ads. It stays in your library to rewatch.",
+            // Ad-free (the user, 2026-12-30: "across the site, where appropriate, include that the videos unlocked are
+            // uninterrupted, ad-free"), as the website's checkout says it.
+            small: "One payment, no subscription. Uninterrupted and ad-free, yours to rewatch.",
             buyers: stats.buyers > 0 ? `${stats.buyers} ${stats.buyers === 1 ? "person has" : "people have"} unlocked this look` : null,
           }
         : null,
@@ -327,13 +329,29 @@ export async function GET(req: Request, ctx: RouteContext<"/api/app/looks/[id]">
         : null,
     // Before buying: the shape of the tutorial, with the video and products held back.
     preview:
-      tutorialShown && !unlocked && (chapters.length || products.some((p) => p.shade_hex))
+      tutorialShown && !unlocked && (chapters.length || products.length)
         ? {
             title: "What’s inside",
             chapters: chapters.map((c) => ({ id: c.id, time: videoTime(c.start_sec), title: c.title })),
             locked: "The video and every product unlock with the tutorial.",
             shadesTitle: `The shades ${first} wears`,
-            shades: products.filter((p) => p.shade_hex).map((p) => ({ id: p.id, category: p.category, shade: p.shade, hex: p.shade_hex, glossy: p.category === "Lipstick" })),
+            // "The shades … wears" removed (the user, 2026-12-31: "remove this"); kept empty for the app that reads it.
+            shades: [],
+            // A sneak peek at the shopping list, as on the website (the user, 2026-12-31): the first product in full
+            // (with three or more), the rest only as colours for blurred rows; no words of theirs are sent.
+            peek: products.length
+              ? (() => {
+                  const shown = products.length >= 3 ? products[0] : null;
+                  const held = shown ? products.slice(1) : products;
+                  return {
+                    title: `Shopping list (${products.length})`,
+                    shown: shown ? { id: shown.id, category: shown.category, brand: shown.brand, name: shown.name, shade: shown.shade || null, hex: shown.shade_hex, glossy: shown.category === "Lipstick" } : null,
+                    rows: held.slice(0, 3).map((p) => ({ id: p.id, hex: p.shade_hex, glossy: p.category === "Lipstick" })),
+                    more: `${held.length} more ${held.length === 1 ? "product" : "products"}${shown ? "" : " inside"}`,
+                    unlock: "Unlock",
+                  };
+                })()
+              : null,
           }
         : null,
     // Taught live: the products as the artist and our team see them, or a learner's from their session once it's over.
@@ -344,5 +362,14 @@ export async function GET(req: Request, ctx: RouteContext<"/api/app/looks/[id]">
           ? { title: `Shopping list (${sessionProducts.length})`, note: `From your live session with ${first}, as you booked it.`, products: sessionProducts.map(product) }
           : null,
     canReport: !isOwner && !staff && !look.removed_at && (look.status === "published" || owned),
+    // The look's Share (the user, 2026-12-31), as the site's: only on a look anyone may open (published, not deleted, its
+    // artist on show with their tax information in). Its link opens with the site's "A friend shared this look" welcome.
+    share:
+      look.status === "published" && !look.deleted_at && !hidden && !noTax
+        ? { path: `/looks/${look.id}?shared=1`, title: look.title, text: `${look.title} by ${first} on Blurbule` }
+        : null,
+    // Tries (lib/tries.ts; the user, 2026-12-30): on a look anyone may open, as the site's page. The app's own screens
+    // load them (api/app/looks/<id>/tries), with the site's report, block and word rules.
+    tries: look.status === "published" && !look.deleted_at && !hidden && !noTax,
   });
 }

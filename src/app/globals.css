@@ -1205,17 +1205,17 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
     border-radius: 28px;
     background: #5e392c;
   }
-  /* The photo (3:4) fills the frame's width on phones: the band shown runs from the top of the laptop to the learner's
-     hand on the keys, with the artist on the screen in the middle. */
+  /* The photo (about 13:14, cut above the learner's lap) fills the frame's width on phones: the band shown runs from
+     the top of the laptop to the learner's hand and brush, with the artist on the screen in the middle. */
   .s-hero-photo img { object-position: 50% 38%; }
   /* Below 380px, 40px keeps "makeup crush." on one line. */
   @media (max-width: 379.98px) { .s-hero .s-h1 { font-size: 2.5rem; } }
   @media (min-width: 768px) {
     .s-hero-body { gap: 40px; padding-top: 24px; padding-bottom: 80px; }
     .s-hero-photo { height: clamp(360px, 48vw, 460px); }
-    /* Wide frames (1.9 to 2.1:1) show a band about two fifths of the photo's height: the laptop's screen, the artist
-       on it with the palette she holds up, and the top of the keys; the learner's hands below go. */
-    .s-hero-photo img { object-position: 50% 32%; }
+    /* Wide frames (1.9 to 2.1:1) show a band about half the photo's height: the laptop's screen with the artist on
+       it and the top of the keys; the window above and the learner's hand below go. */
+    .s-hero-photo img { object-position: 50% 30%; }
   }
   @media (min-width: 1024px) {
     .s-hero-body {
@@ -1227,8 +1227,8 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
       padding-block: 48px;
     }
     .s-hero-photo { grid-column: 2; grid-row: 1; align-self: stretch; height: auto; min-height: 480px; }
-    /* Tall frames show nearly the whole photo: the brushes, the laptop with the artist on it, and the learner's hands
-       with her brush; at 1024px, the narrowest, the two sides go evenly (the edge of the lipsticks and of the mirror). */
+    /* Tall frames show the whole height: the window, the laptop with the artist on it, and the learner with her
+       brush; the two sides go evenly (the palette's edge and the back of the learner's hair). */
     .s-hero-photo img { object-position: 50% 50%; }
     .s-hero-text { grid-column: 1; grid-row: 1; max-width: 31rem; }
     .s-hero .s-h1 { font-size: 3.5rem; }
@@ -1319,6 +1319,39 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
   .s-checks { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 15px; line-height: 1.4; color: var(--cocoa-2); }
   .s-checks li { display: flex; align-items: center; gap: 6px; }
   .s-checks svg { width: 16px; height: 16px; color: var(--olive-ink); }
+  /* "Coming soon" store badges in the home hero (2026-12-31), in the stores' own badge type and proportions: black, a
+     grey hairline, the system font (San Francisco on Apple devices), a small lead line over a large name, our phone in
+     place of their logos, and a "Coming soon" ribbon across the top right corner in the main button's gradient. The
+     ribbon's centre sits on the corner's diagonal so its words show whole, and the right padding keeps it off the
+     badge's own words. Not links, so no hover. White on black is
+     21:1; white on the ribbon is 4.6:1 or more, in bold. */
+  .s-store { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 10px; height: 56px; padding: 0 76px 0 14px; border: 1px solid #a6a6a6; border-radius: 10px;
+    background: #000; color: #fff; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  .s-store svg { color: #fff; }
+  .s-store > span[aria-hidden]:not(.s-store-ribbon) { display: flex; flex-direction: column; }
+  /* The lead line, smaller and fainter (the user, 2026-12-31): #a3a3a3 on black is 8.4:1. */
+  .s-store small { font-size: 10.5px; font-weight: 500; line-height: 1.15; text-transform: uppercase; letter-spacing: 0.05em; color: #a3a3a3; }
+  .s-store-name { font-size: 25px; font-weight: 500; line-height: 1.05; letter-spacing: -0.02em; }
+  .s-store-ribbon { position: absolute; top: 20px; right: -39px; width: 150px; padding: 0; background: var(--grad-cta); box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
+    color: #fff; font-family: var(--font-display); font-size: 8.5px; font-weight: 700; line-height: 14px; text-align: center; text-transform: uppercase; letter-spacing: 0.04em; rotate: 40deg; }
+  /* Phones, and laptops where the hero's text column is narrow: a little smaller, so they sit side by side on a laptop;
+     on phones the two stack when the column is too narrow for both. */
+  @media (max-width: 469px), (min-width: 1024px) and (max-width: 1279px) {
+    .s-store { gap: 8px; height: 50px; padding: 0 68px 0 11px; border-radius: 9px; }
+    .s-store small { font-size: 9.5px; }
+    .s-store-name { font-size: 22px; }
+    .s-store-ribbon { top: 17.5px; right: -42px; width: 150px; font-size: 8px; line-height: 13px; }
+  }
+
+  /* A learner overview card's body (components/FadeBox.tsx). Two side by side: EvenRows sets both to the shorter one's
+     height. One column: no taller than 11rem, so a short card stays short. What doesn't fit fades out at the bottom; the
+     card's link leads to the rest. The fade lifts while something inside has focus (2026-12-31). */
+  .s-fade { position: relative; max-height: 11rem; overflow: hidden; }
+  @media (min-width: 1280px) { .s-fade { max-height: none; } }
+  /* The look page's shopping-list sneak peek (2026-12-31): the rows held back, blurred and fading out under the unlock. */
+  .peek-rows { filter: blur(4px); mask-image: linear-gradient(to bottom, #000 20%, transparent 95%); user-select: none; pointer-events: none; min-height: 9.5rem; }
+  .s-fade[data-over] { mask-image: linear-gradient(to bottom, #000 calc(100% - min(4rem, 45%)), transparent); }
+  .s-fade[data-over]:focus-within { mask-image: none; }
 
   /* A phone, drawn: a cocoa bezel round a cream screen. Not used since 2026-12-18, when the home page's proof became
      photo cards (ShuffleCards); kept in case it comes back. */
@@ -2523,7 +2556,33 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
   /* The hand over the top card, swiping right then left, then back (in step with the card's own lean). It starts a
      second in, once the light and the card have landed (SiteTour.tsx: the card's lean has the same delay). */
   .tour-hand { position: fixed; width: 64px; height: 64px; margin: -32px 0 0 -32px; }
-  .tour-hand svg { width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 3px 8px rgb(0 0 0 / 0.4)); animation: tour-hand 3.6s 1s both; }
+  .tour-hand svg { width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 3px 8px rgb(0 0 0 / 0.4)); animation: tour-hand 5.2s 1s both; }
+
+  /* The looks step (SiteTour): the hand taps twice instead of swiping, the top card's dots pulse, and its arrows show where
+     there's a mouse (a touch screen taps the photo's sides). The deck's arrows are faded out by utilities, so this one
+     has to insist. */
+  .tour-hand[data-tap] svg { animation-name: tour-tap; animation-duration: 8s; animation-delay: 0.9s; }
+  html[data-tour-step="looks"] [data-swipe-deck] > [data-pos="0"] [data-look-dots] { animation: tour-dots 0.9s ease-in-out 0.9s 2; }
+  @media (hover: hover) and (pointer: fine) and (min-width: 768px) {
+    html[data-tour-step="looks"] [data-swipe-deck] > [data-pos="0"] [data-look-arrow] { opacity: 1 !important; }
+    html[data-tour-step="looks"] [data-swipe-deck] > [data-pos="0"] [data-look-arrow][aria-disabled="true"] { opacity: 0.4 !important; }
+  }
+  /* Two presses on Next, across to Previous (--back-x, SiteTour), two presses there, slowly (SiteTour's TAPS click in time). */
+  @keyframes tour-tap {
+    0%, 4% { transform: scale(1) translateY(0); translate: 0 0; }
+    7.5% { transform: scale(0.84) translateY(5px); }
+    12%, 26% { transform: scale(1) translateY(0); }
+    30% { transform: scale(0.84) translateY(5px); }
+    35% { transform: scale(1) translateY(0); }
+    40% { translate: 0 0; animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
+    52% { translate: var(--back-x) 0; }
+    56% { transform: scale(1) translateY(0); }
+    60% { transform: scale(0.84) translateY(5px); }
+    65%, 78% { transform: scale(1) translateY(0); }
+    82.5% { transform: scale(0.84) translateY(5px); }
+    88%, 100% { transform: scale(1) translateY(0); translate: var(--back-x) 0; }
+  }
+  @keyframes tour-dots { 50% { scale: 1.35; } }
 
   /* A saved card on its way to Saved. */
   .tour-fly { position: fixed; left: 0; top: 0; }
@@ -2563,13 +2622,14 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
   @keyframes tour-sticker { from { scale: 0.3; rotate: -50deg; } }
   @keyframes tour-dot { from { width: 7px; } }
   @keyframes tour-slide { from { opacity: 0; translate: 18px 0; } }
+  /* Across to the right and held there, across to the left and held, then back (SiteTour's SWIPE_MS: the card leans with it). */
   @keyframes tour-hand {
-    0%, 8% { transform: translateX(0) rotate(0deg); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
-    28% { transform: translateX(84px) rotate(10deg); }
-    40% { transform: translateX(84px) rotate(10deg); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
+    0%, 6% { transform: translateX(0) rotate(0deg); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
+    22% { transform: translateX(84px) rotate(10deg); }
+    44% { transform: translateX(84px) rotate(10deg); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
     60% { transform: translateX(-84px) rotate(-10deg); }
-    72% { transform: translateX(-84px) rotate(-10deg); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
-    90%, 100% { transform: translateX(0) rotate(0deg); }
+    82% { transform: translateX(-84px) rotate(-10deg); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
+    94%, 100% { transform: translateX(0) rotate(0deg); }
   }
   @keyframes tour-confetti {
     0% { opacity: 1; transform: translate(0, 0) rotate(0deg) scale(0.5); }

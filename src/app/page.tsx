@@ -17,7 +17,7 @@ import { organizationLd } from "@/lib/site-nav";
 // photo before it, an artist filming a tutorial at her vanity (tutorial-at-the-vanity.jpg), is kept, as are
 // learning-at-home.jpg, artist-getting-ready.jpg, recording-tutorial.jpg and artist-at-work.jpg.
 // The blush round (2026-12-30, the user picked option 2): the artist on the screen brushes blush onto her cheek.
-import heroPhoto from "@/assets/hero/following-along-applying-blush.jpg";
+import heroPhoto from "@/assets/hero/following-along-sage-shirt.jpg";
 import whyBare from "@/assets/sample/why-bare.jpg";
 import whyAfter from "@/assets/sample/why-after.jpg";
 import {
@@ -230,17 +230,17 @@ export default function Home() {
           <div className="s-hero-photo">
             <Image
               src={heroPhoto}
-              alt="A learner at her makeup desk follows a makeup artist on her laptop, brush in hand, as the artist sweeps blush onto her cheek"
+              alt="A learner at her desk follows a makeup artist on her laptop, brush in hand, as the artist sweeps blush onto her cheek and explains"
               fill
               // The first thing on screen: fetched straight away, ahead of the scripts (Next 16 pairs these two for an
               // image at the top of the page, rather than preload).
               loading="eager"
               fetchPriority="high"
               placeholder="blur"
-              // From 1024px the frame is tall and the photo a little wider for its height (3:4), so it's drawn at the
-              // frame's height, 664px, and 500px wide. Below, it fills the frame's width: the page keeps 32px each side
+              // From 1024px the frame is tall and the photo a little wider for its height (about 13:14), so it's drawn
+              // at the frame's height, 664px, and about 620px wide. Below, it fills the frame's width: the page keeps 32px each side
               // from 768px, 20px under.
-              sizes="(min-width: 1024px) 500px, (min-width: 768px) calc(100vw - 64px), calc(100vw - 40px)"
+              sizes="(min-width: 1024px) 620px, (min-width: 768px) calc(100vw - 64px), calc(100vw - 40px)"
               className="object-cover"
             />
           </div>
@@ -273,6 +273,33 @@ export default function Home() {
             <div className="rise mt-6 [--delay:300ms]">
               <Checks items={["Browse matches for free", "Every shade, fair to very deep", "No sign-up needed"]} />
             </div>
+            {/* The user, 2026-12-31: "add a coming soon to app store and google app on the home page hero", then "i want
+                it designed better to look like the badge", then a picture of the two store badges: "this is the font and size
+                i was referring to". So: the stores' badge type and proportions (black, grey hairline, a small lead line over a
+                large name, the system font), but our own: a phone instead of their logos, since their badges and logos are
+                only for apps people can already get, and they may not be changed. Not links, so they never compete with the
+                buttons. Then a picture: "COMING SOON TO THE" in capitals over "App Store": "make this"; then a badge with a
+                "COMING SOON" ribbon across its corner: "yes show me the ribbon version". Swap in the official
+                badges, as links, once each app is out. */}
+            <ul role="list" className="rise mt-5 flex flex-wrap gap-2.5 min-[470px]:gap-3 [--delay:360ms]">
+              {[
+                { store: "App Store", lead: "Available on the" },
+                { store: "Google Play", lead: "Available on" },
+              ].map(({ store, lead }) => (
+                <li key={store} className="s-store">
+                  {/* Read aloud as the plain truth; the badge and its ribbon are only what the eye sees. */}
+                  <span className="sr-only">Coming soon to {store}</span>
+                  <Phone className="size-[24px] min-[470px]:size-[28px] lg:max-xl:size-[24px]" />
+                  <span aria-hidden>
+                    <small className="s-store-caps">{lead}</small>
+                    <span className="s-store-name">{store}</span>
+                  </span>
+                  <span aria-hidden className="s-store-ribbon">
+                    Coming soon
+                  </span>
+                </li>
+              ))}
+            </ul>
             <HeroCtaWatch target="hero-cta" />
           </div>
         </div>
