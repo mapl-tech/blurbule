@@ -49,7 +49,7 @@ async function Library() {
                 Tutorials
               </h2>
               {/* A white card for each look (the user, 2026-12-17: the list felt flat; the Payments page is the model). */}
-              <ul role="list" className="mt-6 grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3 lg:gap-6">
+              <ul role="list" className="fit-cards mt-6 grid gap-4 [--fit-words:148px] sm:gap-5 lg:gap-6">
                 {looks.map((l, i) => (
                   <li key={l.id} className="flex">
                     <Link href={`/looks/${l.id}#tutorial`} className={`look-link w-full ${CARD} p-3`}>

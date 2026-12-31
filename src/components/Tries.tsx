@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { photoSrcSet } from "@/lib/media";
-import { TRY_HELD_BACK, TRY_MORE_LINE, type TryView } from "@/lib/tries";
+import { TRIES_FULL_LINE, TRY_HELD_BACK, TRY_MORE_LINE, type TryView } from "@/lib/tries";
 import { Lock, Sparkle } from "@/components/icons";
 import { CommentForm, CommentMenu, HeartButton, PostTry, RulesLine, TryMenu } from "./TryParts";
 
@@ -15,6 +15,7 @@ export function TriesSection({
   total,
   all,
   canPost,
+  full = false,
   isArtist,
   staff,
   viewerId,
@@ -26,6 +27,8 @@ export function TriesSection({
   /** Every Try is shown (?tries=all). */
   all: boolean;
   canPost: boolean;
+  /** The viewer has posted the most Tries one look takes (lib/tries.ts TRIES_PER_LOOK): a line instead of Post a Try. */
+  full?: boolean;
   /** The viewer is the look's artist: they reply. */
   isArtist: boolean;
   staff: boolean;
@@ -45,6 +48,7 @@ export function TriesSection({
           </p>
         </div>
         {canPost && tries.length > 0 && <PostTry lookId={look.id} lookTitle={look.title} />}
+        {full && <p className="max-w-[24rem] text-small text-ink-2">{TRIES_FULL_LINE}</p>}
       </div>
       <RulesLine className="mt-3" />
 

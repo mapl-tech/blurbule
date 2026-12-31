@@ -9,6 +9,7 @@ import { CheckCircle } from "@/components/icons";
 import { PageSkeleton } from "@/components/ui";
 import { PaymentNote } from "@/components/PaymentNote";
 import { CheckNudge } from "@/components/CheckNudge";
+import { EvenRows, FadeBox } from "@/components/FadeBox";
 
 export const metadata = { title: ARTIST_PORTAL };
 
@@ -27,8 +28,7 @@ async function Studio() {
     <div className="container-page flex flex-col gap-8 pt-8 pb-4 md:gap-10 md:pt-12">
       {/* No photo by the greeting (the user, 2026-12-11): the face photo stays private, as in the Learner portal. */}
       <header>
-        <p className="s-label s-label-peach lg:hidden">{ARTIST_PORTAL}</p>
-        <h1 className="display display-2 mt-4 text-ink [overflow-wrap:anywhere] lg:mt-0">{o.greeting}</h1>
+        <h1 className="display display-2 text-ink [overflow-wrap:anywhere]">{o.greeting}</h1>
         <p className="mt-3 max-w-[36rem] text-body text-ink-2 md:text-[18px]">{o.intro}</p>
       </header>
       <PaymentNote skip={o.skipIssues} />
@@ -94,9 +94,10 @@ async function Studio() {
         </ul>
       </section>
 
-      {/* Cards in a row as tall as each other, as they were (the user, 2026-12-19: "reverting this to the previous style,
-          boxes same height"). */}
-      <div className="grid gap-5 xl:grid-cols-2">
+      {/* Built as the Learner portal's overview (the user, 2026-12-31: "design the boxes same as the learners portal"):
+          cards in a row as tall as the shorter of the two, the other's extra fading out (EvenRows, FadeBox), and small
+          photos on their own soft tile. */}
+      <EvenRows className="grid gap-5 xl:grid-cols-2">
         <Card id="next" title={o.next.title} more={o.next.more}>
           {o.next.items.length ? (
             <ul role="list" className="divide-y divide-line">
@@ -141,7 +142,6 @@ async function Studio() {
           ) : (
             o.looks.empty && <Empty text={o.looks.empty.text} href={o.looks.empty.link?.href} label={o.looks.empty.link?.label} />
           )}
-          {o.looks.check && !inApp && <CheckNudge offer={o.looks.check} />}
         </Card>
 
         <Card id="money" title={o.money.title} more={o.money.more}>
@@ -198,7 +198,15 @@ async function Studio() {
             )}
           </p>
         </Card>
-      </div>
+      </EvenRows>
+
+      {/* Our team's check, in a band of its own under the cards rather than in Your looks, where it would fade out with
+          the box's extra or stretch the box beside it. */}
+      {o.looks.check && !inApp && (
+        <section aria-label="Get your tutorial Verified" className="card p-5 md:p-6">
+          <CheckNudge offer={o.looks.check} className="mx-auto max-w-[40rem]" />
+        </section>
+      )}
     </div>
   );
 }
@@ -210,7 +218,7 @@ function Card({ id, title, more, children }: { id: string; title: string; more: 
       <h2 id={`${id}-h`} className="display display-4 mb-4 text-ink">
         {title}
       </h2>
-      <div className="flex-1">{children}</div>
+      <FadeBox>{children}</FadeBox>
       <Link href={more.href} className="link mt-4 inline-flex min-h-11 items-center self-start text-small font-semibold">
         {more.label}
       </Link>
@@ -234,13 +242,16 @@ function Empty({ text, href, label }: { text: string; href?: string; label?: str
   );
 }
 
-/** A look's finished face, small. */
+/** A look's finished face, small, on its own soft tile, so a photo that can't be loaded (hidden by BrokenPhotos) still
+ * leaves the tile, as in the Learner portal. */
 function Thumb({ url }: { url: string | null }) {
-  return url ? (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img src={url} srcSet={photoSrcSet(url)} sizes="64px" alt="" className="h-16 w-12 shrink-0 rounded-[12px] bg-blush-100 object-cover object-[50%_35%]" />
-  ) : (
-    <span aria-hidden className="h-16 w-12 shrink-0 rounded-[12px] bg-blush-100" />
+  return (
+    <span aria-hidden className="block h-16 w-12 shrink-0 overflow-hidden rounded-[12px] bg-blush-100">
+      {url && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={url} srcSet={photoSrcSet(url)} sizes="64px" alt="" className="size-full object-cover object-[50%_35%]" />
+      )}
+    </span>
   );
 }
 

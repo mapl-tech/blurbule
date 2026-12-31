@@ -337,8 +337,7 @@ async function Looks({ searchParams }: { searchParams: PageProps<"/studio/looks"
         <h1 className="display display-2 text-ink">Your looks</h1>
         <p className="lede mt-4">
           No more gatekeeping. Each look is done on your face: you can apply the makeup yourself, or have someone else apply it
-          on you. List every product and shade used, and teach it as a video tutorial, live, or both. Save it as a draft any
-          time, free: only you see it until you publish.
+          on you. List every product and shade used, and teach it as a video tutorial, live, or both.
         </p>
       </header>
       {/* Only what stops publishing here, a card or tax information (the user, 2026-12-20: the payout account's reminder

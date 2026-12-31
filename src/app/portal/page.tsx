@@ -98,8 +98,7 @@ async function Overview() {
   return (
     <div className="container-page flex flex-col gap-8 pt-8 pb-4 md:gap-10 md:pt-12">
       <header>
-        <p className="s-label s-label-peach lg:hidden">{LEARNER_PORTAL}</p>
-        <h1 className="display display-2 mt-4 text-ink [overflow-wrap:anywhere] lg:mt-0">Hey, {user.display_name}</h1>
+        <h1 className="display display-2 text-ink [overflow-wrap:anywhere]">Hey, {user.display_name}</h1>
         <p className="mt-3 max-w-[36rem] text-body text-ink-2 md:text-[18px]">
           {profile ? "Your matches, tutorials, live sessions and payments, all in one place." : "Let’s find your makeup crush."}
         </p>

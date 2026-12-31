@@ -3,6 +3,7 @@ import { currentSide, getCurrentUser, openedByApp } from "@/lib/auth";
 import { getPortal } from "@/lib/portal";
 import type { Side } from "@/lib/sides";
 import { PortalSideNav } from "@/components/PortalNav";
+import { PortalPhoneBar, PortalTopBar } from "@/components/PortalBars";
 import { ConfirmEmailNote } from "@/components/ConfirmEmailNote";
 import { PaymentIssues } from "@/components/PaymentNote";
 import { paymentIssues } from "@/lib/payment-issues";
@@ -40,18 +41,24 @@ async function Frame({ children, side }: { children: ReactNode; side?: Side | Pr
   const current = await currentSide(user, wanted);
   const portal = await getPortal(user.id, current, user.learns && user.teaches, user.role === "admin");
   return (
-    <div className="portal" data-no-footer="portal">
+    // In the portal's own colours (data-side; globals.css): blush for learners, the dark studio for artists.
+    <div className="portal" data-side={current} data-no-footer="portal">
       {/* The header and its portal menu follow a page that says which portal it's in. */}
       {wanted && user.learns && user.teaches && <PageSide side={current} />}
+      <PortalPhoneBar portal={portal} name={user.display_name} side={current} />
       <aside className="portal-side">
-        <PortalSideNav portal={portal} name={user.display_name} />
+        <PortalSideNav portal={portal} name={user.display_name} side={current} />
       </aside>
       <div className="portal-main">
+        <PortalTopBar portal={portal} name={user.display_name} />
+        {/* Where "Skip to content" lands in a portal (app/layout.tsx SKIP_SCRIPT): past the side menu and the top bar. */}
+        <div id="portal-page" tabIndex={-1} className="outline-none">
         {!user.email_verified_at && <ConfirmEmailNote email={user.email} artist={current === "artist"} />}
         {/* Payment details that need them (a payout sent back, a card declined or expiring), until they're fixed: each
             Artist portal page shows them under its own title (PaymentNote). In a page the iPhone app opened, in the
             app's words for the card, as the Payouts page says it (lib/card-words.ts appCardWords). */}
         <PaymentIssues issues={current === "artist" && user.teaches ? await artistIssues(user.id) : []}>{children}</PaymentIssues>
+        </div>
       </div>
     </div>
   );

@@ -2,7 +2,6 @@
 
 import { redirect } from "next/navigation";
 import { sitePathOrNull } from "@/lib/paths";
-import { after } from "next/server";
 import { startSession, endSession, getCurrentUser, homeFor } from "@/lib/auth";
 import type { Side } from "@/lib/sides";
 import { sendVerification } from "@/lib/account";
@@ -35,10 +34,12 @@ async function createAccount(formData: FormData): Promise<AuthState & { sides?: 
   // "How did you hear about us?", when they answered (optional, lib/heard-about.ts).
   await saveHeardAbout(made.id, formData.get("heardAbout"), formData.get("heardAboutOther"));
   await startSession(made.id);
-  // The link to confirm their email goes out once the page has answered, so signing up doesn't wait on the email.
+  // The link to confirm their email is sent before the page answers (the user, 2026-12-31: "make sure any emails sent
+  // to someone's email that they actually receive it when on the live site"): Next's after() is best-effort on a host
+  // like Netlify, and may stop before the email is handed over. A failed email never fails the sign-up.
   const origin = await siteOrigin();
   const person = { id: made.id, display_name: made.firstName, role: made.role, learns: made.learns };
-  after(() => sendVerification(person, made.email, origin));
+  await sendVerification(person, made.email, origin).catch((err) => console.error("[email] Couldn't send the sign-up link.", err));
   return { ok: true, sides: made.sides };
 }
 

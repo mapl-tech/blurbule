@@ -3,6 +3,9 @@ import { one } from "@/lib/db";
 import type { User } from "@/lib/auth";
 import {
   canPostTry,
+  myTryCount,
+  TRIES_FULL_LINE,
+  TRIES_PER_LOOK,
   lookTakesTries,
   lookTries,
   TRY_COMMENT_MAX,
@@ -36,6 +39,7 @@ export const APP_TRY_WORDS = {
   emptyArtist: "When learners post how your look turned out, you’ll see it here, and you can leave them a tip.",
   emptyOther: "Learners who unlock this look can post how it turned out.",
   post: "Post a Try",
+  full: TRIES_FULL_LINE,
   more: TRY_MORE_LINE,
   heldBack: TRY_HELD_BACK,
   hiddenTag: "Hidden by our team",
@@ -106,7 +110,13 @@ export async function appLookTries(lookId: string, viewer: User) {
   const isArtist = viewer.id === look.expert_id;
   return {
     look: { id: look.id, title: look.title, artist: look.artist },
-    canPost: await canPostTry(viewer, look),
+    // At most TRIES_PER_LOOK of theirs on one look: canPost goes false and `full` says why (older app builds just lose
+    // the button; the server refuses a fourth either way).
+    ...(await (async () => {
+      const may = await canPostTry(viewer, look);
+      const full = may && (await myTryCount(viewer.id, look.id)) >= TRIES_PER_LOOK;
+      return { canPost: may && !full, full };
+    })()),
     isArtist,
     staff: viewer.role === "admin",
     shown: TRIES_SHOWN,

@@ -18,6 +18,8 @@ export function InPageFocus() {
       const section = document.getElementById(decodeURIComponent(a.hash.slice(1)));
       if (!section) return;
       requestAnimationFrame(() => {
+        // Handled by the time it's drawn (a portal's "Skip to content" goes past its menu: app/layout.tsx SKIP_SCRIPT).
+        if (e.defaultPrevented) return;
         if (!section.hasAttribute("tabindex")) section.setAttribute("tabindex", "-1");
         section.focus({ preventScroll: true });
       });

@@ -407,40 +407,103 @@ html:has([data-newsletter-panel]:not([style*="display: none"] *)) [data-footer-n
      From 1024px the portal's side menu sits beside the page, in line with the header's logo, and the page inside
      drops its own gutters. A page that needs the whole screen (a video room, an artist's first set-up) shows no menu,
      and keeps its own layout. */
+  /* The portal is its own app (the user, 2026-12-31: "when someone logs into the portal, it feels like a new experience
+     separate from the website with the home page, etc. and the learner and artist menus are noticeable and distinct"):
+     the website's header steps aside, a full-height side menu in the portal's colours sits on the left from 1024px,
+     with a slim bar over the page (PortalTopBar); below that a bar in the portal's colours with its menu over the
+     screen (PortalPhoneBar). Learners: blush, the page lit in white. Artists: the dark studio, lit in bronze. Every
+     pair here is at least 4.5:1 (text) or 3:1 (icons, edges). A page that needs the whole screen (a video room, an
+     artist's first set-up) keeps the website's header and its own layout. */
+  .portal[data-side="learner"] {
+    --pa-side: #fbe7e2; --pa-ink: var(--cocoa); --pa-line: rgb(59 31 26 / 0.12); --pa-hover: rgb(255 255 255 / 0.7);
+    --pa-active-bg: #fff; --pa-active-ink: var(--rose-800); --pa-icon: var(--rose-700); --pa-tag-bg: #fff; --pa-tag-ink: var(--rose-800);
+    --pa-count-bg: var(--rose-700); --pa-count-ink: #fff; --pa-out: var(--rose-700); --pa-ring: var(--rose-800);
+    --pa-avatar-bg: var(--rose-700); --pa-avatar-ink: #fff; --pa-canvas: #fffdfb;
+  }
+  .portal[data-side="artist"] {
+    --pa-side: #2a1713; --pa-ink: #f7ebe3; --pa-line: rgb(255 255 255 / 0.14); --pa-hover: rgb(255 255 255 / 0.08);
+    --pa-active-bg: #e2ab6c; --pa-active-ink: #2a1713; --pa-icon: #e2ab6c; --pa-tag-bg: rgb(226 171 108 / 0.16); --pa-tag-ink: #edc08b;
+    --pa-count-bg: #e2ab6c; --pa-count-ink: #2a1713; --pa-out: #f0b9a6; --pa-ring: #e2ab6c;
+    --pa-avatar-bg: #e2ab6c; --pa-avatar-ink: #2a1713; --pa-canvas: #fcf9f7;
+  }
+  /* Only while the portal is the page on screen: a page left behind stays in the document, hidden by React's Activity with
+     an inline display: none (next.config cacheComponents), and mustn't keep the website's header away from the page you
+     went on to (the user, 2026-12-31: "if someone views website from the portal, the header menu should automatically
+     appear, not just after you refresh the page"). */
+  html:has(.portal > .portal-side:not(:empty):not([style*="display: none"] *)) :is([data-site-header], [data-menu-veil]) { display: none; }
+  html:has(.portal > .portal-side:not(:empty):not([style*="display: none"] *)) { scroll-padding-top: 84px; }
+  html:has(.portal[data-side="learner"] > .portal-side:not(:empty):not([style*="display: none"] *)) body { background: #fffdfb; }
+  html:has(.portal[data-side="artist"] > .portal-side:not(:empty):not([style*="display: none"] *)) body { background: #fcf9f7; }
+  /* The open phone menu covers the screen: the page under it holds still. */
+  html:has(.pa-bar details[open]:not([style*="display: none"] *)) { overflow: hidden; }
+
+  .pa-brand { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 44px; min-width: 44px; border-radius: 12px; color: var(--pa-ink); font-family: var(--font-display); font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+  .pa-brand img { width: 34px; height: 34px; }
+  .pa-tag { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 11px; border-radius: 999px; background: var(--pa-tag-bg); color: var(--pa-tag-ink); font-family: var(--font-display); font-size: 12.5px; font-weight: 600; line-height: 1; white-space: nowrap; }
+  .pa-tag::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .pa-round { position: relative; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 999px; border: 1px solid var(--pa-line); color: var(--pa-ink); background: transparent; }
+  .pa-round-light { border-color: var(--line-strong); color: var(--ink); background: var(--card); }
+  .pa-bell-count { position: absolute; top: -6px; right: -6px; min-width: 18px; padding: 0 4px; border-radius: 999px; background: var(--rose-700); color: #fff; font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+  .pa-avatar { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 999px; background: var(--pa-avatar-bg); color: var(--pa-avatar-ink); font-family: var(--font-display); font-size: 16px; font-weight: 700; }
+  .pa-web { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 999px; color: var(--ink-2); font-size: 14.5px; font-weight: 500; }
+  @media (hover: hover) { .pa-web:hover { background: var(--blush-100); color: var(--ink); } }
+  .pa-rule { border: 0; border-top: 1px solid var(--pa-line); }
+  .pa-name { color: var(--pa-ink); }
+  .portal[data-side] .portal-nav .portal-link { color: var(--pa-ink); }
+  .portal[data-side] .portal-nav .portal-link svg { color: var(--pa-icon); }
+  @media (hover: hover) { .portal[data-side] .portal-nav .portal-link:hover { background: var(--pa-hover); color: var(--pa-ink); } }
+  .portal[data-side] .portal-nav .portal-link[aria-current="page"] { background: var(--pa-active-bg); color: var(--pa-active-ink); font-weight: 600; }
+  .portal[data-side] .portal-nav .portal-link[aria-current="page"] svg { color: var(--pa-active-ink); }
+  .portal[data-side="learner"] .portal-nav .portal-link[aria-current="page"] { box-shadow: 0 1px 2px rgb(59 31 26 / 0.06), 0 6px 16px -10px rgb(59 31 26 / 0.3); }
+  .portal[data-side] .portal-nav .portal-count { background: var(--pa-count-bg); color: var(--pa-count-ink); }
+  .portal[data-side] .portal-nav .portal-logout, .portal[data-side] .portal-nav .portal-logout svg { color: var(--pa-out); }
+  .portal[data-side] :is(.portal-side, .pa-bar) :focus-visible { outline: 3px solid var(--pa-ring); outline-offset: 2px; }
+
+  /* Phones and tablets: the portal's bar, and its menu over the screen in the same colours. */
   .portal-side { display: none; }
+  .pa-bar {
+    position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    height: 60px; padding: 0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
+    background: var(--pa-side); border-bottom: 1px solid var(--pa-line);
+  }
+  .pa-sheet {
+    position: fixed; inset: 60px 0 0; z-index: 39; overflow-y: auto; overscroll-behavior: contain;
+    padding: 12px max(12px, env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    background: var(--pa-side);
+  }
+  .pa-sheet .portal-link { min-height: 48px; font-size: 16px; }
+  /* One comfortable column, not rows across a tablet or a phone on its side (where the first-time tour's card sits beside it). */
+  .pa-sheet .portal-nav { max-width: 380px; }
+  .pa-top { display: none; }
+
   @media (min-width: 1024px) {
-    .portal {
-      display: grid;
-      grid-template-columns: 228px minmax(0, 1fr);
-      column-gap: 40px;
-      max-width: 1240px;
-      margin-inline: auto;
-      padding-inline: max(32px, env(safe-area-inset-left)) max(32px, env(safe-area-inset-right));
+    .pa-bar { display: none; }
+    .portal { display: grid; grid-template-columns: 256px minmax(0, 1fr); min-height: 100svh; }
+    .portal-side {
+      position: sticky; top: 0; display: flex; flex-direction: column; gap: 18px; height: 100svh; overflow-y: auto; overscroll-behavior: contain;
+      padding: 20px 14px 24px max(14px, env(safe-area-inset-left)); background: var(--pa-side); border-right: 1px solid var(--pa-line);
     }
-    .portal-side { display: block; }
-    .portal:has(> .portal-side:empty) { display: block; max-width: none; padding-inline: 0; }
+    .portal:has(> .portal-side:empty) { display: block; }
     .portal:has(> .portal-side:empty) > .portal-side { display: none; }
-    /* Beside the menu a page fills the column from its left edge; a page kept narrow for reading stays narrow, but lines
-       up with the rest instead of floating in the middle. */
-    .portal:has(> .portal-side:not(:empty)) .portal-main .container-page { max-width: none; margin-inline: 0; padding-inline: 0; }
-    .portal-nav {
-      position: sticky;
-      top: 104px;
-      max-height: calc(100svh - 128px);
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      margin-top: 40px;
-      padding: 14px 10px;
-      border: 1px solid var(--card-edge);
-      border-radius: 28px;
-      background: #fff;
+    .portal-main { --pa-gutter: 40px; min-width: 0; padding: 0 max(var(--pa-gutter), env(safe-area-inset-right)) 72px var(--pa-gutter); }
+    .portal:has(> .portal-side:empty) > .portal-main { padding: 0; }
+    /* Beside the menu a page fills the column from its left edge, up to a comfortable width; a page kept narrow for
+       reading stays narrow, lined up with the rest. */
+    .portal:has(> .portal-side:not(:empty)) .portal-main .container-page { max-width: 1180px; margin-inline: 0; padding-inline: 0; }
+    .pa-top {
+      position: sticky; top: 0; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      height: 68px; margin-inline: calc(-1 * var(--pa-gutter)); padding-inline: var(--pa-gutter);
+      background: color-mix(in srgb, var(--pa-canvas) 92%, transparent); backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--line);
     }
+    .pa-where { font-size: 14px; font-weight: 600; color: var(--ink-2); }
     /* Beside the menu the matches page keeps its deck beside its heading, a little narrower, so Pass and Save still sit
        on the first screen of a 768px-tall window. */
     .portal:has(> .portal-side:not(:empty)) .matches-layout { grid-template-columns: minmax(0, 1fr) 360px; column-gap: 32px; }
   }
   @media (min-width: 1280px) {
-    .portal { grid-template-columns: 248px minmax(0, 1fr); column-gap: 56px; }
+    .portal { grid-template-columns: 272px minmax(0, 1fr); }
+    .portal-main { --pa-gutter: 56px; }
     .portal:has(> .portal-side:not(:empty)) .matches-layout { grid-template-columns: minmax(0, 1fr) 400px; column-gap: 48px; }
   }
   /* One place in a portal: in the side menu, and in the phone's More sheet (portal-link-lg). */
@@ -1191,12 +1254,16 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
   .s-section { padding-block: 64px; }
   @media (min-width: 768px) { .s-section { padding-block: 80px; } }
   @media (min-width: 1100px) { .s-section { padding-block: 96px; } }
+  /* How it works, straight after the hero, starts a little sooner (the user, 2026-12-31). */
+  @media (min-width: 768px) { #how-it-works.s-section { padding-top: 64px; } }
+  @media (min-width: 1100px) { #how-it-works.s-section { padding-top: 72px; } }
   .s-white { background: #fff; }
   /* The hero: the promise beside a learner following a makeup artist on her laptop (2026-12-21). The photo is crisp, in a rounded frame like the
      site's cards (28px corners), never faded into the page. Phones and tablets: the photo on top, then the words.
      From 1024px: one row, the words on the left and the photo filling the right column, the section's height. */
   .s-hero { position: relative; background: var(--cream); }
-  .s-hero-body { display: flex; flex-direction: column; gap: 28px; padding-top: 16px; padding-bottom: 64px; }
+  /* Less room before How it works on phones and tablets (the user, 2026-12-31: "reduce the spacing before 'how it works'"). */
+  .s-hero-body { display: flex; flex-direction: column; gap: 28px; padding-top: 16px; padding-bottom: 16px; }
   /* On phones the photo takes what the screen can spare above the words and the main button (about 34rem). */
   .s-hero-photo {
     position: relative;
@@ -1211,7 +1278,7 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
   /* Below 380px, 40px keeps "makeup crush." on one line. */
   @media (max-width: 379.98px) { .s-hero .s-h1 { font-size: 2.5rem; } }
   @media (min-width: 768px) {
-    .s-hero-body { gap: 40px; padding-top: 24px; padding-bottom: 80px; }
+    .s-hero-body { gap: 40px; padding-top: 24px; padding-bottom: 24px; }
     .s-hero-photo { height: clamp(360px, 48vw, 460px); }
     /* Wide frames (1.9 to 2.1:1) show a band about half the photo's height: the laptop's screen with the artist on
        it and the top of the keys; the window above and the learner's hand below go. */
@@ -1224,7 +1291,7 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
       align-items: center;
       column-gap: clamp(40px, 5vw, 88px);
       min-height: clamp(600px, calc(100svh - 72px), 760px);
-      padding-block: 48px;
+      padding-block: 48px 24px;
     }
     .s-hero-photo { grid-column: 2; grid-row: 1; align-self: stretch; height: auto; min-height: 480px; }
     /* Tall frames show the whole height: the window, the laptop with the artist on it, and the learner with her
@@ -1341,6 +1408,13 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
     .s-store small { font-size: 9.5px; }
     .s-store-name { font-size: 22px; }
     .s-store-ribbon { top: 17.5px; right: -42px; width: 150px; font-size: 8px; line-height: 13px; }
+  }
+  /* One badge for both stores (2026-12-31): the long name a little smaller, so it fits a 320px phone. */
+  .s-store-both .s-store-name { font-size: 22px; white-space: nowrap; }
+  @media (min-width: 1024px) and (max-width: 1279px) { .s-store-both .s-store-name { font-size: 18px; } }
+  @media (max-width: 469px) {
+    .s-store-both { padding-right: 62px; }
+    .s-store-both .s-store-name { font-size: clamp(15px, 4.6vw, 18px); }
   }
 
   /* A learner overview card's body (components/FadeBox.tsx). Two side by side: EvenRows sets both to the shorter one's
@@ -2643,4 +2717,19 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
     .tour-card[data-ready], .tour-light { animation: tour-fade 0.2s ease both !important; }
     .tour-root[data-leaving] :is(.tour-light, .tour-card) { transition: opacity 0.2s ease !important; }
   }
+}
+
+/* Cards of a photo and its words (Saved, Library): every card fits on the screen whole, its buttons included (the user,
+   2026-12-31: "the entire box should fit on the screen"). The columns are as many as fit at 260px or more, so the narrower
+   page beside the portal's side menu isn't squeezed into three; and a card is never wider than lets its 3:4 photo plus
+   its words (--fit-words) and the bars above (--fit-bars) sit within the window's height. */
+.fit-cards { --fit-bars: 116px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
+.fit-cards > li { width: 100%; max-width: max(240px, calc((100svh - var(--fit-bars) - var(--fit-words)) * 0.75 + 24px)); }
+@media (min-width: 1024px) { .fit-cards { --fit-bars: 124px; } }
+
+/* The side menu runs to the very bottom of the page (the user, 2026-12-31: "remove the space under the left tab"): the
+   site's own space under its pages (main's pb-24, a utility, so this rule is outside the layers) isn't added under a
+   portal, whose page keeps its own. */
+@media (min-width: 1024px) {
+  html:has(.portal > .portal-side:not(:empty):not([style*="display: none"] *)) main#main { padding-bottom: 0; }
 }

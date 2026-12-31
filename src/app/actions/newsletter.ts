@@ -55,7 +55,8 @@ export async function subscribeToNewsletter(_prev: SubscribeState, formData: For
   const token = await requestSubscription(address);
   if (token) {
     const origin = await siteOrigin();
-    after(() => sendEmail(confirmMessage(address, origin, token)));
+    // Sent before the page answers, not after() (best-effort on Netlify; the user, 2026-12-31).
+    await sendEmail(confirmMessage(address, origin, token)).catch((err) => console.error("[email] Couldn't send the newsletter confirmation.", err));
   }
   return { done: true };
 }

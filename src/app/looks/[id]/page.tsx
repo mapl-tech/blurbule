@@ -48,7 +48,7 @@ import { ProductRow } from "@/components/ProductList";
 import { LookKindChip } from "@/components/LookKindChip";
 import { lengthShort, lengthWords } from "@/lib/booking-rules";
 import { changedSince, getSnapshot, tutorialFor } from "@/lib/snapshots";
-import { canPostTry, lookTries, TRIES_SHOWN } from "@/lib/tries";
+import { canPostTry, lookTries, myTryCount, TRIES_PER_LOOK, TRIES_SHOWN } from "@/lib/tries";
 import { TriesSection } from "@/components/Tries";
 
 /**
@@ -297,7 +297,10 @@ async function LookDetail({
   // which would need their own report, block and filter first. All of them with ?tries=all, or when a notice links to one.
   const triesOn = !!viewer && !openedInApp && look.status === "published" && !look.deleted_at && !hidden && !noTax;
   const tryList = triesOn ? await lookTries(look, viewer!, sp.tries === "all" || typeof sp.try === "string" ? undefined : TRIES_SHOWN) : null;
-  const postsTries = triesOn && (await canPostTry(viewer, look));
+  const mayPostTries = triesOn && (await canPostTry(viewer, look));
+  // At most TRIES_PER_LOOK of theirs on one look: then a line in place of Post a Try.
+  const triesFull = mayPostTries && (await myTryCount(viewer!.id, look.id)) >= TRIES_PER_LOOK;
+  const postsTries = mayPostTries && !triesFull;
 
   // What unlocking gets you, in one sentence: "The full 32-minute video with a timestamp for every step, captions…"
   const inside = [
@@ -427,7 +430,9 @@ async function LookDetail({
                 <CheckCircle className="mt-0.5 size-6 text-sage" />
                 <div>
                   <p className="font-semibold text-ink">{isOwner ? "This is your look." : "You’re viewing this as an admin."}</p>
-                  <p className="mt-1 text-small text-ink-2">Taught live only. Learners get the products below once their session is completed.</p>
+                  <p className="mt-1 text-small text-ink-2">
+                    {isOwner ? "Taught live only. Learners get the products below once their session is completed." : "Taught live only. Learners get its products once their session is completed."}
+                  </p>
                 </div>
               </div>
             ) : null
@@ -585,8 +590,10 @@ async function LookDetail({
 
       {!tutorialShown ? (
         // Taught live only: its products are given once a session is over (the owner's notes, 2026-12-16), so here only
-        // the artist, our team and learners whose session of it is over see them.
-        unlocked ? (
+        // the artist and learners whose session of it is over see them; not our team's accounts either, which can book
+        // too and check products in the admin pages (the user, 2026-12-31: "for live sessions, shopping list again
+        // shouldnt show until after the live session is done").
+        isOwner ? (
           <LiveProducts products={products} />
         ) : sessionProducts ? (
           <LiveProducts products={sessionProducts} note={`From your live session with ${first}, as you booked it.`} />
@@ -620,6 +627,7 @@ async function LookDetail({
           total={tryList.total}
           all={sp.tries === "all" || typeof sp.try === "string"}
           canPost={postsTries}
+          full={triesFull}
           isArtist={isOwner}
           staff={staff}
           viewerId={viewer!.id}

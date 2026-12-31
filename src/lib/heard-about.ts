@@ -1,13 +1,18 @@
 /**
  * "How did you hear about us?" on the sign-up forms (the user, 2026-12-30: "add something like 'how you heard about us'
  * when someone is registring an account", optional). The answer is kept on the account (db/40) for our team: admin People
- * shows it, with a count by answer. Skipping it is fine; nothing else depends on it.
+ * shows it, with a count by answer. Skipping it is fine; nothing else depends on it. Facebook, Pinterest, Reddit and
+ * "ChatGPT or another AI" added 2026-12-31 (the user: "add facebook, AI/chatgpt,etc"; db/42).
  */
 export const HEARD_ABOUT = [
   { key: "instagram", label: "Instagram" },
   { key: "tiktok", label: "TikTok" },
+  { key: "facebook", label: "Facebook" },
   { key: "youtube", label: "YouTube" },
+  { key: "pinterest", label: "Pinterest" },
+  { key: "reddit", label: "Reddit" },
   { key: "search", label: "Google or another search" },
+  { key: "ai", label: "ChatGPT or another AI" },
   { key: "friend", label: "A friend" },
   { key: "artist", label: "A makeup artist" },
   { key: "other", label: "Other" },

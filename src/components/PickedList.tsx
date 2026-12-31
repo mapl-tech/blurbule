@@ -75,7 +75,7 @@ export function PickedList({ items, view, empty }: { items: PickedItem[]; view: 
       )}
       {shown.length === 0 && empty}
       {shown.length > 0 && (
-        <ul ref={listRef} role="list" className="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3 lg:gap-6">
+        <ul ref={listRef} role="list" className="fit-cards grid gap-4 [--fit-words:200px] sm:gap-5 lg:gap-6">
           {shown.map((item, i) => (
             <li key={item.id} data-item className="lift-card card flex flex-col rounded-[28px] p-3">
               {item.card}

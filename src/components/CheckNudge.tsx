@@ -224,7 +224,7 @@ function CheckChooser({ offer, ref }: { offer: CheckOfferView; ref: React.Ref<HT
             checklists don't give the badge (lib/badge.ts OPEN_CHECK_SQL). Shorter since the user approved the draft, 2026-12-28. */}
         <p className="mt-2 text-small text-ink-2">
           We watch {alone ? "it" : "each one"} and tick the same checklist learners do. All ticked? It gets the Verified badge. Anything to
-          fix, we’ll say what and check again for free. Once you’ve paid, the badge comes from our check alone.
+          fix, we’ll say what and check again for free.
         </p>
         {alone ? (
           // The one tutorial as a line with its price, its name at the start (the user, 2026-12-20: "soft glam shoould be

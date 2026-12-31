@@ -136,6 +136,29 @@ export function Analytics() {
     if (asked && open) card.current?.focus();
   }, [asked, open]);
 
+  // While the card is up, the page keeps whatever has keyboard focus clear of it (WCAG 2.4.11): the browser scrolls a
+  // focused link or button above the card instead of leaving it underneath. Its old bottom padding comes back on close.
+  const shown = !!GA_ID && ready && open && !unCounted(pathname);
+  useEffect(() => {
+    const el = card.current;
+    if (!shown || !el) return;
+    const html = document.documentElement;
+    const before = html.style.scrollPaddingBottom;
+    const base = parseFloat(getComputedStyle(html).scrollPaddingBottom) || 0;
+    const fit = () => {
+      html.style.scrollPaddingBottom = `${Math.max(base, Math.ceil(innerHeight - el.getBoundingClientRect().top) + 12)}px`;
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    addEventListener("resize", fit);
+    return () => {
+      ro.disconnect();
+      removeEventListener("resize", fit);
+      html.style.scrollPaddingBottom = before;
+    };
+  }, [shown]);
+
   // Each page opened, once, after a yes. Client-side page changes too; never our team's pages.
   useEffect(() => {
     if (!GA_ID || choice !== "yes" || unCounted(pathname)) return;
@@ -148,7 +171,7 @@ export function Analytics() {
     return () => clearTimeout(t);
   }, [choice, pathname]);
 
-  if (!GA_ID || !ready || !open || unCounted(pathname)) return null;
+  if (!shown) return null;
 
   const choose = (c: "yes" | "no") => {
     try {
@@ -161,33 +184,41 @@ export function Analytics() {
   };
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-[76px] z-30 md:top-[84px]">
-      <div className="container-page flex justify-end">
-        <section ref={card} tabIndex={-1} aria-labelledby={`${id}-h`} className="pointer-events-auto card outline-none focus-visible:outline-3 focus-visible:outline-berry w-full max-w-[25rem] p-5 shadow-lift" data-cookie-card>
-          <h2 id={`${id}-h`} className="text-title font-semibold text-ink">
-            Can we count your visit?
-          </h2>
-          <p className="mt-1.5 text-small text-pretty text-ink-2">
-            Google Analytics cookies show us which pages help most. No ads.{" "}
-            <a href="/privacy#cookies-and-device-storage" className="link whitespace-nowrap">
-              Cookie details
-            </a>
+    // A small note in the bottom-left corner (the user, 2026-12-31: "the cookie banner should be on bottom", then "cookie
+    // banner should be bottom left and make it less disruptive"). From 640px it sits in the corner, clear of Netlify's
+    // badge in the bottom right (a 202 × 64 frame on every live page, Free plan); narrower, it spans the screen just above
+    // that badge. Accept and Decline look the same: neither is pushed.
+    <div className="pointer-events-none fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-40 sm:right-auto sm:bottom-5 sm:left-5">
+      <section
+        ref={card}
+        tabIndex={-1}
+        aria-labelledby={`${id}-h`}
+        className="pointer-events-auto card w-full rounded-2xl px-4 py-3.5 shadow-soft outline-none focus-visible:outline-3 focus-visible:outline-berry sm:w-[24.5rem]"
+        data-cookie-card
+      >
+        <h2 id={`${id}-h`} className="text-[15px] leading-snug font-semibold text-ink">
+          Can we count your visit?
+        </h2>
+        <p className="mt-0.5 text-small text-ink-2">
+          Google Analytics cookies, no ads.{" "}
+          <a href="/privacy#cookies-and-device-storage" className="link whitespace-nowrap">
+            Cookie details
+          </a>
+        </p>
+        {choice && (
+          <p className="mt-1 text-small text-ink-2" role="status">
+            Right now: {choice === "yes" ? "accepted" : "declined"}.
           </p>
-          {choice && (
-            <p className="mt-2 text-small text-ink-2" role="status">
-              Right now: {choice === "yes" ? "accepted" : "declined"}.
-            </p>
-          )}
-          <div className="mt-4 grid grid-cols-2 gap-3">
-            <button type="button" className="btn btn-secondary" onClick={() => choose("yes")}>
-              Accept
-            </button>
-            <button type="button" className="btn btn-secondary" onClick={() => choose("no")}>
-              Decline
-            </button>
-          </div>
-        </section>
-      </div>
+        )}
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => choose("yes")}>
+            Accept
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => choose("no")}>
+            Decline
+          </button>
+        </div>
+      </section>
     </div>
   );
 }

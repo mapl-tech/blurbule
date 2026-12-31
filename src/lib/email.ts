@@ -250,12 +250,28 @@ async function deliver(m: Message): Promise<{ ok: boolean; id?: string }> {
     console.warn(`[email] Not sent, as no email service is set up (EMAIL_PROVIDER): "${m.subject}"`);
     return { ok: false };
   }
+  // A busy or briefly broken email service, or a dropped connection, gets two more tries, a moment apart (the user,
+  // 2026-12-31: "make sure any emails sent to someone's email that they actually receive it"). Resend is given one key
+  // for all three (Idempotency-Key), so a try that did go through is never sent twice. Postmark has no such key, so only
+  // its clear "not sent" answers (429, 5xx) are tried again, never a timeout.
+  const once = newId();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, attempt === 1 ? 1000 : 3000));
+    const tried = await tryDeliver(m, provider, text, once);
+    if (tried.ok) return tried;
+    if (!tried.again || (provider === "postmark" && tried.thrown)) break;
+  }
+  return { ok: false };
+}
+
+/** One try at handing an email to the service: whether it took it, and whether trying again could help. */
+async function tryDeliver(m: Message, provider: "resend" | "postmark", text: string, once: string): Promise<{ ok: boolean; id?: string; again?: boolean; thrown?: boolean }> {
   try {
     const res =
       provider === "resend"
         ? await fetch("https://api.resend.com/emails", {
             method: "POST",
-            headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+            headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json", "Idempotency-Key": once },
             body: JSON.stringify({
               from: sender(provider, m.orders),
               to: [m.to],
@@ -289,8 +305,9 @@ async function deliver(m: Message): Promise<{ ok: boolean; id?: string }> {
           });
     if (res.ok) return { ok: true, id: await serviceId(res) };
     console.error(`[email] ${provider} didn't send "${m.subject}": ${res.status} ${(await res.text()).slice(0, 300)}`);
+    return { ok: false, again: res.status === 429 || res.status >= 500 };
   } catch (err) {
     console.error(`[email] ${provider} didn't send "${m.subject}":`, err);
+    return { ok: false, again: true, thrown: true };
   }
-  return { ok: false };
 }

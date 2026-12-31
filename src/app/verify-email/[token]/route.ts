@@ -1,5 +1,4 @@
 import { redirect } from "next/navigation";
-import { after } from "next/server";
 import { one } from "@/lib/db";
 import { confirmEmail, newAddressLink, sendEmailChangedNotice } from "@/lib/account";
 
@@ -15,7 +14,8 @@ export async function GET(_req: Request, ctx: RouteContext<"/verify-email/[token
     const user = (await one<{ email: string; display_name: string }>("SELECT email, display_name FROM users WHERE id = ?", result.userId))!;
     const old = result.changedFrom;
     const confirmed = result.oldConfirmed !== false;
-    after(() => sendEmailChangedNotice(old, user.email, user.display_name, confirmed));
+    // Sent before the redirect, not after() (best-effort on Netlify; the user, 2026-12-31).
+    await sendEmailChangedNotice(old, user.email, user.display_name, confirmed).catch((err) => console.error("[email] Couldn't send the email-changed notice.", err));
   }
   redirect(`/verify-email?status=${result.ok ? (result.changedFrom ? "changed" : "confirmed") : result.reason}`);
 }

@@ -48,6 +48,14 @@ const APP_SCRIPT = `addEventListener("beforeinstallprompt",function(e){e.prevent
 // full, and kept there while what's above it settles (fonts, pictures, a box that appears once the page runs, which
 // Safari doesn't hold the section against), until the person scrolls, taps, clicks or types, or 3 seconds after everything
 // has loaded. Section links used later still slide.
+/**
+ * "Skip to content" in a portal: past its side menu and its top bar too, to the page itself (#portal-page, PortalFrame),
+ * so a keyboard doesn't go through every row of the menu that now leads the page (WCAG 2.4.1). Only the portal on
+ * screen counts: a page left behind is still in the document, hidden (next.config cacheComponents). Without it, or
+ * before this runs, the link goes to #main as before.
+ */
+const SKIP_SCRIPT = `document.addEventListener("click",function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href="#main"]');if(!a)return;var t=Array.prototype.find.call(document.querySelectorAll("#portal-page"),function(el){return el.getClientRects().length>0&&el.closest(".portal").querySelector(":scope>.portal-side:not(:empty)")});if(!t)return;e.preventDefault();t.focus({preventScroll:true});t.scrollIntoView({block:"start"});});`;
+
 const HASH_SCRIPT = `if(location.hash.length>1){var d=document.documentElement,moved=false,watch=null,stop=function(){moved=true},line=function(){if(moved)return;var el=null;try{el=document.getElementById(decodeURIComponent(location.hash.slice(1)))}catch(e){}if(!el)return;var gap=el.getBoundingClientRect().top-(parseFloat(getComputedStyle(d).scrollPaddingTop)||0);if(Math.abs(gap)>2)el.scrollIntoView({block:"start"})},end=function(){if(watch)watch.disconnect();watch=null;d.style.scrollBehavior=""};d.style.scrollBehavior="auto";["wheel","touchstart","pointerdown","keydown"].forEach(function(t){addEventListener(t,stop,{once:true,passive:true})});document.addEventListener("DOMContentLoaded",function(){line();if(window.ResizeObserver){watch=new ResizeObserver(function(){requestAnimationFrame(line)});watch.observe(document.body)}setTimeout(end,15000)});addEventListener("load",function(){(document.fonts?document.fonts.ready:Promise.resolve()).then(function(){requestAnimationFrame(line)});setTimeout(end,3000)})}`;
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -56,7 +64,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="min-h-full flex flex-col">
         {/* Runs before the page is interactive, so neither is missed: Chrome's offer to install the app, kept for the
             "Install the app" button (InstallApp), and the service worker that shows the offline page (public/sw.js). */}
-        <script dangerouslySetInnerHTML={{ __html: APP_SCRIPT + HASH_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: APP_SCRIPT + HASH_SCRIPT + SKIP_SCRIPT }} />
         <a href="#main" className="sr-only-focusable btn btn-primary fixed left-[max(1rem,env(safe-area-inset-left))] top-3 z-50">
           Skip to content
         </a>

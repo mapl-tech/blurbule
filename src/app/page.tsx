@@ -281,25 +281,22 @@ export default function Home() {
                 buttons. Then a picture: "COMING SOON TO THE" in capitals over "App Store": "make this"; then a badge with a
                 "COMING SOON" ribbon across its corner: "yes show me the ribbon version". Swap in the official
                 badges, as links, once each app is out. */}
-            <ul role="list" className="rise mt-5 flex flex-wrap gap-2.5 min-[470px]:gap-3 [--delay:360ms]">
-              {[
-                { store: "App Store", lead: "Available on the" },
-                { store: "Google Play", lead: "Available on" },
-              ].map(({ store, lead }) => (
-                <li key={store} className="s-store">
-                  {/* Read aloud as the plain truth; the badge and its ribbon are only what the eye sees. */}
-                  <span className="sr-only">Coming soon to {store}</span>
-                  <Phone className="size-[24px] min-[470px]:size-[28px] lg:max-xl:size-[24px]" />
-                  <span aria-hidden>
-                    <small className="s-store-caps">{lead}</small>
-                    <span className="s-store-name">{store}</span>
-                  </span>
-                  <span aria-hidden className="s-store-ribbon">
-                    Coming soon
-                  </span>
-                </li>
-              ))}
-            </ul>
+            {/* Then (the user, 2026-12-31): "make it one banner that says app store and google play and center it on
+                mobile": one badge naming both, centred while the hero is one column. */}
+            <p className="rise mt-5 flex justify-center lg:justify-start [--delay:360ms]">
+              <span className="s-store s-store-both">
+                {/* Read aloud as the plain truth; the badge and its ribbon are only what the eye sees. */}
+                <span className="sr-only">Coming soon to the App Store and Google Play</span>
+                <Phone className="size-[24px] min-[470px]:size-[28px] lg:max-xl:size-[24px]" />
+                <span aria-hidden>
+                  <small className="s-store-caps">Available on</small>
+                  <span className="s-store-name">App Store &amp; Google Play</span>
+                </span>
+                <span aria-hidden className="s-store-ribbon">
+                  Coming soon
+                </span>
+              </span>
+            </p>
             <HeroCtaWatch target="hero-cta" />
           </div>
         </div>

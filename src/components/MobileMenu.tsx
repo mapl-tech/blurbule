@@ -9,7 +9,7 @@ import { useEffect, useRef, type ReactNode } from "react";
  * menu shows `face` (PortalFace: the portal's letter in a rounded square) and is named `name`. One is open at a time. Its list is placed against the right
  * end of the header's row (the element around the buttons is the positioned one), so it's never cut off at the left.
  */
-export function MobileMenu({ children, face, name }: { children: ReactNode; face?: ReactNode; name?: ReactNode }) {
+export function MobileMenu({ children, face, name, buttonClass }: { children: ReactNode; face?: ReactNode; name?: ReactNode; /** The button's look, in place of the header's (the portal's own bar). */ buttonClass?: string }) {
   const ref = useRef<HTMLDetailsElement>(null);
   const pathname = usePathname();
 
@@ -68,7 +68,7 @@ export function MobileMenu({ children, face, name }: { children: ReactNode; face
       <summary
         // With a face (the portal's letter in its square) the face is the whole button, its corners rounded as the
         // square's so the focus ring follows it: the ring and the white disc are for the cross only.
-        className={`flex size-11 cursor-pointer list-none items-center justify-center rounded-full border text-ink [&::-webkit-details-marker]:hidden ${face ? "rounded-[13px] border-transparent group-open:rounded-full group-open:border-line-strong group-open:bg-card" : "border-line-strong bg-card"}`}
+        className={buttonClass ?? `flex size-11 cursor-pointer list-none items-center justify-center rounded-full border text-ink [&::-webkit-details-marker]:hidden ${face ? "rounded-[13px] border-transparent group-open:rounded-full group-open:border-line-strong group-open:bg-card" : "border-line-strong bg-card"}`}
         aria-label={name ? undefined : "Menu"}
       >
         {name && <span className="sr-only">{name}</span>}

@@ -23,6 +23,16 @@ import { holdsBack, lookTerms } from "./try-screen";
 export const TRY_NOTE_MAX = 280;
 export const TRY_COMMENT_MAX = 300;
 export const TRY_REPORT_DETAILS_MAX = 600;
+/** The most Tries one learner has on one look (the user, 2026-12-31: "learner can post maximum 3 tries (not 10/day)", "3 per
+ * look": deleting one frees a space; no daily count). */
+export const TRIES_PER_LOOK = 3;
+export const TRIES_FULL_LINE = `That’s ${TRIES_PER_LOOK} Tries, the most for one look. Delete one to post another.`;
+
+/** How many Tries `userId` has on a look, hidden ones too (they still count). */
+export async function myTryCount(userId: string, lookId: string) {
+  return Number((await one<{ n: number | string }>("SELECT COUNT(*) AS n FROM tries WHERE user_id = ? AND look_id = ?", userId, lookId))?.n ?? 0);
+}
+
 /** How many Tries a look page shows before "Show all". */
 export const TRIES_SHOWN = 6;
 /** Under a Try whose words are partly kept from a member who hasn't unlocked the look (the user, 2026-12-31: "no need to specify the number, just something short like unlock look to view all comments"). */
@@ -293,17 +303,24 @@ export async function postTry(user: User, lookId: string, photo: File | null, no
   const promo = selfPromotionError(text, "about");
   if (promo) return { error: promo, status: 400 };
   if (!photo || !photo.size) return { error: "Add a photo of how it turned out first.", status: 400 };
-  const key = `try:${user.id}`;
-  if ((await recentAttempts(key, 24 * 60)) >= 10) return { error: "That’s 10 Tries today. Post more tomorrow.", status: 429 };
+  if ((await myTryCount(user.id, look.id)) >= TRIES_PER_LOOK) return { error: TRIES_FULL_LINE, status: 409 };
   try {
     const saved = await saveUpload(user, "try_photo", photo);
     const id = newId();
     const held = holdsBack(text, await lookTerms(look.id)) ? 1 : 0;
-    await run(
-      "INSERT INTO tries (id, look_id, user_id, photo_file, note, comments_off, note_buyers_only) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      id, look.id, user.id, saved.id, text, commentsOff ? 1 : 0, held,
-    );
-    await noteAttempt(key);
+    // Counted again with the post, one change at a time (lib/db.ts tx), so two quick posts can't make a fourth.
+    const posted = await tx(async () => {
+      if ((await myTryCount(user.id, look.id)) >= TRIES_PER_LOOK) return false;
+      await run(
+        "INSERT INTO tries (id, look_id, user_id, photo_file, note, comments_off, note_buyers_only) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        id, look.id, user.id, saved.id, text, commentsOff ? 1 : 0, held,
+      );
+      return true;
+    });
+    if (!posted) {
+      await deleteFile(saved.id);
+      return { error: TRIES_FULL_LINE, status: 409 };
+    }
     await tellArtistOfTry(id);
     return { ok: true, id };
   } catch (err) {

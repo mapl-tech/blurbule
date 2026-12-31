@@ -193,7 +193,11 @@ export async function GET(req: Request, ctx: RouteContext<"/api/app/looks/[id]">
   const yours =
     !tutorialShown
       ? isOwner || staff
-        ? { title: isOwner ? "This is your look." : "You’re viewing this as an admin.", body: "Taught live only. Learners get the products below once their session is completed.", button: null }
+        ? {
+            title: isOwner ? "This is your look." : "You’re viewing this as an admin.",
+            body: isOwner ? "Taught live only. Learners get the products below once their session is completed." : "Taught live only. Learners get its products once their session is completed.",
+            button: null,
+          }
         : null
       : unlocked
         ? {
@@ -354,9 +358,11 @@ export async function GET(req: Request, ctx: RouteContext<"/api/app/looks/[id]">
               : null,
           }
         : null,
-    // Taught live: the products as the artist and our team see them, or a learner's from their session once it's over.
+    // Taught live: the products as its artist sees them, or a learner's from their session once it's over; never before
+    // (the user, 2026-12-31: "for live sessions, shopping list again shouldnt show until after the live session is
+    // done"), our team's accounts included, which check products in the admin pages.
     liveProducts:
-      !tutorialShown && unlocked
+      !tutorialShown && isOwner
         ? { title: `Shopping list (${products.length})`, note: null, products: products.map(product) }
         : sessionProducts && !(tutorialShown && unlocked)
           ? { title: `Shopping list (${sessionProducts.length})`, note: `From your live session with ${first}, as you booked it.`, products: sessionProducts.map(product) }
