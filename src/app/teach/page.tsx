@@ -6,7 +6,7 @@ import { startTeaching } from "@/app/actions/sides";
 import { AddSide } from "@/components/AddSide";
 import { PageSkeleton } from "@/components/ui";
 
-export const metadata = { title: "Start teaching" };
+export const metadata = { title: "Start teaching", robots: { index: false } };
 
 /**
  * A learner starts teaching with the same account. Guests see the artists' own page first, which has the sign-up on it

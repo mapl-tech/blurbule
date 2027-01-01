@@ -43,6 +43,13 @@ async function Profile({ searchParams }: { searchParams: PageProps<"/profile">["
               ? `${many ? "These photos are" : "This photo is"} private to you, and both your learner and artist profiles use ${many ? "them" : "it"}.`
               : `Your ${many ? "photos are" : "photo is"} private to you.`}
         </p>
+        {/* Moved here from the Artist profile page once Face profile was in the artist menu (the user, 2026-12-31: "move
+            'update your face profile' from artist profile to face profile"). Finger-sized on a phone, as there. */}
+        <p className="mt-2 text-base">
+          <Link href={side === "artist" ? "/studio/onboarding?retake=1" : "/start?retake=1"} className="link inline-flex min-h-11 items-center">
+            Update your face profile
+          </Link>
+        </p>
       </header>
       <section aria-labelledby="photos-h">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

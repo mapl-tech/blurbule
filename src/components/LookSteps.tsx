@@ -11,8 +11,23 @@ import { CheckCircle } from "./icons";
  * data-dirty), and stays put if that save doesn't go through, so what's on the Publish step is what's saved. The steps
  * stay mounted while hidden, so nothing typed is lost between them, and leaving the page with changes asks first.
  * A link to something inside a step (#video-checklist, #verified…) or to a step itself (#video) opens that step.
+ * Moving on to a later step, something in the one being left can ask first (the video's checklist, VideoCheckFirst).
  */
 export type LookStep = { id: string; label: string; done: boolean; optional?: boolean };
+
+/**
+ * Sent ("stepleave") to the step being left for a later one, once it's saved: a listener that wants a word first passes
+ * wait() the answer, true to go on or false to stay.
+ */
+export type StepLeave = { wait: (answer: Promise<boolean>) => void };
+
+/** Asks the step being left for a later one whether to go on (StepLeave). */
+async function mayLeave(panel: HTMLElement | null | undefined): Promise<boolean> {
+  if (!panel) return true;
+  const answers: Promise<boolean>[] = [];
+  panel.dispatchEvent(new CustomEvent<StepLeave>("stepleave", { detail: { wait: (answer) => void answers.push(answer) } }));
+  return (await Promise.all(answers)).every(Boolean);
+}
 
 type Result = { ok: boolean; cancelled?: boolean };
 
@@ -91,13 +106,19 @@ export function LookSteps({ steps, initial, published, children }: { steps: Look
     [show],
   );
 
-  /** Another step: the one being left is saved first, if it changed. */
+  /**
+   * Another step: the one being left is saved first, if it changed, and moving on asks it first (StepLeave). A button
+   * pressed in the step being left (Next) is hidden with it, so its tab takes the focus then, and says where it is.
+   */
   const goTo = useCallback(
     async (i: number, opts: { focusTab?: boolean } = {}) => {
       if (i === active) return;
+      const focusLeft = !!panelRefs.current[active]?.contains(document.activeElement);
       if (!(await saveStep(active))) return;
+      if (i > active && !(await mayLeave(panelRefs.current[active]))) return;
       setStatus(null);
       show(i, opts);
+      if (focusLeft && !opts.focusTab) tabRefs.current[i]?.focus({ preventScroll: true });
     },
     [active, saveStep, show],
   );

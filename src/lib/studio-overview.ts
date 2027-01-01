@@ -121,90 +121,103 @@ function lookLine(l: StudioLook) {
 
 export async function studioOverview(user: Pick<User, "id" | "name" | "timezone">, fees: FeesShown = "site"): Promise<StudioOverview> {
   const card = showsCard(fees);
+  // Sessions whose time has passed are closed out first (bookings.settleBookings), so everything below sees them settled.
   await settleBookings();
   const now = nowIso();
+  // Everything the overview shows is then read at once rather than one after another: each of these only reads (the
+  // user, 2026-12-31: "Things are really slow"; Studio waited for about 50 reads in a row).
   // card_ok: an expired or removed card pauses new bookings until a new one is saved (the user, 2026-12-15).
   // hidden_missed: hidden after missing a session (bookings.hideArtist), not by our team after a report or a suspension.
   // tax_ok: learners can't find them or book them until their tax information is in (the user, 2026-12-15).
-  const p = (await one<{ live_enabled: number; hidden_at: string | null; hidden_missed: number; card_ok: number; tax_ok: number }>(
+  const pRead = one<{ live_enabled: number; hidden_at: string | null; hidden_missed: number; card_ok: number; tax_ok: number }>(
     `SELECT live_enabled, hidden_at, hidden_booking_id IS NOT NULL AS hidden_missed, ${CARD_WORKS("e")} AS card_ok,
             ${TAX_GIVEN("e")} AS tax_ok
        FROM expert_profiles e WHERE user_id = ?`,
     user.id,
-  ))!;
+  );
   // Looks taught live, each at its own length and price (the user, 2026-12-12); the shortest decides the open times shown.
-  const liveLooks = (await one<{ n: number; shortest: number | null }>(
+  const liveRead = one<{ n: number; shortest: number | null }>(
     `SELECT COUNT(*) AS n, MIN(l.live_minutes) AS shortest FROM looks l WHERE l.expert_id = ? AND ${LIVE_LOOK}`,
     user.id,
-  ))!;
-  const face = await one<{ ok: number }>("SELECT 1 AS ok FROM face_profiles WHERE user_id = ? AND side = 'artist'", user.id);
-  // Looks they deleted after learners bought them (lib/look-spots.ts) still count in their sales, not in their looks.
-  const everyLook = await all<StudioLook & { deleted_at: string | null }>(
-    `SELECT l.id, l.title, l.status, l.review_status, l.photo_front AS after, l.price_cents, l.sell_tutorial, l.sell_live, l.deleted_at,
-            ${BADGE_SQL} AS badge, (SELECT COUNT(*) FROM purchases pu WHERE pu.look_id = l.id) AS sales
-       FROM looks l WHERE l.expert_id = ?
-      ORDER BY l.status = 'published' DESC, l.review_status = 'changes' DESC, COALESCE(l.published_at, l.created_at) DESC`,
-    user.id,
   );
-  const looks = everyLook.filter((l) => !l.deleted_at);
-  const published = looks.filter((l) => l.status === "published").length;
-  const verifiedCount = looks.filter((l) => l.status === "published" && l.badge).length;
-  const toChange = looks.filter((l) => l.status === "published" && l.review_status === "changes").length;
-  // A published tutorial our team could check now: offered under their looks (components/CheckNudge.tsx).
-  const toCheck = await checkOffer(user.id);
-  const sales = everyLook.reduce((n, l) => n + l.sales, 0);
-  const balance = await expertBalance(user.id);
-  // Up next, by the Sessions list's own rule (sessions-list.ts sessionRows): not ended (a session left early while
-  // Cloudflare saves its recording is past), and one running over its time still here, with its way back in (2026-12-30:
-  // until then Studio kept the first and dropped the second).
-  const upcoming = (
-    await all<Upcoming>(
+  const [pRow, liveRow, open, face, everyLook, toCheck, balance, upcomingRows, money, news, cardOk, taxOk, account, profileOk] = await Promise.all([
+    pRead,
+    liveRead,
+    // Open times: counted as soon as the two above are in.
+    Promise.all([pRead, liveRead]).then(async ([pr, lr]) => (pr!.live_enabled && lr!.shortest ? (await openSlots(user.id, lr!.shortest)).length : 0)),
+    one<{ ok: number }>("SELECT 1 AS ok FROM face_profiles WHERE user_id = ? AND side = 'artist'", user.id),
+    // Looks they deleted after learners bought them (lib/look-spots.ts) still count in their sales, not in their looks.
+    all<StudioLook & { deleted_at: string | null }>(
+      `SELECT l.id, l.title, l.status, l.review_status, l.photo_front AS after, l.price_cents, l.sell_tutorial, l.sell_live, l.deleted_at,
+              ${BADGE_SQL} AS badge, (SELECT COUNT(*) FROM purchases pu WHERE pu.look_id = l.id) AS sales
+         FROM looks l WHERE l.expert_id = ?
+        ORDER BY l.status = 'published' DESC, l.review_status = 'changes' DESC, COALESCE(l.published_at, l.created_at) DESC`,
+      user.id,
+    ),
+    // A published tutorial our team could check now: offered under their looks (components/CheckNudge.tsx).
+    checkOffer(user.id),
+    expertBalance(user.id),
+    // Up next, by the Sessions list's own rule (sessions-list.ts sessionRows): not ended (a session left early while
+    // Cloudflare saves its recording is past), and one running over its time still here, with its way back in (2026-12-30:
+    // until then Studio kept the first and dropped the second).
+    all<Upcoming>(
       `SELECT b.*, u.display_name AS name,
               COALESCE((SELECT s.title FROM look_snapshots s WHERE s.id = b.snapshot_id), (SELECT l.title FROM looks l WHERE l.id = b.look_id)) AS look_title
          FROM bookings b JOIN users u ON u.id = b.user_id
         WHERE b.expert_id = ? AND b.status IN ('confirmed','requested') AND b.ended_at IS NULL AND b.ends_at > ? ORDER BY b.starts_at LIMIT 20`,
       user.id,
       new Date(Date.now() - 6 * 3600_000).toISOString(),
-    )
-  )
-    .filter((b) => !hasEnded(b) || inOvertime(b))
-    .slice(0, 3);
-  const money = await all<Money>(
-    // A sale in the iPhone app is held until Apple pays Blurbule for it, too (lib/app-tutorials.ts).
-    `SELECT id, type, amount_cents, memo, available_at, created_at,
-            (SELECT p.provider = 'apple' AND p.apple_paid_at IS NULL FROM payments p WHERE p.id = ledger.payment_id) AS apple_wait
-       FROM ledger WHERE expert_id = ? ORDER BY created_at DESC LIMIT 3`,
-    user.id,
-  );
-  const news = await all<News>(
-    // The artist side's notices only: someone who also learns has theirs in the learner portal.
-    `SELECT n.id, n.kind, n.created_at, n.read_at, n.title, n.path, n.booking_id, b.starts_at, b.minutes, b.status, u.display_name AS name,
-            n.look_id, lk.title AS look_title, lk.review_note
-       FROM notifications n
-       LEFT JOIN bookings b ON b.id = n.booking_id
-       LEFT JOIN users u ON u.id = b.user_id
-       LEFT JOIN looks lk ON lk.id = n.look_id
-      WHERE n.user_id = ? AND ${noticeSideSql("artist")} AND (u.id IS NOT NULL OR lk.id IS NOT NULL)
-      ORDER BY n.created_at DESC LIMIT 3`,
-    user.id,
-  );
-  const open = p.live_enabled && liveLooks.shortest ? (await openSlots(user.id, liveLooks.shortest)).length : 0;
+    ),
+    all<Money>(
+      // A sale in the iPhone app is held until Apple pays Blurbule for it, too (lib/app-tutorials.ts).
+      `SELECT id, type, amount_cents, memo, available_at, created_at,
+              (SELECT p.provider = 'apple' AND p.apple_paid_at IS NULL FROM payments p WHERE p.id = ledger.payment_id) AS apple_wait
+         FROM ledger WHERE expert_id = ? ORDER BY created_at DESC LIMIT 3`,
+      user.id,
+    ),
+    all<News>(
+      // The artist side's notices only: someone who also learns has theirs in the learner portal.
+      `SELECT n.id, n.kind, n.created_at, n.read_at, n.title, n.path, n.booking_id, b.starts_at, b.minutes, b.status, u.display_name AS name,
+              n.look_id, lk.title AS look_title, lk.review_note
+         FROM notifications n
+         LEFT JOIN bookings b ON b.id = n.booking_id
+         LEFT JOIN users u ON u.id = b.user_id
+         LEFT JOIN looks lk ON lk.id = n.look_id
+        WHERE n.user_id = ? AND ${noticeSideSql("artist")} AND (u.id IS NOT NULL OR lk.id IS NOT NULL)
+        ORDER BY n.created_at DESC LIMIT 3`,
+      user.id,
+    ),
+    // The set-up steps (below): the card only where it's asked for.
+    card ? usableCard(user.id) : null,
+    taxReady(user.id),
+    payoutAccount(user.id),
+    hasArtistProfile(user.id),
+  ]);
+  const p = pRow!;
+  const liveLooks = liveRow!;
+  const looks = everyLook.filter((l) => !l.deleted_at);
+  const published = looks.filter((l) => l.status === "published").length;
+  const verifiedCount = looks.filter((l) => l.status === "published" && l.badge).length;
+  const toChange = looks.filter((l) => l.status === "published" && l.review_status === "changes").length;
+  const sales = everyLook.reduce((n, l) => n + l.sales, 0);
+  const upcoming = upcomingRows.filter((b) => !hasEnded(b) || inOvertime(b)).slice(0, 3);
 
   // Publishing also needs their face profile and artist profile (lib/studio.ts publishProblems): while one is missing,
   // the last step says so and leads there.
   const first = !face
     ? { hint: "First, make your face profile.", href: "/studio/onboarding" }
-    : !(await hasArtistProfile(user.id))
+    : !profileOk
       ? { hint: "First, write your artist profile.", href: "/studio/profile" }
       : null;
   // Four steps, in this order (the user, 2026-12-17: "add a card on file, add tax information, add where we pay you, then
   // publish your first look"; teaching live is no longer one).
   const steps: { done: boolean; label: string; href: string; hint: string | null }[] = [
-    // Needed to publish (the user, 2026-12-12: "artists must save a card").
-    ...(card ? [{ done: !!(await usableCard(user.id)), label: "Add a card on file", href: "/studio/payouts?tab=card", hint: null }] : []),
+    // Learners see their looks once it's saved (the user, 2026-12-12: "artists must save a card"; 2026-12-31: published
+    // looks wait for it).
+    ...(card ? [{ done: !!cardOk, label: "Add a card on file", href: "/studio/payouts?tab=card", hint: null }] : []),
     // Learners can't find their looks until it's in (the user, 2026-12-15: "tutorials stop selling").
-    { done: await taxReady(user.id), label: "Add your tax information", href: "/studio/payouts?tab=tax", hint: null },
-    { done: !!(await payoutAccount(user.id)), label: "Add where we pay you", href: "/studio/payouts?tab=account", hint: null },
+    { done: taxOk, label: "Add your tax information", href: "/studio/payouts?tab=tax", hint: null },
+    { done: !!account, label: "Add where we pay you", href: "/studio/payouts?tab=account", hint: null },
     published > 0 || !first
       ? { done: published > 0, label: "Publish your first look", href: "/studio/looks", hint: null }
       : { done: false, label: "Publish your first look", href: first.href, hint: first.hint },
@@ -233,7 +246,9 @@ export async function studioOverview(user: Pick<User, "id" | "name" | "timezone"
     checklist: setUp ? null : { title: "Get ready for your first learner", done: doneCount, of: steps.length, items: steps },
     // The set-up list asks for a missing card, tax information and account itself: the payment note only says what else
     // needs them, like an expired card (components/PaymentNote.tsx).
-    skipIssues: setUp ? [] : card ? ["no-card", "no-tax", "no-account"] : ["no-tax", "no-account"],
+    // Once a look is published without a card, its note shows anyway: it says learners can't see their looks yet (the
+    // user, 2026-12-31; lib/payment-issues.ts).
+    skipIssues: setUp ? [] : card && !published ? ["no-card", "no-tax", "no-account"] : ["no-tax", "no-account"],
     stats: [
       { value: formatUsd(balance.waiting), label: "Waiting to be sent", href: "/studio/earnings" },
       // What they owe, while they owe something (charged to their card, or off their future earnings); else what's been sent.

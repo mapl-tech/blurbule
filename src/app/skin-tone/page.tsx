@@ -6,7 +6,7 @@ import { getCurrentUser, profileSide } from "@/lib/auth";
 import { getFaceProfile } from "@/lib/queries";
 import { SkinToneFinder, type FinderAccount } from "@/components/SkinToneFinder";
 
-export const metadata = { title: "Find your shade" };
+export const metadata = { title: "Find your shade", alternates: { canonical: "/skin-tone" } };
 
 export default function SkinTonePage(props: PageProps<"/skin-tone">) {
   return (

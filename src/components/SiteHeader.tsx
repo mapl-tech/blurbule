@@ -1,15 +1,14 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { currentSide, getCurrentUser } from "@/lib/auth";
-import { getPortal } from "@/lib/portal";
+import { PORTAL_DOOR } from "@/lib/portal";
 import type { Side } from "@/lib/sides";
 import { logout } from "@/app/actions/auth";
 import { BrandLogo } from "@/components/Logo";
 import { MobileMenu } from "@/components/MobileMenu";
 import { NavMenu } from "@/components/NavMenu";
 import { SITE_GROUPS, type SiteGroup } from "@/lib/site-nav";
-import { BellLink, PortalButton, type PortalSummary } from "@/components/MemberNav";
-import { PortalFace, PortalMenu, PortalTitle, type PortalMenuView } from "@/components/PortalMenu";
+import { PortalDoorLink, type PortalDoor } from "@/components/MemberNav";
 import { LogOut } from "@/components/icons";
 
 function Logo() {
@@ -42,15 +41,22 @@ export function HeaderFallback() {
 
 type NavLink = { href: string; label: string };
 
+/** Log in, and a member's Log out, in the header's row (a link beside the menus, not a button). */
+const ROW_LINK =
+  "flex min-h-11 items-center gap-2 rounded-full px-3.5 text-small font-medium text-ink-2 transition-colors hover:bg-blush-100 hover:text-ink";
+/** The phone menu's own links, after its groups. */
+const MENU_LINK = "flex min-h-12 w-full items-center gap-2 rounded-[16px] px-4 text-body text-ink hover:bg-blush-100";
+
 export async function SiteHeader() {
   const user = await getCurrentUser();
 
-  // A visitor: the site's three menus, Log in, and the one main button. A member: the Resources menu, their
-  // notifications and a link to their portal; below 1024px the portal is a menu of its own in the header, beside the
-  // site's (PortalMenu), with no tab bar along the bottom (the user, 2026-12-20: "remove the bottom tab everywhere").
-  // Someone who learns and teaches has two portals: both are sent, and the header follows the one they're in.
-  const portals: Partial<Record<Side, PortalSummary>> = {};
-  const menus: Partial<Record<Side, PortalMenuView>> = {};
+  // Everyone has the home page's header (the user, 2027-01-01: "pages opened from within the portal should have the
+  // portal header. pages outside the portal should have the home page header"): the site's three menus, then a
+  // visitor's Log in and main button, or a member's Log out and the way into their portal, in the same places. A
+  // portal's own pages, and a look, an artist or a booking opened from one, have the portal's header instead
+  // (PortalFrame; globals.css keeps this one out of sight there). Someone who learns and teaches has two portals: both
+  // are sent, and the button follows the one used last.
+  const doors: Partial<Record<Side, PortalDoor>> = {};
   let initial: Side = "learner";
   let both = false;
   const visitorLinks: NavLink[] = [{ href: "/login", label: "Log in" }];
@@ -60,58 +66,47 @@ export async function SiteHeader() {
   if (user) {
     both = user.learns && user.teaches;
     initial = await currentSide(user);
-    for (const side of both ? (["learner", "artist"] as const) : [initial]) {
-      const portal = await getPortal(user.id, side, both, user.role === "admin");
-      const all = [...portal.main, ...portal.you];
-      portals[side] = { home: portal.home, title: portal.title, unread: all.find((l) => l.href === "/notifications")?.count ?? 0 };
-      menus[side] = { title: portal.title, main: portal.main, you: portal.you, other: portal.other };
-    }
+    for (const side of both ? (["learner", "artist"] as const) : [initial]) doors[side] = PORTAL_DOOR[side];
   }
-  const member = { portals, initial, both };
-  // A visitor's three menus; a member's Resources. The legal pages aren't in it (the user, 2026-12-20: "take them out of
-  // the header"): they're in the footer of the site's other pages, Questions and answers and Contact us among them, and
-  // linked where they're agreed to (sign-up, checkout).
-  const groups = user ? [SITE_GROUPS[SITE_GROUPS.length - 1]] : SITE_GROUPS;
+  const member = { doors, initial, both };
 
   return (
     <Bar>
       <div className="flex items-center gap-2">
-        {/* A visitor's three menus (the footer's three columns) need 1024px; below that they go in the menu button. */}
+        {/* The site's three menus (the footer's three columns) need 1024px; below that they go in the menu button. The
+            legal pages aren't in them (the user, 2026-12-20: "take them out of the header"): they're in the footer of
+            the site's other pages, and linked where they're agreed to (sign-up, checkout). */}
         <nav aria-label="Main" className="hidden items-center gap-1 lg:flex xl:gap-2">
-          {groups.map((g, i) => (
-            <NavMenu key={g.id} label={g.title} align={i === groups.length - 1 ? "right" : "left"}>
+          {SITE_GROUPS.map((g, i) => (
+            <NavMenu key={g.id} label={g.title} align={i === SITE_GROUPS.length - 1 ? "right" : "left"}>
               <GroupLinks group={g} />
             </NavMenu>
           ))}
-          {!user &&
-            visitorLinks.map((l) => (
-              <Link
-                key={l.href}
-                href={l.href}
-                className="flex min-h-11 items-center gap-2 rounded-full px-3.5 text-small font-medium text-ink-2 transition-colors hover:bg-blush-100 hover:text-ink"
-              >
-                {l.label}
-              </Link>
-            ))}
-        </nav>
-
-        {user && <BellLink {...member} />}
-
-        {user ? (
-          <>
-            <PortalButton {...member} />
-            {/* Last in the row: a member logs out from here on any page, a portal's too (the user, 2026-12-19: "restore
-                the logout in the header menu"). Phones have it last in the menu instead. */}
-            <form action={logout} className="hidden lg:block">
-              <button
-                type="submit"
-                className="flex min-h-11 items-center gap-2 rounded-full px-3.5 text-small font-medium text-ink-2 transition-colors hover:bg-blush-100 hover:text-ink"
-              >
+          {user ? (
+            // Where a visitor has Log in (the user, 2026-12-19: "restore the logout in the header menu"). Phones have it
+            // last in the menu instead.
+            <form action={logout}>
+              <button type="submit" className={ROW_LINK}>
                 <LogOut className="size-[18px]" />
                 Log out
               </button>
             </form>
-          </>
+          ) : (
+            visitorLinks.map((l) => (
+              <Link key={l.href} href={l.href} className={ROW_LINK}>
+                {l.label}
+              </Link>
+            ))
+          )}
+        </nav>
+
+        {user ? (
+          // A member's way into their portal, where a visitor has the main button. Outlined, so on the home page the
+          // hero's own button still leads. Its name fits beside the logo and the menu at every phone width, 320px too.
+          <PortalDoorLink
+            {...member}
+            className="header-portal btn btn-secondary btn-sm whitespace-nowrap max-[414px]:px-3 max-[414px]:text-[14px] lg:ml-2"
+          />
         ) : (
           // One button from 360px up, after the desktop links and before the phone's menu (14px type below 414px, so
           // the logo, button and menu share one row). header-cta: while a hero shows the same button (HeroCtaWatch) it
@@ -135,50 +130,35 @@ export async function SiteHeader() {
           </>
         )}
 
-        {/* Below 1024px a member has two menus, after the bell: their portal's (L or A in a rounded square), with the way out at its
-            end, and the site's (three lines), as a visitor has (the user, 2026-12-20: "have a separate one for home
-            menu elements and learner portal element, keep the notification bell"). Their lists open against the right
-            end of this row. */}
+        {/* Below 1024px the site's menu (three lines), its list against the right end of this row: the three menus'
+            links, then a visitor's Log in, or a member's portal and Log out. */}
         <div className="relative flex items-center gap-2 lg:hidden">
-          {user && (
-            <MobileMenu
-              name={<PortalTitle views={menus} initial={initial} both={both} />}
-              face={<PortalFace initial={initial} both={both} />}
-            >
-              <nav
-                aria-labelledby="menu-portal"
-                className="card absolute right-0 top-[52px] flex max-h-[calc(100svh-5rem)] w-[min(20rem,calc(100vw-2.5rem))] flex-col gap-1 overflow-y-auto overscroll-contain p-2 shadow-lift"
-              >
-                <PortalMenu views={menus} initial={initial} both={both} />
-                <hr className="mx-3 my-1 border-line" />
-                <form action={logout}>
-                  <button type="submit" className="portal-link portal-logout w-full">
-                    <LogOut className="size-5" />
-                    Log out
-                  </button>
-                </form>
-              </nav>
-            </MobileMenu>
-          )}
           <MobileMenu>
             <nav
-              aria-label={user ? "Resources" : "Main"}
+              aria-label="Main"
               className="card absolute right-0 top-[52px] flex max-h-[calc(100svh-5rem)] w-[min(20rem,calc(100vw-2.5rem))] flex-col gap-1 overflow-y-auto overscroll-contain p-2 shadow-lift"
             >
-              {groups.map((g) => (
+              {SITE_GROUPS.map((g) => (
                 <MenuGroup key={g.id} group={g} />
               ))}
-              {!user && <hr className="mx-3 my-1 border-line" />}
-              {!user &&
+              <hr className="mx-3 my-1 border-line" />
+              {user ? (
+                <>
+                  <PortalDoorLink {...member} className={MENU_LINK} />
+                  <form action={logout}>
+                    <button type="submit" className={MENU_LINK}>
+                      <LogOut className="size-5" />
+                      Log out
+                    </button>
+                  </form>
+                </>
+              ) : (
                 visitorLinks.map((l) => (
-                  <Link
-                    key={l.href}
-                    href={l.href}
-                    className="flex min-h-12 items-center rounded-[16px] px-4 text-body text-ink hover:bg-blush-100"
-                  >
+                  <Link key={l.href} href={l.href} className={MENU_LINK}>
                     {l.label}
                   </Link>
-                ))}
+                ))
+              )}
             </nav>
           </MobileMenu>
         </div>

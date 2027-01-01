@@ -46,6 +46,13 @@ function readChoice(): Choice {
 
 /** Pages only our team uses: never counted, and no card. */
 const unCounted = (path: string) => path === "/admin" || path.startsWith("/admin/");
+/**
+ * Where the card doesn't come up by itself (the user, 2026-12-31: "The cookie banner should not be shown when users log
+ * in"): the log-in and sign-up pages, and every page once they're signed in. Analytics stays off for them unless they
+ * said yes before, and Cookie settings in the footer still opens the card.
+ */
+const SIGN_IN_PAGES = ["/login", "/signup", "/forgot-password", "/reset-password"];
+const signInPage = (path: string) => SIGN_IN_PAGES.some((p) => path === p || path.startsWith(`${p}/`));
 
 /** Where they came from: a page of ours, trimmed the same way, or just the other site's address. */
 function cleanReferrer(): string | undefined {
@@ -105,13 +112,15 @@ function sendPageView() {
   window.gtag("event", "page_view");
 }
 
-export function Analytics() {
+export function Analytics({ signedIn = false }: { signedIn?: boolean }) {
   const pathname = usePathname();
   const [choice, setChoice] = useState<Choice>(null);
   const [open, setOpen] = useState(false);
   const [ready, setReady] = useState(false);
   const counted = useRef<string | null>(null);
   const card = useRef<HTMLElement>(null);
+  // What had focus when Cookie settings opened the card (the footer button): focus goes back there after the answer.
+  const opener = useRef<HTMLElement | null>(null);
   const [asked, setAsked] = useState(false);
   const id = useId();
 
@@ -125,6 +134,7 @@ export function Analytics() {
     setReady(true);
     // Opened from the footer: keyboard and screen reader users are taken to it.
     const reopen = () => {
+      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setOpen(true);
       setAsked(true);
     };
@@ -133,12 +143,14 @@ export function Analytics() {
   }, []);
 
   useEffect(() => {
-    if (asked && open) card.current?.focus();
+    // The card is fixed in the corner, always in view: the page stays where it is.
+    if (asked && open) card.current?.focus({ preventScroll: true });
   }, [asked, open]);
 
   // While the card is up, the page keeps whatever has keyboard focus clear of it (WCAG 2.4.11): the browser scrolls a
   // focused link or button above the card instead of leaving it underneath. Its old bottom padding comes back on close.
-  const shown = !!GA_ID && ready && open && !unCounted(pathname);
+  // Asked for from Cookie settings, it comes up anywhere; by itself, only for visitors away from the sign-in pages.
+  const shown = !!GA_ID && ready && open && !unCounted(pathname) && (asked || (!signedIn && !signInPage(pathname)));
   useEffect(() => {
     const el = card.current;
     if (!shown || !el) return;
@@ -180,27 +192,40 @@ export function Analytics() {
     if (c === "no") stopGoogle(GA_ID);
     setChoice(c);
     setOpen(false);
+    if (asked && opener.current?.isConnected) opener.current.focus();
+    opener.current = null;
     setAsked(false);
   };
 
   return (
-    // A small note in the bottom-right corner (the user, 2026-12-31: "the cookie banner should be on bottom", "cookie
-    // banner should be bottom left and make it less disruptive", then, once Netlify's badge was gone and the note sat over
-    // the portal's side menu, "move that bottom right"). From 640px it sits in the corner; narrower, it spans the screen
-    // above the pages' sticky action bars. While it shows, the legal pages' Contents button moves up above it
-    // (globals.css, data-cookie-card). Accept and Decline look the same: neither is pushed.
-    <div className="pointer-events-none fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-40 sm:bottom-5 sm:left-auto sm:right-5">
+    // A small, quiet note in the bottom-left corner (the user, 2026-12-31: "The cookie banner should be in the bottom left
+    // of the screen and not be too prominant"; earlier "cookie banner should be bottom left and make it less
+    // disruptive"). It was moved right while it sat over the portal's side menu; it no longer comes up for anyone signed
+    // in, so the corner is free. The same words as before, run together, and two equal buttons: Accept and Decline look
+    // the same, neither is pushed.
+    // Narrower than 640px it spans the screen above the pages' sticky action bars, 16px from each edge like the legal
+    // pages' Contents button (Sentinel's mobile gutter).
+    <div className="pointer-events-none fixed inset-x-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-40 sm:right-auto sm:bottom-4 sm:left-4">
       <section
         ref={card}
         tabIndex={-1}
         aria-labelledby={`${id}-h`}
-        className="pointer-events-auto card w-full rounded-2xl px-4 py-3.5 shadow-soft outline-none focus-visible:outline-3 focus-visible:outline-berry sm:w-[24.5rem]"
+        // Opened from Cookie settings, Escape closes it with the answer unchanged and takes focus back to that button.
+        onKeyDown={(e) => {
+          if (e.key !== "Escape" || !asked) return;
+          e.stopPropagation();
+          setOpen(false);
+          setAsked(false);
+          if (opener.current?.isConnected) opener.current.focus();
+          opener.current = null;
+        }}
+        className="pointer-events-auto w-full rounded-xl border border-line bg-card px-3.5 py-3 shadow-sm outline-none focus-visible:outline-3 focus-visible:outline-berry sm:w-[22rem]"
         data-cookie-card
       >
-        <h2 id={`${id}-h`} className="text-[15px] leading-snug font-semibold text-ink">
-          Can we count your visit?
-        </h2>
-        <p className="mt-0.5 text-small text-ink-2">
+        <p className="text-small text-ink-2">
+          <span id={`${id}-h`} className="font-semibold text-ink">
+            Can we count your visit?
+          </span>{" "}
           Google Analytics cookies, no ads.{" "}
           <a href="/privacy#cookies-and-device-storage" className="link whitespace-nowrap">
             Cookie details
@@ -211,7 +236,7 @@ export function Analytics() {
             Right now: {choice === "yes" ? "accepted" : "declined"}.
           </p>
         )}
-        <div className="mt-3 grid grid-cols-2 gap-2">
+        <div className="mt-2.5 grid grid-cols-2 gap-2">
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => choose("yes")}>
             Accept
           </button>
@@ -231,10 +256,9 @@ export function CookieSettingsButton() {
     <li>
       <button
         type="button"
-        onClick={() => {
-          dispatchEvent(new Event(OPEN_EVENT));
-          scrollTo({ top: 0 });
-        }}
+        // No jump to the top any more: that was for when the card sat under the header (2026-12-30). It opens in the
+        // bottom corner, in view wherever the page is.
+        onClick={() => dispatchEvent(new Event(OPEN_EVENT))}
         className="inline-flex min-h-11 min-w-11 cursor-pointer items-center text-label text-ink-2 hover:text-rose-700"
       >
         Cookie settings

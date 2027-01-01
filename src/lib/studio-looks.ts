@@ -9,6 +9,7 @@ import { FREE_LOOKS, looksWords, renewalQuote, spotHistory, spotsOf } from "@/li
 import { usableCard } from "@/lib/payments";
 import { coversSpotsAndChecks } from "@/lib/legal";
 import type { LookState } from "@/lib/look-status";
+import { CARD_WORKS } from "@/lib/card-sql";
 
 // The artist's looks, as the site's Looks page (studio/looks) lists them and the iPhone app's Looks tab
 // (api/app/studio/looks) does too, in the same words: each look with where it stands, how it's taught and at what price,
@@ -27,7 +28,8 @@ export async function studioLooksOf(userId: string): Promise<StudioLook[]> {
             l.hidden_at, l.unpaid_at, l.sell_tutorial, l.sell_live, l.live_minutes, l.live_price_cents, l.renew_off_until,
             EXISTS (SELECT 1 FROM checklists c WHERE c.kind = 'tutorial' AND c.look_id = l.id AND c.video_file = l.video_file) AS ticked,
             (SELECT k.status FROM look_checks k WHERE k.look_id = l.id AND k.status IN ('pending','waiting','changes')
-              ORDER BY k.created_at DESC LIMIT 1) AS checking
+              ORDER BY k.created_at DESC LIMIT 1) AS checking,
+            NOT EXISTS (SELECT 1 FROM expert_profiles e WHERE e.user_id = l.expert_id AND ${CARD_WORKS("e")}) AS waiting_card
        FROM looks l WHERE l.expert_id = ? AND l.deleted_at IS NULL ORDER BY l.created_at DESC`,
     userId,
   );

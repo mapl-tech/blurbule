@@ -6,7 +6,7 @@ import type { Portal } from "@/lib/portal";
 import type { Side } from "@/lib/sides";
 import { Bell } from "@/components/icons";
 import { MobileMenu } from "@/components/MobileMenu";
-import { currentHref, isBare, PortalBrand, PortalNavBody, PortalTag } from "@/components/PortalNav";
+import { currentHref, useBare, PortalBrand, PortalNavBody, PortalTag } from "@/components/PortalNav";
 
 // The portal's own bars, in place of the website's header (the user, 2026-12-31: "when someone logs into the portal, it
 // feels like a new experience separate from the website"): on a phone a bar in the portal's colours with the Blurbule
@@ -35,8 +35,8 @@ function BellButton({ unread, className }: { unread: number; className: string }
 
 /** The phone's bar, below 1024px: the mark and the portal's tag, the bell, and the portal's menu over the screen. */
 export function PortalPhoneBar({ portal, name, side }: { portal: Portal; name: string; side: Side }) {
-  const pathname = usePathname();
-  if (isBare(pathname)) return null;
+  const bare = useBare();
+  if (bare) return null;
   return (
     <div className="pa-bar">
       <div className="flex min-w-0 items-center gap-2.5">
@@ -61,7 +61,8 @@ export function PortalPhoneBar({ portal, name, side }: { portal: Portal; name: s
 /** The computer's slim bar over the page, from 1024px: where you are, the website, the bell, and your initial (Account). */
 export function PortalTopBar({ portal, name }: { portal: Portal; name: string }) {
   const pathname = usePathname();
-  if (isBare(pathname)) return null;
+  const bare = useBare();
+  if (bare) return null;
   const all = [...portal.main, ...portal.you];
   const here = all.find((l) => l.href === currentHref(all, pathname))?.label;
   return (

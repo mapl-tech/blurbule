@@ -2,11 +2,11 @@ import { cache } from "react";
 import { one } from "@/lib/db";
 import { SIDE_HOME, type Side } from "@/lib/sides";
 import { openedByApp } from "@/lib/auth";
-import { TAX_GIVEN } from "@/lib/card-sql";
+import { LISTED } from "@/lib/card-sql";
 
 /**
  * The two portals: everything a learner or an artist has on the site, in one menu. The side menu shows all of it on a
- * computer (PortalFrame); below 1024px it's a menu in the header (PortalMenu), opened by the person's initial.
+ * computer (PortalFrame); below 1024px it's a menu in the portal's own bar (PortalPhoneBar).
  * The header links to the portal from every other page.
  */
 
@@ -52,6 +52,12 @@ export type Portal = {
 export const LEARNER_PORTAL = "Learner portal";
 export const ARTIST_PORTAL = "Artist portal";
 
+/** Each portal's name and first page: the website's header leads there (SiteHeader). */
+export const PORTAL_DOOR: Record<Side, { title: string; home: string }> = {
+  learner: { title: LEARNER_PORTAL, home: SIDE_HOME.learner },
+  artist: { title: ARTIST_PORTAL, home: SIDE_HOME.artist },
+};
+
 /**
  * Which of someone's notifications belong to a portal (n is the notifications row): a learner's new matches and the
  * sessions they booked, or an artist's videos and the sessions booked with them. Someone on both sides sees each in its
@@ -81,7 +87,7 @@ export const noticeVisibleSql = `((n.kind IN ('payout', 'moderation')
     OR EXISTS (SELECT 1 FROM looks vl WHERE vl.id = n.look_id)
     OR (n.kind = 'new_match' AND EXISTS (SELECT 1 FROM users vu WHERE vu.id = n.expert_id))
     OR (n.kind <> 'new_match' AND EXISTS (SELECT 1 FROM bookings vb JOIN users vu ON vu.id = CASE WHEN vb.expert_id = n.user_id THEN vb.user_id ELSE vb.expert_id END WHERE vb.id = n.booking_id)))
-  AND NOT (n.kind = 'new_match' AND NOT EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = n.expert_id AND he.hidden_at IS NULL AND ${TAX_GIVEN("he")})))`;
+  AND NOT (n.kind = 'new_match' AND NOT EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = n.expert_id AND he.hidden_at IS NULL AND ${LISTED("he")})))`;
 
 export const noticeSideSql = (side: Side) =>
   side === "artist"
@@ -117,8 +123,7 @@ export const getPortal = cache(async (userId: string, side: Side, both = false, 
     ))!;
     return {
       kind: "artist",
-      title: ARTIST_PORTAL,
-      home: "/studio",
+      ...PORTAL_DOOR.artist,
       main: [
         { href: "/studio", label: "Overview", icon: "home" },
         { href: "/studio/looks", label: "Looks", icon: "looks" },
@@ -159,8 +164,7 @@ export const getPortal = cache(async (userId: string, side: Side, both = false, 
   if (staff) you.push({ href: "/admin", label: "Admin", icon: "shield" });
   return {
     kind: "learner",
-    title: LEARNER_PORTAL,
-    home: "/portal",
+    ...PORTAL_DOOR.learner,
     main: [
       { href: "/portal", label: "Overview", icon: "home" },
       { href: "/matches", label: "Matches", icon: "matches" },

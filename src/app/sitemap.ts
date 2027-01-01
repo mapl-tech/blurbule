@@ -10,7 +10,7 @@ import { livePosts } from "@/lib/blog";
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   "use cache";
   cacheLife("hours");
-  const pages: MetadataRoute.Sitemap = ["/", "/start", "/skin-tone", "/for-artists", "/signup", "/about", "/blog", "/faq", "/contact", "/privacy", "/terms"].map((path) => ({
+  const pages: MetadataRoute.Sitemap = ["/", "/start", "/skin-tone", "/for-artists", "/signup", "/about", "/blog", "/faq", "/contact", "/privacy", "/terms", "/community-rules"].map((path) => ({
     url: `${SITE_URL}${path === "/" ? "" : path}`,
     changeFrequency: "monthly",
     priority: path === "/" ? 1 : 0.6,

@@ -6,6 +6,7 @@ import { Heart, PhotoCamera, Shield, Sparkle } from "@/components/icons";
 export const metadata: Metadata = {
   title: "Community rules",
   description: "How we keep Tries kind: what to post, how to comment, and what happens when something’s reported.",
+  alternates: { canonical: "/community-rules" },
 };
 
 // The rules for Tries (lib/tries.ts; the user, 2026-12-30: "adults only", and kind comments). Our team decides on

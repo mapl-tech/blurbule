@@ -1,3 +1,4 @@
+import { PortalIfAsked } from "@/components/PortalFrame";
 import Link from "next/link";
 import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
@@ -235,7 +236,9 @@ async function Book({ params, searchParams }: { params: PageProps<"/experts/[id]
 export default function BookPage(props: PageProps<"/experts/[id]/book">) {
   return (
     <Suspense fallback={<PageSkeleton />}>
-      <Book params={props.params} searchParams={props.searchParams} />
+      <PortalIfAsked searchParams={props.searchParams}>
+        <Book params={props.params} searchParams={props.searchParams} />
+      </PortalIfAsked>
     </Suspense>
   );
 }

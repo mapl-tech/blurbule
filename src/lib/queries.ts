@@ -1,6 +1,8 @@
 import "server-only";
+import { cache } from "react";
 import { BADGE_SQL } from "./badge";
-import { CARD_WORKS, TAX_GIVEN } from "./card-sql";
+import { CARD_WORKS, LISTED, TAX_GIVEN } from "./card-sql";
+import type { ArtistWait } from "./artist-wait";
 import type { LookKind } from "./look-kinds";
 import type { SkinType } from "./skin-types";
 import { all, nowIso, one, parseJson, run } from "./db";
@@ -42,9 +44,10 @@ export type FaceProfileRow = {
  * answers for both (the user, 2026-12-14: "only one picture will be taken whether they have 1 or 2 profiles"): a row
  * for each side, always saved together, each with when that use was agreed to.
  */
-export async function getFaceProfile(userId: string, side: Side) {
+export const getFaceProfile = cache(async (userId: string, side: Side) => {
+  // One read per page for each person and side (React's cache; actions read afresh): a look's page asked three times.
   return await one<FaceProfileRow>("SELECT * FROM face_profiles WHERE user_id = ? AND side = ?", userId, side);
-}
+});
 
 /**
  * Someone adding their second profile agreed to their face photo being used for it too (lib/legal.ts faceShareText):
@@ -226,18 +229,30 @@ const EXPERT_CARD_SQL = `
 
 /**
  * Only artists learners can see: one who missed a session is hidden (bookings.hideArtist) until our team shows them
- * again, and one whose tax information isn't in sells nothing until it is (the user, 2026-12-15: "tutorials stop
- * selling"; live bookings already waited for it), so learners don't find them meanwhile.
+ * again, and one whose tax information isn't in, or whose card doesn't work, sells nothing until it is (the user,
+ * 2026-12-15: "tutorials stop selling"; 2026-12-31: the card goes with the artist, card-sql.LISTED), so learners don't
+ * find them meanwhile.
  */
-const VISIBLE = ` AND e.hidden_at IS NULL AND ${TAX_GIVEN("e")}`;
+const VISIBLE = ` AND e.hidden_at IS NULL AND ${LISTED("e")}`;
 
-/** Whether learners can see an artist and buy from them (VISIBLE): not hidden, and their tax information in. */
+/** Whether learners can see an artist and buy from them (VISIBLE): not hidden, their tax information in, their card working. */
 export const artistShown = async (expertId: string) =>
   !!await one(`SELECT 1 FROM expert_profiles e WHERE e.user_id = ?${VISIBLE}`, expertId);
 
-/** Their tax information isn't in, so learners can't find or buy anything of theirs yet (VISIBLE). */
-export const awaitingTaxInfo = async (expertId: string) =>
-  !await one(`SELECT 1 FROM expert_profiles e WHERE e.user_id = ? AND ${TAX_GIVEN("e")}`, expertId);
+/**
+ * What the artist still has to do before learners can find or buy anything of theirs (VISIBLE; lib/artist-wait.ts): their
+ * tax information, a card that works. Null when both are in.
+ */
+export async function artistWait(expertId: string): Promise<ArtistWait> {
+  const r = await one<{ tax: number; card_ok: number; saved: number }>(
+    `SELECT ${TAX_GIVEN("e")} AS tax, ${CARD_WORKS("e")} AS card_ok, e.card_pm_id IS NOT NULL AS saved FROM expert_profiles e WHERE e.user_id = ?`,
+    expertId,
+  );
+  if (!r) return { tax: true, card: "none" };
+  const tax = !Number(r.tax);
+  const card = Number(r.card_ok) ? null : Number(r.saved) ? "expired" : "none";
+  return tax || card ? { tax, card } : null;
+}
 
 type ExpertRow = Omit<ExpertCard, "specialties"> & { specialties: string; features: string; measurements: string | null };
 
@@ -334,9 +349,14 @@ export async function pickedArtists(learner: FaceProfileForMatch | null, userId:
 
 /** One artist's card: not a hidden one, unless it's for the artist themselves or our team (includeHidden). */
 export async function getExpertCard(expertId: string, { includeHidden = false } = {}): Promise<ExpertCard | undefined> {
-  const r = await one<ExpertRow>(`${EXPERT_CARD_SQL}${includeHidden ? "" : VISIBLE} AND u.id = ?`, expertId);
+  const r = await expertCardRow(expertId, includeHidden);
   return r ? toCard(r) : undefined;
 }
+
+/** The row behind getExpertCard, read once per page for each artist (React's cache; the page and its title both ask). */
+const expertCardRow = cache(async (expertId: string, includeHidden: boolean) =>
+  one<ExpertRow>(`${EXPERT_CARD_SQL}${includeHidden ? "" : VISIBLE} AND u.id = ?`, expertId),
+);
 
 export type Look = {
   id: string;

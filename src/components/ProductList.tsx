@@ -35,7 +35,8 @@ export function ProductRow({ p }: { p: LookProduct }) {
         <p className="text-small leading-snug text-ink">
           <span className="font-semibold">{p.brand}</span> {p.name}
         </p>
-        {p.shade && <p className="text-label text-ink-2">Shade {p.shade}</p>}
+        {/* The shade, or a variation such as a size: on its own, as "Shade" would name a variation wrongly. */}
+        {p.shade && <p className="text-label text-ink-2">{p.shade}</p>}
         {p.verify_status === "verified" && (
           <p className="mt-1 flex items-center gap-1 text-label font-semibold text-sage">
             <CheckCircle className="size-4 shrink-0" />

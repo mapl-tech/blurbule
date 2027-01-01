@@ -26,7 +26,7 @@ import {
 } from "./booking-rules";
 import { cardTotal, formatUsd, withCardFee } from "./money";
 import { taxIn } from "./sales-tax";
-import { TAX_GIVEN } from "./card-sql";
+import { LISTED } from "./card-sql";
 import { aPercent } from "./text";
 import { formatInZone } from "./zones";
 import { orderNumber } from "./order-number";
@@ -90,13 +90,14 @@ export async function sendPush(userId: string, message: { title: string; body: s
  */
 export async function notifyNewMatch(expertId: string) {
   const expertFace = await getFaceProfile(expertId, "artist");
-  const artist = await one<{ name: string; hidden_at: string | null; tax_ok: number }>(
-    `SELECT u.display_name AS name, p.hidden_at, ${TAX_GIVEN("p")} AS tax_ok FROM users u LEFT JOIN expert_profiles p ON p.user_id = u.id WHERE u.id = ?`,
+  const artist = await one<{ name: string; hidden_at: string | null; listed: number }>(
+    `SELECT u.display_name AS name, p.hidden_at, ${LISTED("p")} AS listed FROM users u LEFT JOIN expert_profiles p ON p.user_id = u.id WHERE u.id = ?`,
     expertId,
   );
   // A hidden artist (bookings.hideArtist) isn't anyone's match until our team shows them again, and one whose tax
-  // information isn't in yet until it is (queries.VISIBLE; saveTaxDetails tells their matches then).
-  if (!expertFace || !artist || artist.hidden_at || !artist.tax_ok) return;
+  // information isn't in yet, or whose card doesn't work, until it is (queries.VISIBLE; saveTaxDetails and
+  // artist-card.saveCard tell their matches then).
+  if (!expertFace || !artist || artist.hidden_at || !Number(artist.listed)) return;
   const expert = toMatchProfile(expertFace);
   const learners = await all<FaceProfileRow>(
     // Every learner's face but the artist's own: someone who learns and teaches is never their own match.

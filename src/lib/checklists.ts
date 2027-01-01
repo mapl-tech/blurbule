@@ -1,5 +1,5 @@
 import "server-only";
-import { all, one, run, newId, nowIso, parseJson } from "./db";
+import { all, one, run, newId, nowIso, parseJson, tx } from "./db";
 import {
   CHECKLIST_NOTE_MAX,
   CHECKLIST_VERSION,
@@ -49,17 +49,50 @@ export async function tutorialChecked(lookId: string, videoFile: string | null |
 /** A look on sale, or off sale until it's fixed, takes a new video only once it's ticked off, before the upload. */
 export const tickBeforeUpload = (look: { status: string; held_at: string | null }) => look.status === "published" || !!look.held_at;
 
-/** Ticks off the look's video as it is now (to publish it, or for a look on sale since before checklists began). */
+/** A video job still making a look's new video ready (video-jobs.ts videoJobState shows the same ones as processing). */
+const PROCESSING = new Set(["queued", "running", "encoded"]);
+
+/**
+ * A draft's new video while it's made ready: the upload it came from, and whether it's ticked off yet (tickTutorial). Null
+ * when none is being made ready.
+ */
+export async function processingVideoTicked(lookId: string): Promise<boolean | null> {
+  const job = await one<{ status: string; source_file: string | null }>(
+    "SELECT status, source_file FROM video_jobs WHERE look_id = ? ORDER BY created_at DESC, seq DESC LIMIT 1",
+    lookId,
+  );
+  return job && PROCESSING.has(job.status) && job.source_file ? await tutorialChecked(lookId, job.source_file) : null;
+}
+
+/**
+ * Ticks off the look's video as it is now (to publish it, or for a look on sale since before checklists began). A draft's
+ * new video can be ticked off while it's made ready (the user, 2027-01-01: the checklist comes up in step 3, where the
+ * video goes up, before step 4): the tick names the upload, and goes with the video once it's ready (bindUploadTick).
+ */
 export async function tickTutorial(lookId: string, artistId: string, ticked: string[]): Promise<Result> {
-  const look = await one<{ expert_id: string; video_file: string | null; kind: string | null }>("SELECT expert_id, video_file, kind FROM looks WHERE id = ?", lookId);
-  if (!look || look.expert_id !== artistId) return { error: "That look isn’t yours." };
-  if (!look.video_file) return { error: "Upload your video first." };
   const set = new Set(ticked);
-  if (TUTORIAL_CHECKLIST.some((i) => !set.has(i.id))) return { error: "Tick every item: each one has to be true of your video." };
-  if (!await tutorialChecked(lookId, look.video_file)) {
-    await insert({ kind: "tutorial", userId: artistId, lookId, videoFile: look.video_file, items: asShown(tutorialChecklist(look.kind), set) });
-  }
-  return { ok: true };
+  return await tx(async () => {
+    // The look's latest video job first, locked: a video made ready meanwhile (video-jobs.ts finish) waits for this tick,
+    // or this tick for it, so the tick always ends up with the video it was for.
+    const job = await one<{ status: string; source_file: string | null }>(
+      "SELECT status, source_file FROM video_jobs WHERE look_id = ? ORDER BY created_at DESC, seq DESC LIMIT 1 FOR UPDATE",
+      lookId,
+    );
+    const look = await one<{ expert_id: string; video_file: string | null; kind: string | null; status: string; held_at: string | null }>(
+      "SELECT expert_id, video_file, kind, status, held_at FROM looks WHERE id = ?",
+      lookId,
+    );
+    if (!look || look.expert_id !== artistId) return { error: "That look isn’t yours." };
+    // A look on sale, or off sale until it's fixed, ticks a new video before its upload instead (tickForUpload).
+    const upload = job && PROCESSING.has(job.status) && !tickBeforeUpload(look) ? job.source_file : null;
+    const video = upload ?? look.video_file;
+    if (!video) return { error: "Upload your video first." };
+    if (TUTORIAL_CHECKLIST.some((i) => !set.has(i.id))) return { error: "Tick every item: each one has to be true of your video." };
+    if (!await tutorialChecked(lookId, video)) {
+      await insert({ kind: "tutorial", userId: artistId, lookId, videoFile: video, items: asShown(tutorialChecklist(look.kind), set) });
+    }
+    return { ok: true } as const;
+  });
 }
 
 /** How long a tick made before an upload lasts, so an upload that stopped can be carried on without ticking again. */
@@ -83,8 +116,12 @@ export async function tickForUpload(lookId: string, artistId: string, ticked: st
   return { ok: true };
 }
 
-/** A look's new video is ready (video-jobs.ts): the tick made before its upload goes with it. */
-export async function bindUploadTick(lookId: string, videoFile: string, uploadedBy: string) {
+/**
+ * A look's new video is ready (video-jobs.ts): the tick made before its upload goes with it (a look on sale), and so does
+ * one made while it was being made ready (a draft's, tickTutorial), which named its upload (`upload`).
+ */
+export async function bindUploadTick(lookId: string, videoFile: string, uploadedBy: string, upload?: string | null) {
+  if (upload) await run("UPDATE checklists SET video_file = ? WHERE kind = 'tutorial' AND look_id = ? AND video_file = ?", videoFile, lookId, upload);
   await run(
     `UPDATE checklists SET video_file = ? WHERE id = (
        SELECT id FROM checklists WHERE kind = 'tutorial' AND look_id = ? AND video_file IS NULL AND created_at <= ? ORDER BY created_at DESC LIMIT 1)`,

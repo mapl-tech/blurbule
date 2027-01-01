@@ -9,6 +9,7 @@ export const metadata: Metadata = {
   title: "Questions and answers",
   description:
     "How Blurbule matches you with makeup artists, what happens to your face photo, and how tutorials, live sessions, prices and payouts work.",
+  alternates: { canonical: "/faq" },
 };
 
 // The answers as search engines read them: plain text, every question on the page.

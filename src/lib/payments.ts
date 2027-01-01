@@ -10,7 +10,7 @@ import { timeUp } from "./job-runs";
 import { claimReminder, forgetUnsent } from "./reminders";
 import { keepArtistTaxNumber, sellerTax } from "./tax";
 import { artistCardCharge, artistChargeTax, artistFeeTax, artistTaxInRefund, chargesGstHst, chargesProvincialTax, learnerTax, ptaxInRefund, taxInKept, taxInRefund, taxLabel, type TaxPlace } from "./sales-tax";
-import { TAX_GIVEN } from "./card-sql";
+import { LISTED } from "./card-sql";
 import { coversSpotsAndChecks } from "./legal";
 
 // ---------------------------------------------------------------------------------------------
@@ -1086,14 +1086,14 @@ export async function ownsTutorial(p: Pick<Payment, "id" | "kind" | "user_id" | 
 /**
  * SQL, true for a look (aliased l) whose tutorial is on sale: published, sold as a tutorial with its video, not taken
  * down, held or hidden by our team, and its artist neither hidden, suspended nor gone, with their tax information in
- * (the user, 2026-12-15: without it, "tutorials stop selling"). A tutorial paid for once it no longer is goes back to
+ * (the user, 2026-12-15: without it, "tutorials stop selling") and a card that works (2026-12-31, card-sql.LISTED). A tutorial paid for once it no longer is goes back to
  * the card (markPaid).
  */
 export const TUTORIAL_ON_SALE_SQL = `(l.status = 'published' AND l.sell_tutorial = 1 AND l.video_file IS NOT NULL AND l.removed_at IS NULL
   AND l.held_at IS NULL AND l.hidden_at IS NULL AND l.left_at IS NULL AND l.deleted_at IS NULL
   AND EXISTS (SELECT 1 FROM expert_profiles se JOIN users su ON su.id = se.user_id
     WHERE se.user_id = l.expert_id AND se.hidden_at IS NULL AND se.left_at IS NULL AND su.suspended_at IS NULL AND su.deleted_at IS NULL
-      AND ${TAX_GIVEN("se")}))`;
+      AND ${LISTED("se")}))`;
 
 /**
  * The reasons a card payment goes back as soon as it lands (giveBackPaid), as its refund records them: a tutorial they

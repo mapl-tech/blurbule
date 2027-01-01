@@ -1,6 +1,6 @@
 import "server-only";
 import type { User } from "@/lib/auth";
-import { TAX_GIVEN } from "@/lib/card-sql";
+import { LISTED } from "@/lib/card-sql";
 import { all, one, run, nowIso } from "@/lib/db";
 import { mediaUrl } from "@/lib/media";
 import { FEE_TAX_PROVINCE_SQL, FEE_TAX_SQL, SAID_NOT_FREE_SQL, bookingNoticeText, lookNoticeText, type BookingNotice, type LookNotice } from "@/lib/notifications";
@@ -132,7 +132,7 @@ export async function listNotices(user: Pick<User, "id" | "learns" | "teaches" |
             -- No photo of an artist who's hidden (bookings.hideArtist) or whose tax information isn't in: learners can't open
             -- their looks' photos (files.canAccessFile).
             CASE WHEN (n.kind = 'new_match' OR b.expert_id = u.id)
-                  AND EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = u.id AND he.hidden_at IS NULL AND ${TAX_GIVEN("he")}) THEN
+                  AND EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = u.id AND he.hidden_at IS NULL AND ${LISTED("he")}) THEN
               (SELECT l.photo_front FROM looks l WHERE l.expert_id = u.id AND l.status = 'published' ORDER BY ${VERIFIED_FIRST} LIMIT 1)
             END AS photo,
             n.look_id, lk.title AS look_title, lk.photo_front AS look_photo, lk.review_note, n.title, n.body, n.path,
@@ -188,7 +188,16 @@ export function noNoticesText(user: Pick<User, "learns" | "teaches">, side: Side
       : "No pings yet. When a new artist matches you, or an artist answers your session request, you’ll hear about it here.";
 }
 
+/**
+ * "$26.69 is ready to send you", sent each week while an artist's money waits on their payout details (lib/payment-issues.ts):
+ * listed by its amount alone, since what's missing is said once, at the top of Notifications (lib/payout-waiting.ts; the
+ * user, 2027-01-01: "shouldnt be repetitive like that… individual notifications should be much shorter"). Older ones
+ * shorten too, whatever words they were stored with; its email and push keep the whole of it, as each stands alone.
+ */
+const READY_TO_SEND = /^\$[\d,]+(?:\.\d{2})? is ready to send you$/;
+
 function words(r: Row, timezone: string): { strong: string; text: string } {
+  if (r.kind === "payout" && READY_TO_SEND.test(r.title ?? "")) return { strong: `${r.title}.`, text: "" };
   if (hasOwnWords(r)) return { strong: `${r.title}.`, text: ` ${r.body}` };
   if (r.kind === "new_match") return { strong: r.name, text: ` is a new Blurbule match: ${r.score}% with your features.` };
   if (isLookNotice(r)) {

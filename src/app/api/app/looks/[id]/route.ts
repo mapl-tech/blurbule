@@ -2,7 +2,7 @@ import { appJson, appUser } from "@/lib/app-auth";
 import { canSeeLookPage } from "@/lib/face-gate";
 import { one, run, nowIso, parseJson } from "@/lib/db";
 import { PAUSED_SQL } from "@/lib/card-sql";
-import { artistShown, awaitingTaxInfo, getFaceProfile, getLook, getProducts, hasPurchased, lookStats, toMatchProfile } from "@/lib/queries";
+import { artistShown, artistWait, getFaceProfile, getLook, getProducts, hasPurchased, lookStats, toMatchProfile } from "@/lib/queries";
 import { knownUndertone, lidPhrase, matchScore, shadesName, toShades, type PartialFeatureSet } from "@/lib/face";
 import { mediaUrl } from "@/lib/media";
 import { aPercent, cap } from "@/lib/text";
@@ -24,6 +24,8 @@ import { lookCoverage, isFullLook } from "@/lib/look-kinds";
 import { lengthShort, lengthWords } from "@/lib/booking-rules";
 import { changedSince, getSnapshot, tutorialFor } from "@/lib/snapshots";
 import { appFees } from "@/lib/app-studio";
+import { showsCard } from "@/lib/studio-overview";
+import { waitCta, waitHref, waitThey, waitYou } from "@/lib/artist-wait";
 
 // A look's page in the iPhone app: what the site's /looks/[id] shows (app/looks/[id]/page.tsx), in the same order and
 // words. Two differences, both the user's (2026-12-22): a tutorial is bought in the app through Apple, at the app's own
@@ -76,7 +78,9 @@ export async function GET(req: Request, ctx: RouteContext<"/api/app/looks/[id]">
   const isOwner = look.expert_id === viewer.id;
   const owned = await hasPurchased(viewer.id, look.id);
   const hidden = !(await artistShown(look.expert_id));
-  const noTax = look.status === "published" && (await awaitingTaxInfo(look.expert_id));
+  // Published while its artist's tax information or card isn't in: learners can't find or buy it yet (lib/artist-wait.ts).
+  const wait = look.status === "published" ? await artistWait(look.expert_id) : null;
+  const unlisted = !!wait;
   const staff = viewer.role === "admin";
   if ((look.deleted_at && !owned && !staff) || ((look.status !== "published" || hidden) && !isOwner && !owned && !staff)) return gone();
   if (!(await canSeeLookPage(viewer, look)))
@@ -171,12 +175,17 @@ export async function GET(req: Request, ctx: RouteContext<"/api/app/looks/[id]">
         text: stats.buyers > 0 ? "Only you, our team and learners who bought it can see this look until you publish it." : "Only you can see this look until you publish it.",
       };
     else status = { label: "Not published", text: "Only the artist and learners who bought it can see this look." };
-  } else if (noTax && (isOwner || staff || owned)) {
+  } else if (wait && (isOwner || staff || owned)) {
+    // The card only where the card on file may be shown (studio-overview.showsCard), as the site's Looks page: elsewhere,
+    // that it isn't on sale yet, without why.
+    const cardShown = !wait.card || showsCard(appFees(req));
     status = isOwner
-      ? { label: "Not on sale yet", text: "Learners can’t find or buy this look until you add your tax information.", link: { label: "Add it now", path: "/studio/payouts?tab=tax" } }
+      ? cardShown
+        ? { label: wait.card ? "Waiting for your card" : "Not on sale yet", text: `Learners can’t find or buy this look until you ${waitYou(wait)}.`, link: { label: waitCta(wait), path: waitHref(wait) } }
+        : { label: "Not on sale yet", text: "Learners can’t find or buy this look yet." }
       : owned
         ? { label: "Off sale for now", text: KEEP }
-        : { label: "Off sale", text: "Learners can’t find or buy this look until its artist adds their tax information." };
+        : { label: "Off sale", text: `Learners can’t find or buy this look until its artist ${waitThey(wait)}.` };
   } else if (!tutorialShown && !live && !hidden) {
     status = isOwner
       ? { label: "No live sessions", text: "Learners can’t book this look right now.", link: { label: "Check your live sessions", path: "/studio/live" } }
@@ -371,11 +380,11 @@ export async function GET(req: Request, ctx: RouteContext<"/api/app/looks/[id]">
     // The look's Share (the user, 2026-12-31), as the site's: only on a look anyone may open (published, not deleted, its
     // artist on show with their tax information in). Its link opens with the site's "A friend shared this look" welcome.
     share:
-      look.status === "published" && !look.deleted_at && !hidden && !noTax
+      look.status === "published" && !look.deleted_at && !hidden && !unlisted
         ? { path: `/looks/${look.id}?shared=1`, title: look.title, text: `${look.title} by ${first} on Blurbule` }
         : null,
     // Tries (lib/tries.ts; the user, 2026-12-30): on a look anyone may open, as the site's page. The app's own screens
     // load them (api/app/looks/<id>/tries), with the site's report, block and word rules.
-    tries: look.status === "published" && !look.deleted_at && !hidden && !noTax,
+    tries: look.status === "published" && !look.deleted_at && !hidden && !unlisted,
   });
 }

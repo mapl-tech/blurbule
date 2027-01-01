@@ -6,7 +6,7 @@ import type { User } from "./auth";
 import { deleteObject, deletePrefix, putObject } from "./storage";
 import { SPEECH, folderOf, isPlaylist, variantsPrefix } from "./storage-keys";
 import { mediaUrl } from "./media";
-import { PAUSED_SQL, TAX_GIVEN } from "./card-sql";
+import { LISTED, PAUSED_SQL } from "./card-sql";
 import { canSeeTryPhoto } from "./try-access";
 
 export type FileKind = "bare_photo" | "look_photo" | "video" | "recording" | "try_photo";
@@ -181,7 +181,7 @@ export async function canAccessFile(file: StoredFile, viewer: User | null): Prom
         // since replaced stays for the learners who paid for the look as it was (lib/snapshots.ts).
         `SELECT 1 FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id
           WHERE ? IN (l.photo_before, l.photo_front, l.photo_left, l.photo_right)
-            AND ((l.status = 'published' AND e.hidden_at IS NULL AND ${TAX_GIVEN("e")}) OR EXISTS (SELECT 1 FROM purchases p WHERE p.look_id = l.id AND p.user_id = ?))
+            AND ((l.status = 'published' AND e.hidden_at IS NULL AND ${LISTED("e")}) OR EXISTS (SELECT 1 FROM purchases p WHERE p.look_id = l.id AND p.user_id = ?))
          UNION ALL
          SELECT 1 FROM look_snapshots s JOIN payments pay ON pay.snapshot_id = s.id
           WHERE ? IN (s.photo_before, s.photo_front) AND pay.user_id = ? AND pay.status IN ('paid','authorized','released','refunded')

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import Image from "next/image";
 import { TONE_FACES } from "@/lib/tone-faces";
@@ -210,8 +211,20 @@ function Checks({ items }: { items: string[] }) {
   );
 }
 
-/** Who Blurbule is and its own social accounts, for search engines. */
-const ORGANIZATION = JSON.stringify({ "@context": "https://schema.org", ...organizationLd(SITE_URL) }).replace(/</g, "\\u003c");
+/** The home page's one address, whatever is added to it (search engines, and assistants that cite pages). */
+export const metadata: Metadata = { alternates: { canonical: "/" } };
+
+/**
+ * For search engines: the site (its name, as Google shows it in results) and who Blurbule is, with its own social
+ * accounts.
+ */
+const ORGANIZATION = JSON.stringify({
+  "@context": "https://schema.org",
+  "@graph": [
+    { "@type": "WebSite", "@id": `${SITE_URL}/#website`, name: "Blurbule", url: `${SITE_URL}/`, publisher: { "@id": `${SITE_URL}/#organization` } },
+    organizationLd(SITE_URL),
+  ],
+}).replace(/</g, "\\u003c");
 
 export default function Home() {
   return (

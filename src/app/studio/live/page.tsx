@@ -81,7 +81,19 @@ async function Live() {
           {LIVE_RULES.map(([when, then]) => (
             <div key={when} className="grid gap-1 py-4 sm:grid-cols-[13rem_1fr] sm:gap-8">
               <dt className="font-semibold text-ink">{when}</dt>
-              <dd className="text-ink-2">{then}</dd>
+              <dd className="text-ink-2">
+                {typeof then === "string" ? (
+                  then
+                ) : (
+                  <ul className="grid gap-2">
+                    {then.map((part) => (
+                      <li key={part.label}>
+                        <strong className="font-semibold text-ink">{part.label}:</strong> {part.text}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </dd>
             </div>
           ))}
         </dl>

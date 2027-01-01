@@ -101,22 +101,29 @@ const reasons = Object.entries(TRY_REPORT_REASONS).map(([value, label]) => ({ va
 
 /** A look's Tries for the app, as `viewer` may see them, or null when the look shows none. */
 export async function appLookTries(lookId: string, viewer: User) {
-  const look = await one<{ id: string; expert_id: string; title: string; artist: string }>(
-    "SELECT l.id, l.expert_id, l.title, COALESCE(u.display_name, '') AS artist FROM looks l JOIN users u ON u.id = l.expert_id WHERE l.id = ?",
-    lookId,
-  );
-  if (!look || !(await lookTakesTries(look.id))) return null;
-  const { tries, total } = await lookTries(look, viewer);
+  // The look and whether it shows Tries are asked at once (a missing look shows none either way).
+  const [look, takes] = await Promise.all([
+    one<{ id: string; expert_id: string; title: string; artist: string }>(
+      "SELECT l.id, l.expert_id, l.title, COALESCE(u.display_name, '') AS artist FROM looks l JOIN users u ON u.id = l.expert_id WHERE l.id = ?",
+      lookId,
+    ),
+    lookTakesTries(lookId),
+  ]);
+  if (!look || !takes) return null;
+  // The Tries and whether the viewer may post one, side by side.
+  const [{ tries, total }, posting] = await Promise.all([
+    lookTries(look, viewer),
+    canPostTry(viewer, look).then(async (may) => {
+      const full = may && (await myTryCount(viewer.id, look.id)) >= TRIES_PER_LOOK;
+      return { canPost: may && !full, full };
+    }),
+  ]);
   const isArtist = viewer.id === look.expert_id;
   return {
     look: { id: look.id, title: look.title, artist: look.artist },
     // At most TRIES_PER_LOOK of theirs on one look: canPost goes false and `full` says why (older app builds just lose
     // the button; the server refuses a fourth either way).
-    ...(await (async () => {
-      const may = await canPostTry(viewer, look);
-      const full = may && (await myTryCount(viewer.id, look.id)) >= TRIES_PER_LOOK;
-      return { canPost: may && !full, full };
-    })()),
+    ...posting,
     isArtist,
     staff: viewer.role === "admin",
     shown: TRIES_SHOWN,

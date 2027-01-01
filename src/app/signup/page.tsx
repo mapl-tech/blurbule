@@ -16,7 +16,7 @@ import { continueWith } from "@/lib/sign-in-words";
 import { Check } from "@/components/icons";
 import { SignedInPanel } from "@/components/SignedInPanel";
 
-export const metadata = { title: "Create your account" };
+export const metadata = { title: "Create your account", alternates: { canonical: "/signup" } };
 
 /**
  * The form is for guests: someone logged in goes on to ?next (a path on this site) or gets the way to their portal,

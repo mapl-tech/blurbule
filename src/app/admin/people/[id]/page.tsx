@@ -571,10 +571,10 @@ async function ArtistFile({ p, tz, onSide }: { p: Person; tz: string; onSide: bo
                     : `${account.method === "wise" ? "Wise account" : "US bank account"} ending ${account.account_last4}`,
               ],
               ["Tax information", tax ? taxWords(tax, tz) : "Not given yet: payouts and new live bookings wait for it"],
-              // Expired, new bookings and publishing pause until a new card is saved (the user, 2026-12-15).
+              // Expired or none: learners can’t see them until a card that works is saved (the user, 2026-12-15, 2026-12-31).
               ["Card on file", pr.card_last4
-                ? `${pr.card_brand ?? "Card"} ending ${pr.card_last4}${pr.card_exp ? `, expires ${pr.card_exp}` : ""}${cardExpiry(pr.card_exp) === "expired" ? ". Expired: new bookings and publishing are paused" : ""}`
-                : "None saved, so they can’t publish looks or be booked"],
+                ? `${pr.card_brand ?? "Card"} ending ${pr.card_last4}${pr.card_exp ? `, expires ${pr.card_exp}` : ""}${cardExpiry(pr.card_exp) === "expired" ? ". Expired: hidden from learners" : ""}`
+                : "None saved, so learners can’t see them or book them"],
               [
                 "Look spots",
                 `${looksWords(spots.looks)} counted, ${FREE_LOOKS} free` +

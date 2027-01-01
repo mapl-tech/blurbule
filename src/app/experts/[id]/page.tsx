@@ -1,10 +1,12 @@
+import { PortalIfAsked } from "@/components/PortalFrame";
 import Link from "next/link";
+import { waitCta, waitHref, waitThey, waitYou } from "@/lib/artist-wait";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { getCurrentUser, openedByApp } from "@/lib/auth";
 import { canSeeArtistPage } from "@/lib/face-gate";
 import { all, one } from "@/lib/db";
-import { awaitingTaxInfo, favoriteLooks, getExpertCard, getFaceProfile, toMatchProfile, VERIFIED_FIRST, type Look } from "@/lib/queries";
+import { artistWait, favoriteLooks, getExpertCard, getFaceProfile, toMatchProfile, VERIFIED_FIRST, type Look } from "@/lib/queries";
 import { BADGE_SQL } from "@/lib/badge";
 import { stepsShownSql } from "@/lib/snapshots";
 import { compareFeatures, matchScore, type FeatureComparison } from "@/lib/face";
@@ -67,10 +69,11 @@ async function ExpertProfile({ params, searchParams }: { params: PageProps<"/exp
   const back = BACK[typeof from === "string" && Object.hasOwn(BACK, from) ? (from as keyof typeof BACK) : "matches"];
   const first = expert.name;
   // Seen only by the artist and our team until their tax information is in (the user, 2026-12-15: "tutorials stop
-  // selling"; others don't find the page, queries.VISIBLE).
-  const noTax = !expert.hidden_at && (await awaitingTaxInfo(id));
-  // Shared only while anyone may open the page: on show, with tax information in, and not in the iPhone app's pages.
-  const shareable = !expert.hidden_at && !noTax && !(viewer && (await openedByApp()));
+  // selling") and their card works (2026-12-31; lib/artist-wait.ts); others don't find the page (queries.VISIBLE).
+  const wait = expert.hidden_at ? null : await artistWait(id);
+  const unlisted = !!wait;
+  // Shared only while anyone may open the page: on show, with tax information and card in, and not in the iPhone app's pages.
+  const shareable = !expert.hidden_at && !unlisted && !(viewer && (await openedByApp()));
 
   const learnerFace = viewer?.learns && !self ? await getFaceProfile(viewer.id, "learner") : undefined;
   // The artist on their own page sees it as learners do, matched with a made-up learner (the user, 2026-12-17): worked
@@ -249,19 +252,19 @@ async function ExpertProfile({ params, searchParams }: { params: PageProps<"/exp
 
           {matchCard && <div className="lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-start">{matchCard}</div>}
 
-          {(expert.hidden_at || noTax || expert.bio) && (
+          {(expert.hidden_at || unlisted || expert.bio) && (
             <div className="flex flex-col gap-6 lg:col-start-1 lg:row-start-2 lg:self-end">
-              {noTax && (
+              {wait && (
                 <p className="notice notice-warn">
                   {self ? (
                     <>
-                      Learners can’t see this page or buy your tutorials until you add your tax information.{" "}
-                      <Link href="/studio/payouts?tab=tax" className="link font-semibold">
-                        Add it now
+                      Learners can’t see this page or buy your tutorials until you {waitYou(wait)}.{" "}
+                      <Link href={waitHref(wait)} className="link font-semibold">
+                        {waitCta(wait)}
                       </Link>
                     </>
                   ) : (
-                    "Hidden from learners until this artist adds their tax information."
+                    `Hidden from learners until this artist ${waitThey(wait)}.`
                   )}
                 </p>
               )}
@@ -608,7 +611,9 @@ const BACK = {
 export default function ExpertPage(props: PageProps<"/experts/[id]">) {
   return (
     <Suspense fallback={<PageSkeleton />}>
-      <ExpertProfile params={props.params} searchParams={props.searchParams} />
+      <PortalIfAsked searchParams={props.searchParams}>
+        <ExpertProfile params={props.params} searchParams={props.searchParams} />
+      </PortalIfAsked>
     </Suspense>
   );
 }

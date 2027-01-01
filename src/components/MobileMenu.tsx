@@ -6,10 +6,10 @@ import { useEffect, useRef, type ReactNode } from "react";
 /**
  * A phone menu in the header: a disclosure that closes on navigation, when one of its links is used, on Escape (focus
  * returns to the button), on a tap outside and when keyboard focus moves out of it. The site's menu shows three lines and is named "Menu"; a member's portal
- * menu shows `face` (PortalFace: the portal's letter in a rounded square) and is named `name`. One is open at a time. Its list is placed against the right
+ * menu (PortalPhoneBar) is named `name` and has its own look (`buttonClass`). One is open at a time. Its list is placed against the right
  * end of the header's row (the element around the buttons is the positioned one), so it's never cut off at the left.
  */
-export function MobileMenu({ children, face, name, buttonClass }: { children: ReactNode; face?: ReactNode; name?: ReactNode; /** The button's look, in place of the header's (the portal's own bar). */ buttonClass?: string }) {
+export function MobileMenu({ children, name, buttonClass }: { children: ReactNode; name?: ReactNode; /** The button's look, in place of the header's (the portal's own bar). */ buttonClass?: string }) {
   const ref = useRef<HTMLDetailsElement>(null);
   const pathname = usePathname();
 
@@ -66,21 +66,13 @@ export function MobileMenu({ children, face, name, buttonClass }: { children: Re
   return (
     <details ref={ref} data-header-menu className="group">
       <summary
-        // With a face (the portal's letter in its square) the face is the whole button, its corners rounded as the
-        // square's so the focus ring follows it: the ring and the white disc are for the cross only.
-        className={buttonClass ?? `flex size-11 cursor-pointer list-none items-center justify-center rounded-full border text-ink [&::-webkit-details-marker]:hidden ${face ? "rounded-[13px] border-transparent group-open:rounded-full group-open:border-line-strong group-open:bg-card" : "border-line-strong bg-card"}`}
+        className={buttonClass ?? "flex size-11 cursor-pointer list-none items-center justify-center rounded-full border border-line-strong bg-card text-ink [&::-webkit-details-marker]:hidden"}
         aria-label={name ? undefined : "Menu"}
       >
         {name && <span className="sr-only">{name}</span>}
-        {face ? (
-          <span aria-hidden className="flex group-open:hidden">
-            {face}
-          </span>
-        ) : (
-          <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden className="group-open:hidden">
-            <path d="M3 6h14M3 10h14M3 14h9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-          </svg>
-        )}
+        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden className="group-open:hidden">
+          <path d="M3 6h14M3 10h14M3 14h9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden className="hidden group-open:block">
           <path d="M5 5l10 10M15 5L5 15" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
         </svg>

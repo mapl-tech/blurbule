@@ -9,6 +9,7 @@ import { isCurrentTaxForm, taxProfile } from "./tax";
 import { claimReminder, forgetUnsent } from "./reminders";
 import { timeUp } from "./job-runs";
 import { CARD_CHARGED } from "./card-words";
+import { CARD_WORKS } from "./card-sql";
 
 // ---------------------------------------------------------------------------------------------
 // When an artist's payment details need them (the user, 2026-12-12: "once an account needs verification or is not valid
@@ -74,7 +75,12 @@ async function declinedSince(expertId: string, savedAt: string | null) {
   return last?.provider_ref === "card-on-file-declined";
 }
 
-/** Whether they sell anything: a published look, or live sessions turned on. A card is needed for both. */
+/** How many of their looks are published (learners see them once their card works, card-sql.LISTED). */
+export async function publishedLooks(expertId: string) {
+  return Number((await one<{ n: number }>("SELECT COUNT(*) AS n FROM looks WHERE expert_id = ? AND status = 'published' AND deleted_at IS NULL", expertId))?.n ?? 0);
+}
+
+/** Whether they sell anything: a published look, or live sessions turned on. Learners see either once their card works. */
 const selling = async (expertId: string) =>
   !!await one(
     `SELECT 1 FROM expert_profiles e WHERE e.user_id = ? AND (e.live_enabled = 1
@@ -210,7 +216,7 @@ export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
         about: "card",
         urgent: true,
         title: "Your card has expired",
-        body: `Save a new card in place of your ${name}. Until you do, learners can’t book new live sessions with you and you can’t publish looks. Sessions already booked and tutorials already sold aren’t affected.`,
+        body: `Save a new card in place of your ${name}. Until you do, learners can’t see you or your looks, or book live sessions with you. Sessions already booked and tutorials already sold aren’t affected.`,
         href: CARD_HREF,
         cta: "Save a new card",
       });
@@ -230,23 +236,80 @@ export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
         about: "card",
         urgent: false,
         title: "Your card expires this month",
-        body: `Your ${name} works until the end of ${expiryWords(card.card_exp!)}. Save your new card before then, or new bookings and publishing pause until you do.`,
+        body: `Your ${name} works until the end of ${expiryWords(card.card_exp!)}. Save your new card before then, or learners can’t see you or your looks until you do.`,
         href: CARD_HREF,
         cta: "Save a new card",
       });
     }
   } else if (await selling(expertId)) {
-    out.push({
-      key: "no-card",
-      about: "card",
-      urgent: true,
-      title: "Add a card on file",
-      body: `${CARD_CHARGED} Until you add one, learners can’t book new live sessions with you and you can’t publish looks.`,
-      href: CARD_HREF,
-      cta: "Add a card",
-    });
+    // Published without a card, their looks wait for it (the user, 2026-12-31: "the card is associated with the artist not
+    // the look"; card-sql.LISTED): said first, as it's why learners can't see them.
+    const waiting = await publishedLooks(expertId);
+    out.push(
+      waiting
+        ? {
+            key: "no-card",
+            about: "card",
+            urgent: true,
+            title: waiting === 1 ? "Learners can’t see your look yet" : "Learners can’t see your looks yet",
+            body: `Save a card and ${waiting === 1 ? "it goes" : `all ${waiting} go`} live straight away. ${CARD_CHARGED}`,
+            href: CARD_HREF,
+            cta: "Save a card",
+          }
+        : {
+            key: "no-card",
+            about: "card",
+            urgent: true,
+            title: "Add a card on file",
+            body: `${CARD_CHARGED} Until you add one, learners can’t see you or book live sessions with you.`,
+            href: CARD_HREF,
+            cta: "Add a card",
+          },
+    );
   }
   return out;
+}
+
+/**
+ * Reminders to save a card while published looks wait for one (the user, 2026-12-31: "should we allow artists to publish
+ * a look without saving card … and they get reminders to that effect", then "yes build it, and hide them when the card
+ * expires"): 1, 3 and 7 days after the wait began (expert_profiles.card_wait_since), then no more. Only the latest one
+ * due goes, so a run that was missed never sends two at once. A card that has just expired had its own email that day
+ * (checkPaymentDetails), so its wait starts at the 3-day one. Kept as evidence (reminders), as every reminder is.
+ */
+const CARD_WAIT_DAYS = [1, 3, 7];
+const WAITING_LOOKS = `EXISTS (SELECT 1 FROM looks wl WHERE wl.expert_id = e.user_id AND wl.status = 'published' AND wl.deleted_at IS NULL)`;
+
+export async function checkCardWait(now = new Date()) {
+  const at = now.toISOString();
+  // A wait starts when they have a published look and no card that works, and ends when either changes.
+  await run(
+    `UPDATE expert_profiles SET card_wait_since = ? WHERE user_id IN (SELECT e.user_id FROM expert_profiles e
+       WHERE e.card_wait_since IS NULL AND e.left_at IS NULL AND NOT ${CARD_WORKS("e")} AND ${WAITING_LOOKS})`,
+    at,
+  );
+  await run(
+    `UPDATE expert_profiles SET card_wait_since = NULL WHERE user_id IN (SELECT e.user_id FROM expert_profiles e
+       WHERE e.card_wait_since IS NOT NULL AND (e.left_at IS NOT NULL OR ${CARD_WORKS("e")} OR NOT ${WAITING_LOOKS}))`,
+  );
+  for (const w of await all<{ user_id: string; since: string; saved: number }>(
+    "SELECT user_id, card_wait_since AS since, card_pm_id IS NOT NULL AS saved FROM expert_profiles WHERE card_wait_since IS NOT NULL",
+  )) {
+    if (timeUp()) break;
+    const days = (now.getTime() - new Date(w.since).getTime()) / 86_400_000;
+    const due = CARD_WAIT_DAYS.filter((d) => days >= d && !(Number(w.saved) && d === 1)).at(-1);
+    if (!due) continue;
+    const reminder = await claimReminder({ kind: "card", refId: w.user_id, userId: w.user_id, step: `wait:${w.since}:day-${due}` });
+    if (!reminder) continue;
+    const n = await publishedLooks(w.user_id);
+    const expired = !!Number(w.saved);
+    await notifyPayout(w.user_id, {
+      title: n === 1 ? "Your look is waiting for your card" : `Your ${n} looks are waiting for your card`,
+      body: `Learners can’t see ${n === 1 ? "it" : "them"} until you save ${expired ? "a new card" : "a card"} on the Payouts page. Once you do, ${n === 1 ? "it goes" : "they go"} live straight away. ${CARD_CHARGED}`,
+      path: CARD_HREF,
+      reminder,
+    }).finally(() => forgetUnsent(reminder));
+  }
 }
 
 /**
@@ -255,6 +318,7 @@ export async function paymentIssues(expertId: string): Promise<PaymentIssue[]> {
  * Run with the money jobs; told on the site (Notifications) and by email (notifyPayout).
  */
 export async function checkPaymentDetails(now = new Date()) {
+  await checkCardWait(now);
   for (const c of await all<{ user_id: string; card_brand: string | null; card_last4: string | null; card_exp: string | null; card_warned: string | null }>(
     "SELECT user_id, card_brand, card_last4, card_exp, card_warned FROM expert_profiles WHERE card_pm_id IS NOT NULL AND card_exp IS NOT NULL AND left_at IS NULL",
   )) {
@@ -272,13 +336,13 @@ export async function checkPaymentDetails(now = new Date()) {
       stage === "soon"
         ? {
             title: "Your card expires this month",
-            body: `Your ${name} works until the end of ${expiryWords(c.card_exp!)}. Save your new card on the Payouts page before then, so any fee you owe can still be charged to it. If it expires first, learners can’t book new live sessions with you and you can’t publish looks until you do.`,
+            body: `Your ${name} works until the end of ${expiryWords(c.card_exp!)}. Save your new card on the Payouts page before then, so any fee you owe can still be charged to it. If it expires first, learners can’t see you or your looks, or book live sessions with you until you do.`,
             path: CARD_HREF,
             reminder: reminder ?? undefined,
           }
         : {
             title: "Your card has expired",
-            body: `Your ${name} can’t be charged any more. Until you save a new card on the Payouts page, learners can’t book new live sessions with you and you can’t publish looks. Sessions already booked and tutorials already sold aren’t affected.`,
+            body: `Your ${name} can’t be charged any more. Until you save a new card on the Payouts page, learners can’t see you or your looks, or book live sessions with you. Sessions already booked and tutorials already sold aren’t affected.`,
             path: CARD_HREF,
             reminder: reminder ?? undefined,
           },

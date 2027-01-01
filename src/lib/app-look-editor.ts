@@ -14,7 +14,7 @@ import { LENGTH_GRACE_SECONDS, VIDEO_LIMITS } from "@/lib/video-limits";
 import { lookEditorOf, lookStanding } from "@/lib/look-editor";
 import { STALE_SAVE } from "@/lib/studio";
 import { verifiedBoxOf, type VerifiedBox } from "@/lib/look-verified";
-import { showsPaying, type FeesShown } from "@/lib/studio-overview";
+import { showsCard, showsPaying, type FeesShown } from "@/lib/studio-overview";
 import { appCardWords } from "@/lib/card-words";
 import { formatWhen } from "@/components/ui";
 import {
@@ -118,8 +118,15 @@ export async function appLookEditor(user: Pick<User, "id" | "timezone">, id: str
   const tz = user.timezone || "UTC";
   const paying = showsPaying(fees);
   const standing = lookStanding(e);
-  const chip = !paying && look.unpaid_at && !look.removed_at && !look.held_at && !look.hidden_at ? "Hidden" : standing.chip;
-  const line = !paying && look.unpaid_at && standing.line.includes("paid for") ? "Learners can’t find or buy this look." : standing.line;
+  // Waiting for their card (lib/artist-wait.ts), where the app mustn't mention the card (studio-overview.showsCard): that
+  // it isn't on sale yet, without why.
+  const noCard = !showsCard(fees) && !!e.wait?.card && !look.removed_at && !look.held_at && !look.hidden_at && !look.unpaid_at;
+  const chip = !paying && look.unpaid_at && !look.removed_at && !look.held_at && !look.hidden_at ? "Hidden" : noCard ? "Not on sale yet" : standing.chip;
+  const line = !paying && look.unpaid_at && standing.line.includes("paid for")
+    ? "Learners can’t find or buy this look."
+    : noCard
+      ? "Learners can’t find or buy this look yet."
+      : standing.line;
   const notices = lookNotices(look, e).filter((n) => paying || n.id !== "unpaid");
   const hints: Record<string, string> = Object.fromEntries(LOOK_KINDS.map((k) => [k.value, k.value === "full" ? DETAILS_WORDS.kind.full : APP_EDITOR.otherKind(k.hint)]));
   const both = DETAILS_WORDS.both(published);
@@ -353,18 +360,25 @@ function appVideo(e: Editor) {
       stoppedCarryOn: W.stoppedCarryOn,
     },
     limits: { bytes: VIDEO_LIMITS.uploadBytes, seconds: VIDEO_LIMITS.seconds, graceSeconds: LENGTH_GRACE_SECONDS },
-    // The video as it is now, ticked off: to publish it, or for a look on sale since before checklists began.
-    check: e.askTick
-      ? {
-          id: "video-checklist",
-          title: VIDEO_CHECK_WORDS.title,
-          body: VIDEO_CHECK_WORDS.body(e.published, e.onSale),
-          legend: VIDEO_CHECK_WORDS.legend,
-          confirm: VIDEO_CHECK_WORDS.confirm,
-          saving: VIDEO_CHECK_WORDS.saving,
-          items: tutorialChecklist(look.kind),
-        }
-      : null,
+    // The video as it is now, ticked off: to publish it, or for a look on sale since before checklists began. A draft's
+    // is also asked on the way from this step to a later one, and can be ticked while its video is still being made
+    // ready, as on the site (components/VideoCheckFirst.tsx; the user, 2027-01-01: "should pop up before going to
+    // number 4 on the steps"): beforeNext, with Not now to go on without ticking.
+    check:
+      e.askTick || e.tickBeforeNext
+        ? {
+            id: "video-checklist",
+            title: VIDEO_CHECK_WORDS.title,
+            body: VIDEO_CHECK_WORDS.body(e.published, e.onSale),
+            legend: VIDEO_CHECK_WORDS.legend,
+            confirm: VIDEO_CHECK_WORDS.confirm,
+            saving: VIDEO_CHECK_WORDS.saving,
+            items: tutorialChecklist(look.kind),
+            beforeNext: e.tickBeforeNext,
+            notNow: VIDEO_CHECK_WORDS.notNow,
+            tickEach: VIDEO_CHECK_WORDS.tickEach,
+          }
+        : null,
     chapters:
       has && e.stored
         ? {

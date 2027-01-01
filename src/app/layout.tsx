@@ -12,7 +12,8 @@ import { InPageFocus } from "@/components/InPageFocus";
 import { BrokenPhotos } from "@/components/BrokenPhotos";
 import { Flash } from "@/components/Flash";
 import { HeardAsk } from "@/components/HeardAsk";
-import { Analytics, CookieSettingsButton } from "@/components/Analytics";
+import { CookieSettingsButton } from "@/components/Analytics";
+import { AnalyticsGate } from "@/components/AnalyticsGate";
 import { SITE_URL } from "@/lib/site-url";
 import { one } from "@/lib/db";
 import "./globals.css";
@@ -72,9 +73,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <SiteHeader />
         </Suspense>
         {/* Google Analytics' cookie card, and visit counts after a yes (components/Analytics.tsx). In Suspense: it reads the
-            page's address (usePathname), which a prerendered page only knows at request time. */}
+            page's address (usePathname) and whether someone is signed in, which a prerendered page only knows at request
+            time. */}
         <Suspense fallback={null}>
-          <Analytics />
+          <AnalyticsGate />
         </Suspense>
         <main id="main" className="flex-1 pb-24">
           <Suspense fallback={null}>

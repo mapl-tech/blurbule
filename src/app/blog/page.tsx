@@ -12,7 +12,7 @@ import { NewsletterPicture, NewsletterPictureFallback } from "@/components/Newsl
 export const metadata: Metadata = {
   title: "Blog",
   description: "Guides to skin tone, undertones, eye shapes and foundation, so you can pick what suits your face.",
-  alternates: { types: { "application/rss+xml": "/blog/rss.xml" } },
+  alternates: { canonical: "/blog", types: { "application/rss+xml": "/blog/rss.xml" } },
 };
 
 export default function BlogPage() {

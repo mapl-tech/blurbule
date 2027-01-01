@@ -8,7 +8,7 @@ import { FaceProfileWizard } from "@/components/FaceProfileWizard";
 import { ShareFace } from "@/components/ShareFace";
 import { PageSkeleton } from "@/components/ui";
 
-export const metadata = { title: "Find your matches" };
+export const metadata = { title: "Find your matches", alternates: { canonical: "/start" } };
 
 async function StartFlow({ searchParams }: { searchParams: PageProps<"/start">["searchParams"] }) {
   const user = await getCurrentUser();

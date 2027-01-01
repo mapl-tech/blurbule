@@ -7,7 +7,7 @@ import { AppleSignupForm } from "@/components/AuthForms";
 import { AuthLayout } from "@/components/AuthShowcase";
 import { AppleButton } from "@/components/AppleButton";
 
-export const metadata = { title: "Finish signing up" };
+export const metadata = { title: "Finish signing up", robots: { index: false } };
 
 /**
  * Someone new, back from Apple without a full name (Apple gives it only the first time someone uses their Apple Account

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { createContext, useContext, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
-import { isBare } from "@/components/PortalNav";
+import { useBare } from "@/components/PortalNav";
 import { Bank, PayCard, Receipt } from "@/components/icons";
 
 type Issue = { key: string; about: "account" | "tax" | "card"; title: string; body: string; href: string; cta: string; urgent: boolean };
@@ -38,8 +38,9 @@ const SHOWN_ON = new Set(["/studio", "/studio/looks"]);
  */
 export function PaymentNote({ className = "", skip = [] }: { className?: string; skip?: readonly string[] }) {
   const pathname = usePathname();
+  const bare = useBare();
   const issues = useContext(Issues).filter((i) => !skip.includes(i.key));
-  if (!issues.length || isBare(pathname) || !SHOWN_ON.has(pathname)) return null;
+  if (!issues.length || bare || !SHOWN_ON.has(pathname)) return null;
   const tone = issues.some((i) => i.urgent) ? "pay-note-urgent" : "";
   if (issues.length === 1) {
     const i = issues[0];

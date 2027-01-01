@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import type { Portal, PortalLink } from "@/lib/portal";
 import { logout } from "@/app/actions/auth";
 import { LogOut } from "@/components/icons";
@@ -9,16 +9,28 @@ import type { Side } from "@/lib/sides";
 import { PORTAL_ICONS } from "@/components/portal-icons";
 import { useMarkPortalShown } from "@/components/portal-shown";
 
-/** The link that's lit for a page: the longest one the address starts with, so /studio/looks/… is Looks, not Overview. */
+/**
+ * The link that's lit for a page: the longest one the address starts with, so /studio/looks/… is Looks, not Overview.
+ * Updating the face profile (/studio/onboarding?retake=1, isBare) is Face profile's.
+ */
 export function currentHref(links: { href: string }[], pathname: string) {
+  if (pathname === "/studio/onboarding" && links.some((l) => l.href === "/profile")) pathname = "/profile";
   return links
     .filter((l) => pathname === l.href || pathname.startsWith(`${l.href}/`))
     .sort((a, b) => b.href.length - a.href.length)[0]?.href;
 }
 
-// Pages that need the whole screen: a live session's video room, and an artist's first set-up.
+// Pages that need the whole screen: a live session's video room, and an artist's first set-up. Updating their face
+// profile later (?retake=1, from the Face profile page) stays in the portal, with its menu (the user, 2026-12-31: "why
+// does the header go back to previous when i click … update your face profile").
 const BARE = [/^\/sessions\/[^/]+\/room$/, /^\/studio\/onboarding$/];
-export const isBare = (pathname: string) => BARE.some((re) => re.test(pathname));
+export const isBare = (pathname: string, retake = false) => !(retake && pathname === "/studio/onboarding") && BARE.some((re) => re.test(pathname));
+/** Whether this page takes the whole screen (isBare), from its address. */
+export function useBare() {
+  const pathname = usePathname();
+  const retake = useSearchParams().get("retake") === "1";
+  return isBare(pathname, retake);
+}
 
 /**
  * A portal's side menu on a computer, the app's own (the user, 2026-12-31: "when someone logs into the portal, it feels
@@ -29,10 +41,10 @@ export const isBare = (pathname: string) => BARE.some((re) => re.test(pathname))
  * as well as colour. Someone who learns and teaches switches to their other portal near the end.
  */
 export function PortalSideNav({ portal, name, side }: { portal: Portal; name: string; side: Side }) {
-  const pathname = usePathname();
   // The header lights its portal button while this menu is on the page (MemberNav).
-  useMarkPortalShown(!isBare(pathname));
-  if (isBare(pathname)) return null;
+  const bare = useBare();
+  useMarkPortalShown(!bare);
+  if (bare) return null;
   return (
     <>
       <div className="flex flex-col items-start gap-3.5 px-2.5 pt-1">

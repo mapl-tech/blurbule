@@ -8,6 +8,7 @@ export const metadata: Metadata = {
   title: "About us",
   description:
     "Why Blurbule matches you with makeup artists who share your skin tone, undertone and features, how tutorials earn the Verified badge, and what you can count on when you learn or teach here.",
+  alternates: { canonical: "/about" },
 };
 
 /** What changes when the artist shares your features: the story's promises, one card each. */

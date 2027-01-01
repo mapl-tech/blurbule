@@ -10,7 +10,8 @@ import { IN_APP_BUY, openedByApp, requireUser } from "@/lib/auth";
 import { all, one, run, tx, newId, nowIso } from "@/lib/db";
 import { formatUsd, parseUsd, MIN_PRICE_CENTS, MAX_PRICE_CENTS } from "@/lib/money";
 import { cleanProductUrl, verifyStoredProduct } from "@/lib/affiliate";
-import { STYLE_TAGS, PRODUCT_CATEGORIES, getChapters, getLook, type Look } from "@/lib/queries";
+import { STYLE_TAGS, PRODUCT_CATEGORIES, artistWait, getChapters, getLook, type Look } from "@/lib/queries";
+import { waitYou } from "@/lib/artist-wait";
 import { isLookKind, LIVE_LENGTHS } from "@/lib/look-kinds";
 import { CHAPTER_TITLE_MAX, MIN_CHAPTER_GAP, TRANSCRIPT_LINE_MAX, TRANSCRIPT_LINES_MAX, videoTime } from "@/lib/video";
 import { checkAccount, makeRecipient, payoutAccount, accountProblem, accountWords } from "@/lib/payout-account";
@@ -24,7 +25,6 @@ import { DEBIT_CONSENT_APP_VERSION, DEBIT_CONSENT_VERSION, tickToUseCardFor } fr
 import { releaseDuePayouts } from "@/lib/payouts";
 import { agreeFullCard, artistCard, cardSetupSecret, hasCard, saveTestCard } from "@/lib/artist-card";
 import { publishProblems, reviewAgain, sameNameAs, sameNameProblem, BIO_MIN, STALE_SAVE, captionsBase, chaptersBase, detailsBase, sentBase } from "@/lib/studio";
-import { CARD_WORKS } from "@/lib/card-sql";
 import { allTicked, editAsksTicks, keepEditTicks, EDIT_TICKS_MISSING } from "@/lib/checklists";
 import { BIO_MAX, LOOK_TAGS_MAX, LOOK_TITLE_MAX, STYLES_MAX } from "@/lib/profile-limits";
 import { HOUR_STEP, clockLabel, hoursWindow, isRealDate, mergeBlocks, shortDate, toMinutes, type Block } from "@/lib/hours";
@@ -285,13 +285,6 @@ export async function saveLookDetails(lookId: string, _prev: FormState, formData
   // Turning a published look into a tutorial needs its video first, which is added while it's a draft.
   if (published && sellTutorial && !look.sell_tutorial && !look.video_file) {
     errors.teach = "To sell it as a video tutorial too, unpublish it first, upload the video, then publish it again.";
-  }
-  // Back on sale as a tutorial while published is publishing it, which waits for a card that works, as publishing does
-  // (the user, 2026-12-15: "Pause new bookings and publishing"; studio.publishProblems; logic audit, 2026-12-18).
-  if (published && sellTutorial && !look.sell_tutorial && !errors.teach && !(await one(`SELECT 1 FROM expert_profiles e WHERE e.user_id = ? AND ${CARD_WORKS("e")}`, look.expert_id))) {
-    errors.teach = (await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND card_pm_id IS NOT NULL", look.expert_id))
-      ? "Your card on file has expired. Save a new one on the Payouts page to sell it as a video tutorial again."
-      : "Save a card on the Payouts page to sell it as a video tutorial again.";
   }
   // A published look taught only live needs live sessions on, or there'd be nothing to book.
   if (published && sellLive && !sellTutorial && !errors.teach && !await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND live_enabled = 1", look.expert_id)) {
@@ -573,6 +566,50 @@ export async function addProduct(lookId: string, _prev: FormState, formData: For
   return { ok: status === "verified" ? "Product added and its link verified." : "Product added. Check its link status below." };
 }
 
+/**
+ * Changes a product already on the look (the user, 2026-12-31: "after putting the product list when uploading a look, i
+ * shoud have the option to edit what i put not just delete it"): the same rules as adding one, and the same checklist on
+ * a tutorial on sale. Its link is checked again from scratch, and a swatch picked for the old shade goes with it.
+ */
+export async function updateProduct(lookId: string, productId: string, _prev: FormState, formData: FormData): Promise<FormState> {
+  const { user, look } = await ownLook(lookId);
+  const before = await one<{ category: string; brand: string; name: string; shade: string | null; submitted_url: string; chapter_id: string | null }>(
+    "SELECT category, brand, name, shade, submitted_url, chapter_id FROM look_products WHERE id = ? AND look_id = ?",
+    productId,
+    lookId,
+  );
+  if (!before) return { error: "That product isn’t on this look any more. Refresh the page." };
+  const parsed = productSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return fieldErrors(parsed.error);
+  const d = parsed.data;
+  const cleaned = cleanProductUrl(d.url);
+  if (!cleaned.ok) return { fieldErrors: { url: cleaned.error } };
+  const chapterOk = d.chapterId && await one("SELECT 1 FROM look_chapters WHERE id = ? AND look_id = ?", d.chapterId, lookId);
+  const chapterId = chapterOk ? d.chapterId! : null;
+  const same =
+    before.category === d.category && before.brand === d.brand && before.name === d.name && (before.shade ?? "") === d.shade &&
+    before.submitted_url === d.url && (before.chapter_id ?? null) === chapterId;
+  if (same) return { ok: "No changes to save." };
+  const asks = editAsksTicks(look, user.id);
+  if (asks && !allTicked(ticksSent(formData))) return { error: EDIT_TICKS_MISSING };
+  await run(
+    `UPDATE look_products
+        SET category = ?, brand = ?, name = ?, shade = ?, submitted_url = ?, chapter_id = ?,
+            shade_hex = CASE WHEN shade = ? THEN shade_hex ELSE NULL END,
+            verify_status = 'pending', verify_detail = NULL, clean_url = NULL, affiliate_url = NULL, retailer = NULL,
+            page_title = NULL, checked_at = NULL
+      WHERE id = ? AND look_id = ?`,
+    d.category, d.brand, d.name, d.shade, d.url, chapterId, d.shade, productId, lookId,
+  );
+  if (asks) await keepEditTicks(look, user.id, `Product changed: ${productWords(before)} → ${productWords(d)}`);
+  await rescreenLook(lookId);
+  await reviewAgain(lookId);
+  await verifyStoredProduct(productId);
+  refresh();
+  const status = (await one<{ verify_status: string }>("SELECT verify_status FROM look_products WHERE id = ?", productId))!.verify_status;
+  return { ok: status === "verified" ? "Product saved and its link verified." : "Product saved. Check its link status below." };
+}
+
 export async function recheckProduct(lookId: string, productId: string) {
   await ownLook(lookId);
   await verifyStoredProduct(productId);
@@ -616,6 +653,9 @@ export async function publishLook(lookId: string, _prev: FormState): Promise<For
   const published = (await one<{ n: number }>("SELECT COUNT(*) AS n FROM looks WHERE expert_id = ? AND status = 'published' AND kind = 'full'", expert_id))!.n;
   if (kind === "full" && published === 1) after(() => notifyNewMatch(expert_id));
   refresh();
+  // Published while their card or tax information isn't in: it waits for it (the user, 2026-12-31; lib/artist-wait.ts).
+  const wait = await artistWait(expert_id);
+  if (wait) return { ok: `Published. Learners will see it once you ${waitYou(wait)}.` };
   return { ok: kind === "full" ? "Published. Learners can now find this look." : "Published. Learners can find it on your page." };
 }
 

@@ -284,6 +284,11 @@ html:has([data-newsletter-panel]:not([style*="display: none"] *)) [data-footer-n
   @media (min-width: 768px) {
     .container-page { padding-left: max(32px, env(safe-area-inset-left)); padding-right: max(32px, env(safe-area-inset-right)); }
   }
+  /* The Live sessions page's "Looks you teach live" (app/sessions/page.tsx): the page's 860px, like its sessions. Beside
+     the portal's menu the portal's own rule below makes it as wide as the Looks page's looks (1180px at most), so the
+     boxes are the same size on both pages (the user, 2026-12-31: "live session box should be similar size as looks
+     boxes"). */
+  .sessions-looks { max-width: 860px; }
   /* ---------- Buttons ---------- */
   .btn {
     display: inline-flex;
@@ -431,6 +436,9 @@ html:has([data-newsletter-panel]:not([style*="display: none"] *)) [data-footer-n
      went on to (the user, 2026-12-31: "if someone views website from the portal, the header menu should automatically
      appear, not just after you refresh the page"). */
   html:has(.portal > .portal-side:not(:empty):not([style*="display: none"] *)) :is([data-site-header], [data-menu-veil]) { display: none; }
+  /* Going from one portal page to another, until it's in (components/PortalStay; the user, 2027-01-01: "pages opened from
+     within the portal should have the portal header"): the website's header stays out of sight. */
+  html[data-portal-nav] :is([data-site-header], [data-menu-veil]) { display: none; }
   html:has(.portal > .portal-side:not(:empty):not([style*="display: none"] *)) { scroll-padding-top: 84px; }
   html:has(.portal[data-side="learner"] > .portal-side:not(:empty):not([style*="display: none"] *)) body { background: #fffdfb; }
   html:has(.portal[data-side="artist"] > .portal-side:not(:empty):not([style*="display: none"] *)) body { background: #fcf9f7; }
@@ -2734,8 +2742,5 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
   html:has(.portal > .portal-side:not(:empty):not([style*="display: none"] *)) main#main { padding-bottom: 0; }
 }
 
-/* The cookie note sits in the bottom-right corner from 640px (components/Analytics.tsx): while it shows, the legal pages'
-   Contents button, which shares that corner, waits above it instead of under it. */
-@media (min-width: 640px) {
-  html:has([data-cookie-card]) .pinned-contents { bottom: calc(var(--consent-card-h, 160px) + 2rem); }
-}
+/* The cookie note is back in the bottom-left corner (components/Analytics.tsx), so the legal pages' Contents button,
+   bottom right, no longer moves up for it. */

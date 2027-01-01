@@ -5,8 +5,6 @@ import { all, one, parseJson, run } from "./db";
 import { BIO_MIN } from "./profile-limits";
 import { tutorialChecked } from "./checklists";
 import { CHAPTERS_PROBLEM, CHECKLIST_PROBLEM } from "./checklist-items";
-import { CARD_WORKS } from "./card-sql";
-import { CARD_CHARGED } from "./card-words";
 import { chaptersToCheck } from "./snapshots";
 import { toDoubleCheck } from "./affiliate";
 export { BIO_MIN };
@@ -143,15 +141,8 @@ export async function publishProblems(lookId: string): Promise<string[]> {
   const problems: string[] = [];
   if (!await one("SELECT 1 FROM face_profiles WHERE user_id = ? AND side = 'artist'", look.expert_id)) problems.push("Make your face profile first, so learners who share your features can find this look.");
   if (!await hasArtistProfile(look.expert_id)) problems.push("Fill in your artist profile: your years doing makeup, the styles you’re known for and a bit about you.");
-  // A card for anything they may owe, such as the card fee of a refund that was their fault (the user, 2026-12-12), and
-  // one that still works: expired or removed, publishing waits for a new one (the user, 2026-12-15).
-  if (!await one(`SELECT 1 FROM expert_profiles e WHERE e.user_id = ? AND ${CARD_WORKS("e")}`, look.expert_id)) {
-    problems.push(
-      await one("SELECT 1 FROM expert_profiles WHERE user_id = ? AND card_pm_id IS NOT NULL", look.expert_id)
-        ? "Your card on file has expired. Save a new one on the Payouts page to publish."
-        : `Save a card on the Payouts page. ${CARD_CHARGED}`,
-    );
-  }
+  // No card needed to publish (the user, 2026-12-31: "the card is associated with the artist not the look"): without one
+  // that works, learners can't find the artist or their looks until it's saved (card-sql.LISTED; lib/artist-wait.ts).
   if (look.title === UNTITLED) problems.push("Give the look a name.");
   else {
     // One name per look of theirs (sameNameAs): a look named before this rule, or as another was, is renamed first.

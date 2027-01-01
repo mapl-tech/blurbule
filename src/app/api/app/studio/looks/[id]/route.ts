@@ -5,7 +5,7 @@ import { getLook } from "@/lib/queries";
 import { draftOf, removeLook } from "@/lib/look-spots";
 import { FIX_READY_WORDS, PUBLISH_WORDS } from "@/lib/look-editor-words";
 import { allTicked, editAsksTicks, EDIT_TICKS_MISSING } from "@/lib/checklists";
-import { addProduct, deleteProduct, haveLookChecked, noteVideoLength, publishLook, recheckProduct, saveChapters, saveLookDetails, unpublishLook } from "@/app/actions/studio";
+import { addProduct, deleteProduct, haveLookChecked, updateProduct, noteVideoLength, publishLook, recheckProduct, saveChapters, saveLookDetails, unpublishLook } from "@/app/actions/studio";
 import { tickTutorialChecklist } from "@/app/actions/checklists";
 import { sayFixed } from "@/app/actions/fixes";
 
@@ -67,6 +67,15 @@ export async function POST(req: Request, ctx: RouteContext<"/api/app/studio/look
       // The site's form sends every field, an empty one as "" (Shade, if any, most often).
       state = await addProduct(
         id,
+        undefined,
+        formOf({ category: "", brand: "", shade: "", name: "", url: "", ...body, checklist: ticks(body.checklist) }, ["category", "brand", "shade", "name", "chapterId", "url", "checklist"]),
+      );
+      break;
+    case "editProduct":
+      // Changing a product already on the look, as the site's Edit does (the same fields as addProduct, and which one).
+      state = await updateProduct(
+        id,
+        asString(body.product),
         undefined,
         formOf({ category: "", brand: "", shade: "", name: "", url: "", ...body, checklist: ticks(body.checklist) }, ["category", "brand", "shade", "name", "chapterId", "url", "checklist"]),
       );

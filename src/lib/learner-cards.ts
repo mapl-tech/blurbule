@@ -126,6 +126,10 @@ export async function learnerCardSetupSecret(userId: string, origin: string): Pr
     currency: "usd",
     customer,
     allowed_payment_method_types: ["card"],
+    // No Link box on a form that saves a card (the user, 2026-12-31: "yes hide link on both card forms"; Stripe showed its
+    // "Save my information for faster checkout" box even with cards only). Link stays at purchase checkout (lib/payments.ts),
+    // where it helps someone paying right now.
+    wallet_options: { link: { display: "never" } },
     metadata: { user_id: userId, purpose: "learner_card" },
     setup_intent_data: { metadata: { user_id: userId }, description: "Card saved for checkout on Blurbule" },
     return_url: `${origin}/payments/card?session_id={CHECKOUT_SESSION_ID}`,

@@ -7,7 +7,7 @@ import { GoogleSignupForm } from "@/components/AuthForms";
 import { AuthLayout } from "@/components/AuthShowcase";
 import { GoogleButton } from "@/components/GoogleButton";
 
-export const metadata = { title: "Finish signing up" };
+export const metadata = { title: "Finish signing up", robots: { index: false } };
 
 /**
  * Someone new, back from Google without a full name the sign-up form would take (lib/google.ts; everyone else is signed

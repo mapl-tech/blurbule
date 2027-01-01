@@ -1,4 +1,6 @@
 import { Suspense, type ReactNode } from "react";
+import { openedInPortal } from "@/lib/portal-links";
+import { PortalStay } from "@/components/PortalStay";
 import { currentSide, getCurrentUser, openedByApp } from "@/lib/auth";
 import { getPortal } from "@/lib/portal";
 import type { Side } from "@/lib/sides";
@@ -18,7 +20,7 @@ async function artistIssues(userId: string) {
 
 /**
  * A portal page: from 1024px the portal's side menu sits beside the page; below that the page has the whole width and
- * the menu is in the header (PortalMenu, opened by the person's initial). Someone not signed in (a visitor looking at their
+ * the menu is in the portal's own bar (PortalPhoneBar). Someone not signed in (a visitor looking at their
  * matches) gets the page alone. `side`: the portal the page belongs to; pages both portals share (sessions,
  * notifications, account) leave it out and open in the one used last, except a booking, which opens in the portal of
  * the person's part in it (worked out as the page loads, so it can be a promise). Until the email is confirmed, every
@@ -45,6 +47,8 @@ async function Frame({ children, side }: { children: ReactNode; side?: Side | Pr
     <div className="portal" data-side={current} data-no-footer="portal">
       {/* The header and its portal menu follow a page that says which portal it's in. */}
       {wanted && user.learns && user.teaches && <PageSide side={current} />}
+      {/* Links to a look, an artist or booking open in the portal; between its pages the website's header stays away. */}
+      <PortalStay />
       <PortalPhoneBar portal={portal} name={user.display_name} side={current} />
       <aside className="portal-side">
         <PortalSideNav portal={portal} name={user.display_name} side={current} />
@@ -62,4 +66,14 @@ async function Frame({ children, side }: { children: ReactNode; side?: Side | Pr
       </div>
     </div>
   );
+}
+
+/**
+ * One of the website's pages the portal opens (a look, an artist, booking: lib/portal-links.ts), in the portal's frame when
+ * it was opened from there (?in=portal; the user, 2027-01-01: "pages opened from within the portal should have the portal
+ * header. pages outside the portal should have the home page header"). In the portal used last; with the website's
+ * header anywhere else, and for someone not signed in.
+ */
+export async function PortalIfAsked({ searchParams, children }: { searchParams: Promise<Record<string, string | string[] | undefined>>; children: ReactNode }) {
+  return openedInPortal(await searchParams) ? <PortalFrame>{children}</PortalFrame> : children;
 }

@@ -3,7 +3,7 @@ import type { User } from "./auth";
 import { all, one, run, tx, newId, nowIso } from "./db";
 import { deleteFile, saveUpload, UploadError } from "./files";
 import { mediaUrl } from "./media";
-import { PAUSED_SQL, TAX_GIVEN } from "./card-sql";
+import { LISTED, PAUSED_SQL } from "./card-sql";
 import { sendPush } from "./notifications";
 import { noteAttempt, recentAttempts } from "./limits";
 import { selfPromotionError } from "./self-promotion";
@@ -69,7 +69,7 @@ export async function blockedBetween(a: string, b: string) {
 export async function lookTakesTries(lookId: string) {
   return !!(await one(
     `SELECT 1 FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id
-      WHERE l.id = ? AND l.status = 'published' AND l.deleted_at IS NULL AND e.hidden_at IS NULL AND ${TAX_GIVEN("e")}`,
+      WHERE l.id = ? AND l.status = 'published' AND l.deleted_at IS NULL AND e.hidden_at IS NULL AND ${LISTED("e")}`,
     lookId,
   ));
 }
@@ -82,8 +82,9 @@ const suspended = async (userId: string) => !!(await one("SELECT 1 FROM users WH
  */
 export async function canPostTry(user: Pick<User, "id" | "learns" | "role"> | null, look: { id: string; expert_id: string }) {
   if (!user || !user.learns || user.role === "admin" || user.id === look.expert_id) return false;
-  if (await suspended(user.id)) return false;
-  return hasUnlocked(user.id, look.id);
+  // Both asked at once: posting needs neither a suspension nor a missing unlock.
+  const [off, unlocked] = await Promise.all([suspended(user.id), hasUnlocked(user.id, look.id)]);
+  return !off && unlocked;
 }
 
 /**
@@ -187,18 +188,22 @@ export async function lookTries(look: { id: string; expert_id: string }, viewer:
   const staff = viewer.role === "admin";
   const shownSql = `t.look_id = ? AND (${staff ? "TRUE" : "t.hidden_at IS NULL OR t.user_id = ?"}) AND NOT ${BLOCKED_SQL("t.user_id", "?")}`;
   const params = staff ? [look.id, viewer.id, viewer.id] : [look.id, viewer.id, viewer.id, viewer.id];
-  const total = Number((await one<{ n: number | string }>(`SELECT COUNT(*) AS n FROM tries t WHERE ${shownSql}`, ...params))?.n ?? 0);
-  const rows = await all<TryRow>(
-    `SELECT t.id, t.user_id, COALESCE(u.display_name, '') AS name, t.photo_file, t.note, t.comments_off, t.note_buyers_only, t.hidden_at, t.created_at,
+  // The count, the page of Tries and whether the viewer reads every word are asked at once.
+  const [counted, rows, words] = await Promise.all([
+    one<{ n: number | string }>(`SELECT COUNT(*) AS n FROM tries t WHERE ${shownSql}`, ...params),
+    all<TryRow>(
+      `SELECT t.id, t.user_id, COALESCE(u.display_name, '') AS name, t.photo_file, t.note, t.comments_off, t.note_buyers_only, t.hidden_at, t.created_at,
             (SELECT COUNT(*) FROM try_hearts h WHERE h.try_id = t.id) AS hearts,
             (SELECT COUNT(*) FROM try_hearts h WHERE h.try_id = t.id AND h.user_id = ?) AS hearted
        FROM tries t JOIN users u ON u.id = t.user_id
       WHERE ${shownSql}
       ORDER BY t.created_at DESC
       ${limit ? `LIMIT ${Math.max(1, Math.floor(limit))}` : ""}`,
-    viewer.id, ...params,
-  );
-  const words = await readsTryWords(viewer, look);
+      viewer.id, ...params,
+    ),
+    readsTryWords(viewer, look),
+  ]);
+  const total = Number(counted?.n ?? 0);
   return { tries: await withComments(rows, look.expert_id, viewer, words ? null : look.id), total };
 }
 

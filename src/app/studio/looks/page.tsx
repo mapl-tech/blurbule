@@ -301,23 +301,25 @@ async function Looks({ searchParams }: { searchParams: PageProps<"/studio/looks"
   // Whether the page was opened inside the iPhone app is read here, with the rest of the request, and handed to LookSpots:
   // read further down, it could come after the page was sent, where Next.js refuses it.
   const inApp = await openedByApp();
-  const looks = await studioLooksOf(user.id);
-  const cardLook = await cardLookOf(user.id);
-  const first = firstName(user.name);
-  const tz = user.timezone || "UTC";
-  // Published tutorials our team could check now: offered under the list of looks (CheckNudge), and each under its own
-  // card (VerifyLook), for that look alone.
-  // Our team's check isn't offered for the card in a page opened inside the iPhone app (auth.openedByApp).
-  const toCheck = inApp ? null : await checkOffer(user.id);
-  const checkOne = (id: string): CheckOfferView | null => {
-    const look = toCheck?.looks.find((x) => x.id === id);
-    return toCheck && look ? { looks: [look], quotes: toCheck.quotes.slice(0, 1), last4: toCheck.last4, expired: toCheck.expired, agree: toCheck.agree } : null;
-  };
+  // The rest is read at once rather than one after another (the user, 2026-12-31: "Things are really slow"): each only
+  // reads. Published tutorials our team could check now: offered under the list of looks (CheckNudge), and each under its
+  // own card (VerifyLook), for that look alone; not for the card in a page opened inside the iPhone app (auth.openedByApp).
   // Their draft: one at a time (the user, 2026-12-19: "any unpublished draft has to be deleted or published to clear up
   // room to create another draft"). New look, pressed with a draft, comes back here saying so (createLook, ?draft=1), and
   // the page slides down to it. The draft opens from its card below, and is deleted inside it (Delete draft); the Open
   // your draft and Delete draft buttons are off this page (the user, 2026-12-20).
-  const draft = await draftOf(user.id);
+  const [looks, cardLook, toCheck, draft] = await Promise.all([
+    studioLooksOf(user.id),
+    cardLookOf(user.id),
+    inApp ? null : checkOffer(user.id),
+    draftOf(user.id),
+  ]);
+  const first = firstName(user.name);
+  const tz = user.timezone || "UTC";
+  const checkOne = (id: string): CheckOfferView | null => {
+    const look = toCheck?.looks.find((x) => x.id === id);
+    return toCheck && look ? { looks: [look], quotes: toCheck.quotes.slice(0, 1), last4: toCheck.last4, expired: toCheck.expired, agree: toCheck.agree } : null;
+  };
   // New look, with a plus so it reads as adding one, in the box of the looks it adds to (the user, 2026-12-20: "change the
   // new look button to be obvious that it means add a new look (for e.g. a plus sign). also consider moving it into the
   // 'all your looks' box"), on the filter's row at its right end (the user, 2026-12-20: "put the 'add new look' button on

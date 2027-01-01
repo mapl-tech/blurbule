@@ -161,8 +161,9 @@ async function finish(job: VideoJob): Promise<boolean> {
       replaced,
       job.look_id,
     );
-    // The checklist ticked before the upload (a look on sale) goes with the video it was ticked for.
-    await bindUploadTick(job.look_id, outputFile, job.created_at);
+    // The checklist ticked before the upload (a look on sale), or while it was made ready (a draft), goes with the video
+    // it was ticked for.
+    await bindUploadTick(job.look_id, outputFile, job.created_at, job.source_file);
     return true;
   });
   if (!finished) return false;

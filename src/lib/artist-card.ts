@@ -1,4 +1,5 @@
 import "server-only";
+import { after } from "next/server";
 import { one, run, nowIso } from "./db";
 import { DEBIT_CONSENT_VERSION } from "./legal";
 import { artistCard, collectArtistDebt, stripeClient, usableCard } from "./payments";
@@ -49,6 +50,10 @@ export async function cardSetupSecret(expertId: string, origin: string, consent:
     currency: "usd",
     customer: await customerFor(expertId),
     allowed_payment_method_types: ["card"],
+    // No Link box on a form that saves a card (the user, 2026-12-31: "yes hide link on both card forms"; Stripe showed its
+    // "Save my information for faster checkout" box even with cards only). Link stays at purchase checkout (lib/payments.ts),
+    // where it helps someone paying right now.
+    wallet_options: { link: { display: "never" } },
     metadata: { expert_id: expertId, purpose: "artist_card", consent },
     setup_intent_data: { metadata: { expert_id: expertId }, description: "Card for what you may owe Blurbule" },
     return_url: `${origin}/studio/payouts/card?session_id={CHECKOUT_SESSION_ID}`,
@@ -131,6 +136,21 @@ async function saveCard(expertId: string, c: { pm: string; brand: string; last4:
   );
   // Anything they owe now is charged to it (waited for: work left running after a request may never finish).
   await collectArtistDebt(expertId).catch((err) => console.error(`[artist card] Charging artist ${expertId}'s new card failed.`, err));
+  // Their published looks were waiting for it (the user, 2026-12-31; card-sql.LISTED): learners see them now, so the
+  // reminders stop, and the learners they match are told once, as when their tax information goes in (saveTaxDetails).
+  await run("UPDATE expert_profiles SET card_wait_since = NULL WHERE user_id = ?", expertId);
+  if (await one("SELECT 1 FROM looks WHERE expert_id = ? AND status = 'published' AND kind = 'full' LIMIT 1", expertId)) {
+    const tell = () =>
+      import("./notifications")
+        .then((m) => m.notifyNewMatch(expertId))
+        .catch((err) => console.error(`[notifications] Telling ${expertId}'s matches failed.`, err));
+    // After the answer where there is one (a form, the card webhook); straight away otherwise.
+    try {
+      after(tell);
+    } catch {
+      await tell();
+    }
+  }
 }
 
 /**

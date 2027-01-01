@@ -37,6 +37,7 @@ export const metadata: Metadata = {
   title: "Get paid to do what you love",
   description:
     "Teach your makeup looks to learners who share your skin tone and features. Free to join, your first 3 looks are free, and you set your own prices for video tutorials and live sessions.",
+  alternates: { canonical: "/for-artists" },
 };
 
 /** A price without cents when it has none: "$1", "$1,000", "$1.99". */
@@ -321,7 +322,7 @@ export default function ForArtistsPage() {
             </li>
             {/* No approval step (the user, 2026-12-30: "approval is immediate and that they can start selling look
                 immediately after signing up, no waitlist"; wording "Approved instantly"): publishing needs only their
-                face profile, artist profile and a saved card (lib/studio.ts, publishProblems). Runs the full width
+                face profile and artist profile (lib/studio.ts, publishProblems); learners see it once their card is saved. Runs the full width
                 under the others from 768px. */}
             <li className="s-tint s-tint-peach fa-tile fa-tile-wide">
               <span className="s-icon s-icon-peach" aria-hidden>

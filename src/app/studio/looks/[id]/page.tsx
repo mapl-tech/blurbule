@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { waitCta, waitHref, waitYou } from "@/lib/artist-wait";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { requireArtist } from "@/lib/artist-gate";
@@ -12,10 +13,11 @@ import { AFFILIATE_NOTE_MARK, AFFILIATE_REMOVED_NOTE, toDoubleCheck } from "@/li
 import { mediaUrl } from "@/lib/media";
 import { deleteProduct, recheckProduct, deleteLook } from "@/app/actions/studio";
 import { LookDetailsForm, LookPhotos, VideoUploader, ProductForm, PublishForm } from "@/components/StudioForms";
+import { ProductActions } from "@/components/ProductActions";
 import { ChapterEditor } from "@/components/ChapterEditor";
 import { TranscriptEditor } from "@/components/TranscriptEditor";
 import { TutorialChecklistForm } from "@/components/Checklists";
-import { CheckedForm, EditChecklist } from "@/components/EditChecklist";
+import { EditChecklist } from "@/components/EditChecklist";
 import { UnpublishLook } from "@/components/UnpublishLook";
 import { videoTime } from "@/lib/video";
 import { CheckCircle } from "@/components/icons";
@@ -23,6 +25,7 @@ import { BackLink, PageSkeleton, Swatch, VerifiedBadge, formatWhen } from "@/com
 import { Countdown } from "@/components/Countdown";
 import { FixReadyForm } from "@/components/FixReadyForm";
 import { LookSteps } from "@/components/LookSteps";
+import { VideoCheckFirst } from "@/components/VideoCheckFirst";
 import { ConfirmDelete } from "@/components/ConfirmDelete";
 import { lookEditorOf, lookStanding } from "@/lib/look-editor";
 import { DELETE_WORDS, FIX_WORDS, PRODUCT_DOUBLE_CHECK, PRODUCT_STATUS, PRODUCT_WORDS, PUBLISH_WORDS, STEP_WORDS, VIDEO_CHECK_WORDS, lookNotices, type LookNotice } from "@/lib/look-editor-words";
@@ -167,13 +170,15 @@ async function Editor({ params, searchParams }: { params: PageProps<"/studio/loo
   const editor = await lookEditorOf(user, id, asked);
   if (!editor) notFound();
   const {
-    look, chapters, products, transcript, stored, problems, doubleCheck, video, taken, bookedLive, published, draft, onSale, tutorial,
-    checkChapters, span, badge, liveOn, waiting, confirmed, deleteQuestion, otherDraft, fixes, toFix, askTick, tickFirst, steps, firstStep,
+    look, chapters, products, transcript, stored, problems, doubleCheck, video, taken, bookedLive, published, draft, onSale, tutorial, wait,
+    checkChapters, span, badge, liveOn, waiting, confirmed, deleteQuestion, otherDraft, fixes, toFix, askTick, tickFirst, tickBeforeNext, steps, firstStep,
     bases,
   } = editor;
   const standing = lookStanding(editor);
   const notices = lookNotices(look, { published, askTick, checkChapters, onSale });
 
+  // The steps a product can be tied to, as the Products step's forms list them (adding one, and changing one).
+  const productChapters = chapters.map((c) => ({ id: c.id, label: `${videoTime(c.start_sec)} ${c.title}` }));
   return (
     <div className="container-page max-w-[60rem] pt-6 pb-16 md:pt-10">
       <div className="min-w-0">
@@ -189,8 +194,10 @@ async function Editor({ params, searchParams }: { params: PageProps<"/studio/loo
             {standing.line}
             {published && !look.removed_at && (
               // A finger-sized target on a phone (44px), as the dashboard's links (design review, 2026-12-19).
-              <Link href={`/looks/${id}`} className="link inline-flex min-h-11 items-center font-semibold">
-                View as learners see it
+              // The look as learners see it, inside the Artist studio, so its header stays (the user, 2027-01-01: "should
+              // be consistent across the portal view"; studio/looks/[id]/view).
+              <Link href={`/studio/looks/${id}/view`} className="link inline-flex min-h-11 items-center font-semibold">
+                {PUBLISH_WORDS.view}
               </Link>
             )}
             <ConfirmDelete
@@ -315,13 +322,15 @@ async function Editor({ params, searchParams }: { params: PageProps<"/studio/loo
           ) : (
             <VideoUploader lookId={id} kind={look.kind} hasVideo={false} tickFirst={tickFirst} {...video} />
           )}
-          {askTick && (
+          {/* A draft's video can be ticked off while it's made ready too (lib/checklists.ts tickTutorial). */}
+          {(askTick || tickBeforeNext) && (
             <div id="video-checklist" className="mt-10 scroll-mt-24 rounded-[20px] border border-line p-5 md:p-6">
               <h3 className="text-title font-semibold text-ink">{VIDEO_CHECK_WORDS.title}</h3>
               <p className="mt-1 mb-5 max-w-[36rem] text-small text-ink-2">{VIDEO_CHECK_WORDS.body(published, onSale)}</p>
               <TutorialChecklistForm lookId={id} kind={look.kind} />
             </div>
           )}
+          <VideoCheckFirst lookId={id} kind={look.kind} ask={tickBeforeNext} />
         </Step>
         )}
 
@@ -381,18 +390,14 @@ async function Editor({ params, searchParams }: { params: PageProps<"/studio/loo
                         </span>
                       </div>
                       {detail && <p className="text-label text-ink-2">{detail}</p>}
-                      <div className="-ml-3.5 flex flex-wrap gap-1">
-                        {p.verify_status !== "verified" && (
-                          <form action={recheckProduct.bind(null, id, p.id)}>
-                            <button className="btn btn-ghost btn-sm">{p.verify_status === "pending" ? PRODUCT_WORDS.checkNow : PRODUCT_WORDS.checkAgain}</button>
-                          </form>
-                        )}
-                        <CheckedForm action={deleteProduct.bind(null, id, p.id)} act="Remove product">
-                          <button className="btn btn-ghost btn-sm text-danger" aria-label={PRODUCT_WORDS.removeLabel(p.brand, p.name)}>
-                            {PRODUCT_WORDS.remove}
-                          </button>
-                        </CheckedForm>
-                      </div>
+                      <ProductActions
+                        lookId={id}
+                        product={{ id: p.id, category: p.category, brand: p.brand, name: p.name, shade: p.shade ?? "", url: p.submitted_url, chapterId: p.chapter_id }}
+                        chapters={productChapters}
+                        categories={PRODUCT_CATEGORIES}
+                        recheck={p.verify_status !== "verified" ? { action: recheckProduct.bind(null, id, p.id), label: p.verify_status === "pending" ? PRODUCT_WORDS.checkNow : PRODUCT_WORDS.checkAgain } : null}
+                        remove={deleteProduct.bind(null, id, p.id)}
+                      />
                     </div>
                   </li>
                 );
@@ -403,7 +408,7 @@ async function Editor({ params, searchParams }: { params: PageProps<"/studio/loo
           <ProductForm
             lookId={id}
             categories={PRODUCT_CATEGORIES}
-            chapters={chapters.map((c) => ({ id: c.id, label: `${videoTime(c.start_sec)} ${c.title}` }))}
+            chapters={productChapters}
           />
         </Step>
 
@@ -417,6 +422,18 @@ async function Editor({ params, searchParams }: { params: PageProps<"/studio/loo
                 <CheckCircle className="size-5" />
                 {PUBLISH_WORDS.published}
               </p>
+              {/* Published while their card or tax information isn't in: it waits for it, and the way there (the user,
+                  2026-12-31; lib/artist-wait.ts). In a page the iPhone app opened, the words only. */}
+              {wait && (
+                <>
+                  <p className="-mt-2 text-small text-ink-2">Learners will see it once you {waitYou(wait)}.</p>
+                  {!inApp && (
+                    <Link href={waitHref(wait)} className="btn btn-primary">
+                      {waitCta(wait)}
+                    </Link>
+                  )}
+                </>
+              )}
               {/* The Verified badge (the user, 2026-12-15: video tutorials only, earned by a completed checklist; lib/badge.ts),
                   or by our team's check, which the artist can pay for (2026-12-17). Nothing is said when our team has
                   taken it off this video. */}
@@ -425,7 +442,7 @@ async function Editor({ params, searchParams }: { params: PageProps<"/studio/loo
                   <VerifiedBox look={look} awarded={badge === "awarded"} userId={user.id} tz={user.timezone} offer={offer} inApp={inApp} />
                 </div>
               )}
-              <Link href={`/looks/${id}`} className="btn btn-secondary">
+              <Link href={`/studio/looks/${id}/view`} className="btn btn-secondary">
                 {PUBLISH_WORDS.view}
               </Link>
               {otherDraft ? (

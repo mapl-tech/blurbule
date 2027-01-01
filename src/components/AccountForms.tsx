@@ -49,13 +49,14 @@ export function ResendLinkForm({ label = "Send the link again" }: { label?: stri
       <button className="btn btn-secondary btn-sm" disabled={pending}>
         {pending ? "Sending…" : label}
       </button>
+      {/* An email address is one long word: it breaks where it has to, never past the edge of what holds it. */}
       {state?.ok && (
-        <p className="text-small font-medium text-sage" role="status">
+        <p className="text-small font-medium text-sage [overflow-wrap:anywhere]" role="status">
           {state.ok}
         </p>
       )}
       {state?.error && (
-        <p className="text-small font-medium text-danger" role="alert">
+        <p className="text-small font-medium text-danger [overflow-wrap:anywhere]" role="alert">
           {state.error}
         </p>
       )}

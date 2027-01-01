@@ -8,6 +8,7 @@ import {
   saveExpertProfile,
   saveLookDetails,
   addProduct,
+  updateProduct,
   publishLook,
   saveLiveSettings,
   type FormState,
@@ -874,7 +875,8 @@ export function VideoUploader({
     />
   );
   return (
-    <div className="flex flex-col gap-3">
+    // Marked while a video goes up, so moving on from its step doesn't ask for the checklist yet (VideoCheckFirst).
+    <div className="flex flex-col gap-3" data-uploading={busy ? "" : undefined}>
       {processing && !busy && (
         <div className="flex max-w-[560px] flex-col gap-2" role="status">
           <p className="text-body font-semibold text-ink">
@@ -969,12 +971,40 @@ const FILE_FOCUS = "has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-
 
 // ---------- Products ----------
 
-export function ProductForm({ lookId, chapters, categories }: { lookId: string; chapters: { id: string; label: string }[]; categories: string[] }) {
-  const action = useMemo(() => addProduct.bind(null, lookId), [lookId]);
+/** A product already on the look, as its Edit form starts (ProductActions). */
+export type EditableProduct = { id: string; category: string; brand: string; name: string; shade: string; url: string; chapterId: string | null };
+
+/** Whether the Edit form still holds the product as it was (spaces at the ends don't count), so saving changes nothing. */
+function sameProduct(form: HTMLFormElement, p: EditableProduct) {
+  const f = new FormData(form);
+  const v = (k: string) => String(f.get(k) ?? "").trim();
+  return v("category") === p.category && v("brand") === p.brand && v("name") === p.name && v("shade") === p.shade && v("url") === p.url && (v("chapterId") || null) === (p.chapterId ?? null);
+}
+
+export function ProductForm({
+  lookId,
+  chapters,
+  categories,
+  product,
+  onDone,
+}: {
+  lookId: string;
+  chapters: { id: string; label: string }[];
+  categories: string[];
+  /** Given: the form changes this product (filled in with it) instead of adding one. */
+  product?: EditableProduct;
+  /** After a change is saved, or on Cancel. */
+  onDone?: () => void;
+}) {
+  const action = useMemo(() => (product ? updateProduct.bind(null, lookId, product.id) : addProduct.bind(null, lookId)), [lookId, product]);
   // On a tutorial on sale, the checklist comes first (EditChecklist.tsx).
   const ask = useEditChecklist();
-  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, ask && (() => ask(PW.add)));
   const formRef = useRef<HTMLFormElement>(null);
+  // Changing a product and then saving it just as it was: nothing to tick, the server says there's nothing to save.
+  const askFirst = ask && (() => (product && formRef.current && sameProduct(formRef.current, product) ? Promise.resolve([] as string[]) : ask(product ? PW.editAct : PW.add)));
+  const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined, askFirst);
+  // Each form's own ids: the add form's, or one per product being changed.
+  const k = product ? `pe-${product.id}` : "p";
   const fe = state?.fieldErrors ?? {};
   // Something typed in and not added yet: leaving the page asks first (LookSteps), and Save draft says so.
   const [dirty, setDirty] = useState(false);
@@ -984,46 +1014,48 @@ export function ProductForm({ lookId, chapters, categories }: { lookId: string; 
     if (state?.ok) setDirty(false);
   }
   useEffect(() => {
-    if (state?.ok) formRef.current?.reset();
-  }, [state]);
+    if (!state?.ok) return;
+    if (product) onDone?.();
+    else formRef.current?.reset();
+  }, [state, product, onDone]);
   return (
     <form
       ref={formRef}
       onSubmit={formAction}
       onInput={() => setDirty(true)}
       data-dirty={dirty ? "" : undefined}
-      data-dirty-note={PW.notAdded}
+      data-dirty-note={product ? PW.notSaved : PW.notAdded}
       className="@container flex flex-col gap-4"
     >
       <div className="grid gap-4 @xl:grid-cols-3">
         <div>
-          <label htmlFor="p-category" className="field-label">{PW.category.label}</label>
-          <select id="p-category" name="category" defaultValue="" className="input">
+          <label htmlFor={`${k}-category`} className="field-label">{PW.category.label}</label>
+          <select id={`${k}-category`} name="category" defaultValue={product?.category ?? ""} className="input">
             <option value="" disabled>{PW.category.choose}</option>
             {categories.map((c) => <option key={c}>{c}</option>)}
           </select>
-          <Err id="p-category-err" msg={fe.category} />
+          <Err id={`${k}-category-err`} msg={fe.category} />
         </div>
         <div>
-          <label htmlFor="p-brand" className="field-label">{PW.brand.label}</label>
-          <input id="p-brand" name="brand" className="input" placeholder={PW.brand.placeholder} />
-          <Err id="p-brand-err" msg={fe.brand} />
+          <label htmlFor={`${k}-brand`} className="field-label">{PW.brand.label}</label>
+          <input id={`${k}-brand`} name="brand" className="input" placeholder={PW.brand.placeholder} defaultValue={product?.brand} />
+          <Err id={`${k}-brand-err`} msg={fe.brand} />
         </div>
         <div>
-          <label htmlFor="p-shade" className="field-label">{PW.shade.label} <span className="font-normal text-ink-3">{PW.shade.optional}</span></label>
-          <input id="p-shade" name="shade" className="input" placeholder={PW.shade.placeholder} />
+          <label htmlFor={`${k}-shade`} className="field-label">{PW.shade.label} <span className="font-normal text-ink-3">{PW.shade.optional}</span></label>
+          <input id={`${k}-shade`} name="shade" className="input" placeholder={PW.shade.placeholder} defaultValue={product?.shade} />
         </div>
       </div>
       <div className={`grid gap-4 ${chapters.length ? "@xl:grid-cols-[minmax(0,1fr)_minmax(0,13rem)]" : ""}`}>
         <div>
-          <label htmlFor="p-name" className="field-label">{PW.name.label}</label>
-          <input id="p-name" name="name" className="input" placeholder={PW.name.placeholder} />
-          <Err id="p-name-err" msg={fe.name} />
+          <label htmlFor={`${k}-name`} className="field-label">{PW.name.label} <span className="font-normal text-ink-3">{PW.name.optional}</span></label>
+          <input id={`${k}-name`} name="name" className="input" placeholder={PW.name.placeholder} defaultValue={product?.name} />
+          <Err id={`${k}-name-err`} msg={fe.name} />
         </div>
         {chapters.length > 0 && (
           <div>
-            <label htmlFor="p-chapter" className="field-label">{PW.step.label}</label>
-            <select id="p-chapter" name="chapterId" defaultValue="" className="input">
+            <label htmlFor={`${k}-chapter`} className="field-label">{PW.step.label}</label>
+            <select id={`${k}-chapter`} name="chapterId" defaultValue={product?.chapterId ?? ""} className="input">
               <option value="">{PW.step.none}</option>
               {chapters.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
             </select>
@@ -1031,15 +1063,22 @@ export function ProductForm({ lookId, chapters, categories }: { lookId: string; 
         )}
       </div>
       <div>
-        <label htmlFor="p-url" className="field-label">{PW.url.label}</label>
-        <input id="p-url" name="url" type="url" inputMode="url" className="input" placeholder={PW.url.placeholder} aria-describedby="p-url-hint p-url-err" />
-        <p id="p-url-hint" className="field-hint">
+        <label htmlFor={`${k}-url`} className="field-label">{PW.url.label}</label>
+        <input id={`${k}-url`} name="url" type="url" inputMode="url" className="input" placeholder={PW.url.placeholder} defaultValue={product?.url} aria-describedby={`${k}-url-hint ${k}-url-err`} />
+        <p id={`${k}-url-hint`} className="field-hint">
           {PW.url.hint}
         </p>
-        <Err id="p-url-err" msg={fe.url} />
+        <Err id={`${k}-url-err`} msg={fe.url} />
       </div>
       <Status state={state} />
-      <button className="btn btn-primary self-start" disabled={pending}>{pending ? PW.adding : PW.add}</button>
+      {product ? (
+        <div className="flex flex-wrap gap-3">
+          <button className="btn btn-primary" disabled={pending}>{pending ? PW.adding : PW.save}</button>
+          <button type="button" className="btn btn-secondary" onClick={onDone} disabled={pending}>{PW.cancel}</button>
+        </div>
+      ) : (
+        <button className="btn btn-primary self-start" disabled={pending}>{pending ? PW.adding : PW.add}</button>
+      )}
     </form>
   );
 }

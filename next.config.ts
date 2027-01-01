@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { HTML_LIMITED_BOT_UA_RE } from "next/dist/shared/lib/router/utils/html-bots";
 
 // What the server never needs, kept out of the server bundle: Netlify takes one of at most 250 MB. The site reads
 // files under process.cwd() (the blog and the legal pages), and tracing such reads can sweep in whole folders: public/
@@ -24,6 +25,14 @@ const SERVER_NEVER_READS = [
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
+  // Crawlers that read only the page as it arrives get each page's title and description in its <head>, not streamed
+  // in later (the user, 2026-12-31: "being found and referred by chatgpt"). Next's own list has search engines and link
+  // previews but not the AI assistants' crawlers: ChatGPT's (GPTBot, OAI-SearchBot, ChatGPT-User), Claude's,
+  // Perplexity's and the rest below. Its list is kept, so Next's own updates to it carry on.
+  htmlLimitedBots: new RegExp(
+    `${HTML_LIMITED_BOT_UA_RE.source}|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-User|Claude-SearchBot|PerplexityBot|Perplexity-User|CCBot|Amazonbot|DuckAssistBot|MistralAI-User|meta-externalagent|meta-externalfetcher`,
+    "i",
+  ),
   partialPrefetching: true,
   outputFileTracingIncludes: {
     // Read from disk as pages are made: the blog's posts (lib/blog.ts) and the legal pages (lib/legal-doc.ts).

@@ -12,7 +12,7 @@ import { GoogleButton, OrDivider } from "@/components/GoogleButton";
 import { continueLead } from "@/lib/sign-in-words";
 import { SignedInPanel } from "@/components/SignedInPanel";
 
-export const metadata = { title: "Log in" };
+export const metadata = { title: "Log in", alternates: { canonical: "/login" } };
 
 /**
  * The form is for guests: someone logged in goes on to ?next (a path on this site) or gets the way to their portal.

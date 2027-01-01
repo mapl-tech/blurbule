@@ -2,7 +2,7 @@ import "server-only";
 import { APP_AVAILABILITY } from "@/lib/app-artist-words";
 import type { User } from "@/lib/auth";
 import { availabilityOf } from "@/lib/availability";
-import { AVAILABILITY_WORDS as AW, CALENDAR_WORDS as CW, CARD_PAGE, LIVE_RULES, LIVE_SETTINGS_WORDS as LSW, ZONE_WORDS as ZW } from "@/lib/availability-words";
+import { AVAILABILITY_WORDS as AW, CALENDAR_WORDS as CW, CARD_PAGE, LIVE_RULES, LIVE_SETTINGS_WORDS as LSW, ruleText, ZONE_WORDS as ZW } from "@/lib/availability-words";
 import { stopWords } from "@/lib/look-editor-words";
 import { GAP_MINUTES, lengthWords } from "@/lib/booking-rules";
 import { HOUR_STEP, addDays, calendarMonths, clockLabel, longDate, monthName, monthStart, shortDate, weekdayIndex } from "@/lib/hours";
@@ -198,6 +198,10 @@ export async function appAvailability(user: Pick<User, "id" | "timezone">, fees:
         bookedCount: CW.bookedCount(99999).replace("99999", "{n}"),
       },
     },
-    rules: { title: AW.rules, items: LIVE_RULES.map(([when, then]) => ({ when, then })) },
+    // `then` is the whole answer as one text; `parts`, when a rule is split in two, lets the app show each label in bold.
+    rules: {
+      title: AW.rules,
+      items: LIVE_RULES.map(([when, then]) => ({ when, then: ruleText(then), ...(typeof then === "string" ? {} : { parts: then }) })),
+    },
   };
 }

@@ -11,7 +11,7 @@ import { bookingNoticeText, type BookingNotice } from "@/lib/notifications";
 import { mediaUrl, photoSrcSet } from "@/lib/media";
 import { formatUsd } from "@/lib/money";
 import { LEARNER_PORTAL, noticeSideSql } from "@/lib/portal";
-import { TAX_GIVEN } from "@/lib/card-sql";
+import { LISTED } from "@/lib/card-sql";
 import { PageSkeleton, formatWhen } from "@/components/ui";
 import { ArrowRight } from "@/components/icons";
 import { myTries } from "@/lib/tries";
@@ -51,7 +51,43 @@ async function Overview() {
   await settleBookings();
   const now = nowIso();
 
-  const profile = await getFaceProfile(user.id, "learner");
+  // What the overview shows is then read at once rather than one after another: each of these only reads (the user,
+  // 2026-12-31: "Things are really slow"). Who they saved is worked out from their face profile, as soon as it's in.
+  const profileRead = getFaceProfile(user.id, "learner");
+  const [profile, upcoming, watching, saved, payments, tries, news] = await Promise.all([
+    profileRead,
+    all<Upcoming>(
+      `SELECT b.*, u.display_name AS name,
+              COALESCE((SELECT s.title FROM look_snapshots s WHERE s.id = b.snapshot_id), (SELECT l.title FROM looks l WHERE l.id = b.look_id)) AS look_title
+         FROM bookings b JOIN users u ON u.id = b.expert_id
+        WHERE b.user_id = ? AND b.status IN ('confirmed','requested') AND b.ends_at > ? ORDER BY b.starts_at LIMIT 3`,
+      user.id,
+      now,
+    ),
+    all<Watching>(
+      `SELECT l.id, l.title, u.display_name AS name, l.photo_front AS after
+         FROM purchases p JOIN looks l ON l.id = p.look_id JOIN users u ON u.id = l.expert_id
+        WHERE p.user_id = ? ORDER BY COALESCE(p.last_viewed_at, p.created_at) DESC LIMIT 3`,
+      user.id,
+    ),
+    profileRead.then(async (p) => (await pickedArtists(p ? toMatchProfile(p) : null, user.id, "saved")).slice(0, 4)),
+    learnerPayments(user.id, 3),
+    myTries(user),
+    all<News>(
+      // The learner side's notices only (someone who also teaches has theirs in the studio), and no new match with an
+      // artist learners can't find now: hidden since (bookings.hideArtist), or whose tax information isn't in, as on the
+      // Notifications page (logic audit 2026-12-18). Those with their own words (a refund, a report, our team acting on
+      // the account) have no artist or session to name: they say what they are.
+      `SELECT n.id, n.kind, n.created_at, n.read_at, n.expert_id, n.booking_id, n.score, n.title, n.path, b.starts_at, b.minutes, b.status, u.display_name AS name
+         FROM notifications n
+         LEFT JOIN bookings b ON b.id = n.booking_id
+         LEFT JOIN users u ON u.id = CASE WHEN n.kind = 'new_match' THEN n.expert_id ELSE b.expert_id END
+        WHERE n.user_id = ? AND ${noticeSideSql("learner")}
+          AND NOT (n.kind = 'new_match' AND NOT EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = n.expert_id AND he.hidden_at IS NULL AND ${LISTED("he")}))
+        ORDER BY n.created_at DESC LIMIT 3`,
+      user.id,
+    ),
+  ]);
   const features = profile ? parseJson<PartialFeatureSet>(profile.features, {}) : {};
   // The features their matches are made from, each its own chip on the card.
   const face = profile
@@ -62,38 +98,6 @@ async function Overview() {
         features.eyeShape && `${features.eyeShape} eyes`,
       ].filter((f): f is string => Boolean(f))
     : null;
-
-  const upcoming = await all<Upcoming>(
-    `SELECT b.*, u.display_name AS name,
-            COALESCE((SELECT s.title FROM look_snapshots s WHERE s.id = b.snapshot_id), (SELECT l.title FROM looks l WHERE l.id = b.look_id)) AS look_title
-       FROM bookings b JOIN users u ON u.id = b.expert_id
-      WHERE b.user_id = ? AND b.status IN ('confirmed','requested') AND b.ends_at > ? ORDER BY b.starts_at LIMIT 3`,
-    user.id,
-    now,
-  );
-  const watching = await all<Watching>(
-    `SELECT l.id, l.title, u.display_name AS name, l.photo_front AS after
-       FROM purchases p JOIN looks l ON l.id = p.look_id JOIN users u ON u.id = l.expert_id
-      WHERE p.user_id = ? ORDER BY COALESCE(p.last_viewed_at, p.created_at) DESC LIMIT 3`,
-    user.id,
-  );
-  const saved = (await pickedArtists(profile ? toMatchProfile(profile) : null, user.id, "saved")).slice(0, 4);
-  const payments = await learnerPayments(user.id, 3);
-  const tries = await myTries(user);
-  const news = await all<News>(
-    // The learner side's notices only (someone who also teaches has theirs in the studio), and no new match with an
-    // artist learners can't find now: hidden since (bookings.hideArtist), or whose tax information isn't in, as on the
-    // Notifications page (logic audit 2026-12-18). Those with their own words (a refund, a report, our team acting on
-    // the account) have no artist or session to name: they say what they are.
-    `SELECT n.id, n.kind, n.created_at, n.read_at, n.expert_id, n.booking_id, n.score, n.title, n.path, b.starts_at, b.minutes, b.status, u.display_name AS name
-       FROM notifications n
-       LEFT JOIN bookings b ON b.id = n.booking_id
-       LEFT JOIN users u ON u.id = CASE WHEN n.kind = 'new_match' THEN n.expert_id ELSE b.expert_id END
-      WHERE n.user_id = ? AND ${noticeSideSql("learner")}
-        AND NOT (n.kind = 'new_match' AND NOT EXISTS (SELECT 1 FROM expert_profiles he WHERE he.user_id = n.expert_id AND he.hidden_at IS NULL AND ${TAX_GIVEN("he")}))
-      ORDER BY n.created_at DESC LIMIT 3`,
-    user.id,
-  );
 
   return (
     <div className="container-page flex flex-col gap-8 pt-8 pb-4 md:gap-10 md:pt-12">

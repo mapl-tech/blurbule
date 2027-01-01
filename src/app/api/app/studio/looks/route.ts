@@ -72,7 +72,7 @@ export async function GET(req: Request) {
         title: l.title,
         photo: mediaUrl(l.photo_front),
         photoLabel: `${first} wearing the finished look`,
-        tags: lookTags(l, tz, paying),
+        tags: lookTags(l, tz, paying, showsCard(fees)),
         lines: lookLines(l).map((line) => ({ text: line.text, tone: TONE[line.kind] })),
         tutorial: !!l.sell_tutorial,
         live: !!l.sell_live,

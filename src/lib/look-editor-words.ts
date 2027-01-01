@@ -88,8 +88,11 @@ export const PRODUCT_WORDS = {
   heading: "Add a product",
   category: { label: "Category", choose: "Choose…" },
   brand: { label: "Brand", placeholder: "e.g. Fenty Beauty" },
-  shade: { label: "Shade", optional: "(if any)", placeholder: "e.g. 356W" },
-  name: { label: "Product name", placeholder: "As the store lists it, e.g. Pro Filt’r Soft Matte Longwear Foundation" },
+  // A shade, or the variation when there's no shade, such as a size or finish (the user, 2027-01-01: "should be like
+  // shade or variation"); the name without the brand, which has its own box (the user, 2027-01-01: "just the product
+  // name not the brand"), so a list doesn't say it twice, as in "Elf e.l.f. Smoky Kohl Eyeliner".
+  shade: { label: "Shade or variation", optional: "(if any)", placeholder: "e.g. 356W" },
+  name: { label: "Product name", optional: "(not the brand)", placeholder: "e.g. Pro Filt’r Soft Matte Longwear Foundation" },
   step: { label: "Used in step", none: "Not tied to a step" },
   url: {
     label: "Product page link",
@@ -103,6 +106,14 @@ export const PRODUCT_WORDS = {
   checkAgain: "Check again",
   remove: "Remove",
   removeLabel: (brand: string, name: string) => `Remove ${brand} ${name}`,
+  // Changing one already added (the user, 2026-12-31: "the option to edit what i put not just delete it").
+  edit: "Edit",
+  editLabel: (brand: string, name: string) => `Edit ${brand} ${name}`,
+  editHeading: (brand: string, name: string) => `Edit ${brand} ${name}`,
+  editAct: "Change product",
+  save: "Save changes",
+  cancel: "Cancel",
+  notSaved: "Your changes to this product aren’t saved until you choose Save changes.",
 } as const;
 
 /** A product link's state, by the tick learners see too (the user, 2026-12-15; 2026-12-17). */
@@ -135,6 +146,8 @@ export const PUBLISH_WORDS = {
       : { link: `Double-check the link for ${names[0]}`, rest: ": we couldn’t match its page to the product. You can still publish." },
   published: "Published",
   view: "View as learners see it",
+  // Back from that view to the look's editor, in the Artist studio (the user, 2027-01-01).
+  viewBack: "Edit look",
   removed: { title: "Taken down", body: "Our team took this look down after a report, so it can’t be published again. The reason is at the top of this page." },
   otherDraft: { before: "To unpublish it, publish or delete your draft ", after: " first: you can have one draft at a time." },
 } as const;
@@ -522,6 +535,10 @@ export const VIDEO_CHECK_WORDS = {
   legend: "Your video",
   confirm: "Confirm",
   saving: "Saving…",
+  // The same checklist, popping up on the way from the Video step to the next ones (components/VideoCheckFirst.tsx).
+  notNow: "Not now",
+  tickEach: "Tick each one to confirm.",
+  offline: "We couldn’t reach Blurbule. Check your connection and try again.",
 } as const;
 
 /** "It's fixed": telling our team a tutorial they asked to fix is ready to check (components/FixReadyForm.tsx). */

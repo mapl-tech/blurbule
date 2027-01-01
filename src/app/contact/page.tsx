@@ -9,6 +9,7 @@ import { ArrowRight, Envelope, Heart, Lock, Phone } from "@/components/icons";
 export const metadata: Metadata = {
   title: "Contact us",
   description: "A question, a bug or an idea for the Blurbule team? Send us a message and we’ll reply by email.",
+  alternates: { canonical: "/contact" },
 };
 
 /**

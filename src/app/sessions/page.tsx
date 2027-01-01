@@ -141,31 +141,37 @@ async function Sessions() {
   const { rows, upcoming, past } = await sessionRows(user.id, isExpert ? "artist" : "learner");
   const viewer = isExpert ? "artist" : "learner";
 
+  // The page's sessions keep a column 860px wide for reading. The looks they teach live, with the sessions booked from
+  // them (the user, 2026-12-19: "move this into the artist live session tab"), after what's coming up, have a container of
+  // their own: beside the portal's menu it's as wide as the Looks page's, so their boxes are the same size as the Looks
+  // page's (the user, 2026-12-31: "live session box should be similar size as looks boxes"; .sessions-looks in
+  // globals.css); anywhere else it's the same 860px.
+  const liveLooks = isExpert && (
+    <div className={`container-page sessions-looks ${rows.length === 0 ? "mt-10" : "mt-14"}`}>
+      <LiveLooks artistId={user.id} artistName={user.name} tz={user.timezone || "UTC"} />
+    </div>
+  );
   return (
-    <div className="container-page max-w-[860px] pt-8 md:pt-14">
-      <header>
-        <h1 className="display display-2 text-ink">Your live sessions</h1>
-        {!isExpert && (
-          <p className="lede mt-4">{LEARNER_SESSIONS_LEDE}</p>
-        )}
-      </header>
-      <div className="mt-10 md:mt-12">
-        {rows.length === 0 ? (
-          isExpert ? (
-            <>
+    <>
+      <div className="container-page max-w-[860px] pt-8 md:pt-14">
+        <header>
+          <h1 className="display display-2 text-ink">Your live sessions</h1>
+          {!isExpert && (
+            <p className="lede mt-4">{LEARNER_SESSIONS_LEDE}</p>
+          )}
+        </header>
+        <div className="mt-10 md:mt-12">
+          {rows.length === 0 ? (
+            isExpert ? (
               <EmptyState
                 title={NO_ARTIST_SESSIONS.title}
                 body={NO_ARTIST_SESSIONS.body}
                 action={{ href: NO_ARTIST_SESSIONS.href, label: NO_ARTIST_SESSIONS.button }}
               />
-              {/* The looks they teach live, with the sessions booked from them (the user, 2026-12-19). */}
-              <LiveLooks artistId={user.id} artistName={user.name} tz={user.timezone || "UTC"} className="mt-10" />
-            </>
+            ) : (
+              <Bookable userId={user.id} />
+            )
           ) : (
-            <Bookable userId={user.id} />
-          )
-        ) : (
-          <div className="flex flex-col gap-14">
             <section aria-labelledby="up-h">
               <h2 id="up-h" className="display display-4 mb-4 text-ink">
                 Coming up
@@ -178,21 +184,21 @@ async function Sessions() {
                 <p className="card flex min-h-16 items-center rounded-[28px] px-5 py-4 text-ink-2">{NOTHING_BOOKED}</p>
               )}
             </section>
-            {/* The looks they teach live, after what's coming up (the user, 2026-12-19: "move this into the artist live
-                session tab"). */}
-            {isExpert && <LiveLooks artistId={user.id} artistName={user.name} tz={user.timezone || "UTC"} />}
-            {past.length > 0 && (
-              <section aria-labelledby="past-h">
-                <h2 id="past-h" className="display display-4 mb-4 text-ink">
-                  Past and cancelled
-                </h2>
-                <SessionList items={past} timezone={user.timezone} viewer={viewer} />
-              </section>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
-    </div>
+      {liveLooks}
+      {rows.length > 0 && past.length > 0 && (
+        <div className="container-page mt-14 max-w-[860px]">
+          <section aria-labelledby="past-h">
+            <h2 id="past-h" className="display display-4 mb-4 text-ink">
+              Past and cancelled
+            </h2>
+            <SessionList items={past} timezone={user.timezone} viewer={viewer} />
+          </section>
+        </div>
+      )}
+    </>
   );
 }
 

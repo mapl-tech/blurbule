@@ -1,7 +1,7 @@
 // Whether an artist's saved card can still be charged, in SQL, for queries that decide who can be booked (the user,
-// 2026-12-15: when an artist's card expires or is removed, learners can't book new live sessions with them and they can't
-// publish looks until they save a new one; what's already sold or booked stays as it is). A card works until the end of
-// the month it expires ("MM/YY"), as payment-issues.cardExpiry reads it. No imports, so any query can use it.
+// 2026-12-15, then 2026-12-31: without one that works, learners can't find the artist or anything they sell, LISTED; what's
+// already sold or booked stays as it is). A card works until the end of the month it expires ("MM/YY"), as
+// payment-issues.cardExpiry reads it. No imports, so any query can use it.
 
 /**
  * The artist has given their tax information on the current form (lib/tax.ts). Until they have, learners can't find them
@@ -23,3 +23,11 @@ export const PAUSED_SQL = (payment: string) =>
 export const CARD_WORKS = (e = "e") =>
   `(${e}.card_pm_id IS NOT NULL AND ${e}.card_last4 IS NOT NULL AND (${e}.card_exp IS NULL
      OR ('20' || substr(${e}.card_exp, 4, 2) || '-' || substr(${e}.card_exp, 1, 2)) >= substr(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1, 7)))`;
+
+/**
+ * Learners can find the artist and buy from them: their tax information is in (TAX_GIVEN) and their card works
+ * (CARD_WORKS). The card goes with the artist, not the look (the user, 2026-12-31: "the card is associated with the artist
+ * not the look so once the card is done, the artist can be shown to learners on the deck", and "hide them when the card
+ * expires"): they can publish without one, and learners see them once it's saved. `e`: the expert_profiles alias.
+ */
+export const LISTED = (e = "e") => `(${TAX_GIVEN(e)} AND ${CARD_WORKS(e)})`;

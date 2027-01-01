@@ -25,13 +25,11 @@ async function Profile({ searchParams }: { searchParams: PageProps<"/studio/prof
       )}
       <header>
         <h1 className="display display-2 text-ink">Your artist profile</h1>
-        {/* Finger-sized targets on a phone (44px tall), as the dashboard's links (design review, 2026-12-19). */}
+        {/* Finger-sized targets on a phone (44px tall), as the dashboard's links (design review, 2026-12-19). Updating the
+            face profile is on the Face profile page, now in the artist menu (the user, 2026-12-31). */}
         <p className="mt-2 flex flex-wrap gap-x-6 text-base">
           <Link href={`/experts/${user.id}`} className="link inline-flex min-h-11 items-center">
             See your profile as learners do
-          </Link>
-          <Link href="/studio/onboarding?retake=1" className="link inline-flex min-h-11 items-center">
-            Update your face profile
           </Link>
         </p>
       </header>

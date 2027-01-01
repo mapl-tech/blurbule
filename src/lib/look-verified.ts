@@ -83,7 +83,9 @@ export async function verifiedBoxOf(look: Look, awarded: boolean, userId: string
           title: "Or have our team check it now",
           text: `A Verified badge gives learners more confidence to buy your look.${
             earlier ? " Our team’s check was for your earlier video, so this one needs its own." : ""
-          } Our team watches your tutorial and ticks the same checklist learners do. If something needs changing, we’ll tell you what, and check it again for free. Once you’ve paid, only our check can give this video the badge, not learners’ checklists.`,
+          } Our team watches your tutorial and ticks a completion checklist. If something needs changing, we’ll tell you what, and check it again for free.`,
+          // The user's shorter words (2027-01-01); that only our check can give the badge once it's paid for stays in the
+          // Terms ("Once an artist has paid for our check, only our check can give it").
           open: earlier || offerOpen,
           card: card
             ? {

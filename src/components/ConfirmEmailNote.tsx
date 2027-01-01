@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ResendLinkForm } from "@/components/AccountForms";
 import { Envelope } from "@/components/icons";
-import { isBare } from "@/components/PortalNav";
+import { useBare } from "@/components/PortalNav";
 
 /**
  * Until someone confirms their email: at the top of every portal page, where the link went and what it unlocks, the
@@ -13,7 +13,8 @@ import { isBare } from "@/components/PortalNav";
  */
 export function ConfirmEmailNote({ email, artist }: { email: string; artist: boolean }) {
   const pathname = usePathname();
-  if (isBare(pathname) || pathname === "/account") return null;
+  const bare = useBare();
+  if (bare || pathname === "/account") return null;
   return (
     <section aria-labelledby="confirm-note-h" className="container-page pt-6 md:pt-8">
       <div className="confirm-note">
@@ -30,7 +31,10 @@ export function ConfirmEmailNote({ email, artist }: { email: string; artist: boo
             </Link>
           </p>
         </div>
-        <div className="shrink-0 pl-10 md:pl-0">
+        {/* Its own line on a phone, under the words; beside them from 768px, no wider than 15rem. Either way what it says
+            once sent ("Sent. Check … for the link.") wraps inside the box: it used to stay on one line, as wide as it
+            was long, and ran out of the box and off the screen (the user's phone, 2027-01-01). */}
+        <div className="min-w-0 basis-full pl-10 md:max-w-60 md:shrink-0 md:basis-auto md:pl-0">
           <ResendLinkForm label="Send it again" />
         </div>
       </div>

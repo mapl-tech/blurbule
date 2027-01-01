@@ -116,7 +116,7 @@ export const IN_APP_COOKIE = "bb_in_app";
  * in (a page the app opened, lib/app-web.ts). Digital things aren't sold with a card there (Apple's rule 3.1.1; the user,
  * 2026-12-25): the app sells them through Apple, and these pages say so instead (IN_APP_BUY).
  */
-export async function openedByApp(): Promise<boolean> {
+export const openedByApp = cache(async (): Promise<boolean> => {
   const seen = signInCookie();
   let token = seen.token;
   let inApp = seen.inApp;
@@ -128,7 +128,7 @@ export async function openedByApp(): Promise<boolean> {
   if (inApp) return true;
   if (!token) return false;
   return !!(await one<{ x: number }>("SELECT 1 AS x FROM sessions WHERE id = ? AND opened_from IS NOT NULL", token));
-}
+});
 
 /** Where a page opened from the app would sell a tutorial, look spots or our team's check (openedByApp). */
 export const IN_APP_BUY = "Buy this in the Blurbule app.";
@@ -179,7 +179,13 @@ const sideCookieOf = new WeakMap<object, string | undefined>();
  */
 export const APP_BEARER = /^Bearer ([A-Za-z0-9_-]{43})$/;
 
-export async function getCurrentUser(): Promise<User | null> {
+/**
+ * One look per page (the user, 2026-12-31: "Things are really slow"): the header, the portal frame, the cookie note and the
+ * page itself all ask, and each used to send its own query (5 a page), queued behind one another for the 5 connections
+ * the live site has. React's cache shares the first answer with the rest of that page's render; actions and route
+ * handlers aren't part of a render, so every call there looks afresh (Next's authentication guide, "verifySession").
+ */
+export const getCurrentUser = cache(async (): Promise<User | null> => {
   const jar = await cookies();
   // The site's cookie, else the app's key: so every page's and action's own checks work for the app too. A browser
   // never sends that header by itself, so another site can't make a signed-in browser use it.
@@ -195,7 +201,7 @@ export async function getCurrentUser(): Promise<User | null> {
   const user = await userForSession(token);
   if (user) sideCookieOf.set(user, lastSide);
   return user;
-}
+});
 
 /**
  * Whose sign-in key this is, while it lasts, or null: the cookie's on the site, the keychain's in the iPhone app. The

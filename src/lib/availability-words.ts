@@ -6,8 +6,9 @@ import { BOOKING_WINDOW_DAYS, CANCEL_PERCENT, CONFIRM_HOURS, CUTOFF_HOURS, MIN_N
 
 export const AVAILABILITY_WORDS = {
   title: "Your availability",
+  // Shorter, the same points (the user, 2027-01-01: "shorten this text keeping same point").
   intro:
-    "Live sessions are a one-to-one video call: you teach a look done on your face while the learner watches and asks questions. You can apply the makeup yourself, or have someone else apply it on you. Each look you teach live has its own length and price, set on the look. Mark the dates you’re free below.",
+    "Live sessions are one-to-one video calls: you teach a look on your face while the learner watches and asks questions. You or a helper can apply the makeup. Length and price are set on each look. Mark the dates you’re free below.",
   /** Hidden from learners after missing a session (bookings.hideArtist), or by our team after a report or a suspension. */
   hidden: {
     missed: "Learners can’t book you right now, because you didn’t join a session. Your other booked sessions still go ahead, and our team will be in touch.",
@@ -21,7 +22,8 @@ export const AVAILABILITY_WORDS = {
   },
   settings: "Live sessions",
   hours: "When you’re free",
-  hoursIntro: `Learners can book from ${MIN_NOTICE_HOURS} hours ahead, up to ${BOOKING_WINDOW_DAYS} days ahead counting today, so those are the dates you can set hours on. A new date opens every day. Learners see your times in their own time zone.`,
+  // The user’s wording (2027-01-01); the 48 hours' notice is still said on the calendar's first dates (tooSoon below).
+  hoursIntro: `Learners can book up to ${BOOKING_WINDOW_DAYS} days ahead on your calendar, so those are the dates you can set your availability for. A new date opens every day. Learners see your times in their own time zone.`,
   /** ZoneFirst's "Check it’s where you’ll be …". */
   zoneBefore: "before you set your hours",
   rules: "If plans change",
@@ -36,8 +38,9 @@ export const LIVE_SETTINGS_WORDS = {
   offHint: "Tick it to agree to recordings and let learners book the looks you teach live.",
   /** Turning them off with no requests waiting (with some: stopWords, lib/look-editor-words.ts). */
   stillGo: "Sessions you’ve confirmed still go ahead: join them as booked.",
+  // The user’s own words (2027-01-01). Using recordings only to look back stays in the Terms (artists’ part).
   consent:
-    "I agree that my live sessions are recorded so each learner can rewatch their own. Only that learner and I can watch a recording, and Blurbule staff only if they need to look into a problem. I’ll only use recordings to look back at my own sessions.",
+    "I agree that my live sessions are recorded so each learner can rewatch. Only that learner and I can watch a recording, and Blurbule staff only if they need to look into a problem.",
   card: (card: string) => `A fee for cancelling a session, or not joining one, is charged to your ${card}.`,
   changeCard: "Change card",
   noCard: "Add a card on file first: a fee for cancelling a session, or not joining one, is charged to it.",
@@ -55,7 +58,14 @@ export const LIVE_SETTINGS_WORDS = {
  * No "Before you join" or "Fees you owe" rows (the user, 2026-12-19: "remove the 'before you join' and 'fees you owe'
  * rows"): the session's page and room say what to do before joining, and the Payouts page how fees are charged.
  */
-export const LIVE_RULES: [string, string][] = [
+/** A rule's answer: one sentence, or parts that each start with a bold label. */
+export type RuleAnswer = string | readonly { label: string; text: string }[];
+
+/** A rule's answer as one text (the app's `then`): each part on its own line, its label first. */
+export const ruleText = (answer: RuleAnswer) =>
+  typeof answer === "string" ? answer : answer.map((part) => `${part.label}: ${part.text}`).join("\n");
+
+export const LIVE_RULES: [string, RuleAnswer][] = [
   ["A learner books", `You’re told right away, and you have ${CONFIRM_HOURS} hours to confirm or decline. The learner’s card is only charged once you confirm. If you don’t answer, it’s declined for you.`],
   ["A learner moves the session", `Once per booking, more than ${CUTOFF_HOURS} hours before, to one of your free times. You’re told, and it can’t be moved again.`],
   [
@@ -66,9 +76,22 @@ export const LIVE_RULES: [string, string][] = [
   // treated like they canceled within 24h"; 2026-12-19: "remove and incorporate this info into the you cant make it row"),
   // without what the learner gets back or the hiding (the user, 2026-12-19: "remove this 'The learner gets everything
   // back, and if you don't join, learners can't see you…'").
+  // Split in two, before and within CUTOFF_HOURS (the user, 2027-01-01: "split into 2: more than 24 h before and less
+  // than 24h before so its easier to grasp"). The same rules and fees: moving once is free, cancelling costs the card
+  // processing fee (terms.md, artists' part). "when the learner does" taken out (the user, 2027-01-01: "it implies if they
+  // dont join at the same time. just say cnceliing or not joining the session").
   [
     "You can’t make it",
-    `More than ${CUTOFF_HOURS} hours before, ask to move it once, or cancel: you pay the card processing fee, plus any applicable taxes and the cost of charging your card. Cancelling within ${CUTOFF_HOURS} hours, or not joining when the learner does, costs a late cancellation or no-show fee of ${CANCEL_PERCENT}% of the price you set for the session, plus the card processing fee, any applicable taxes and the cost of charging your card.`,
+    [
+      {
+        label: `More than ${CUTOFF_HOURS} hours before`,
+        text: "ask to move it once, or cancel and pay the card processing fee, plus any applicable taxes and the cost of charging your card.",
+      },
+      {
+        label: `Less than ${CUTOFF_HOURS} hours before`,
+        text: `cancelling or not joining the session costs a late cancellation or no-show fee of ${CANCEL_PERCENT}% of the price you set for the session, plus the card processing fee, any applicable taxes and the cost of charging your card.`,
+      },
+    ],
   ],
   ["When you’re paid", `Send the after-session checklist. Your pay is sent once the learner sends theirs, or ${REPORT_HOURS} hours after the session ends if they don’t, unless they report a problem.`],
 ];

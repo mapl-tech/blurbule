@@ -1,11 +1,12 @@
 import "server-only";
+import { cache } from "react";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { ImageResponse } from "next/og";
 import { one } from "./db";
-import { TAX_GIVEN } from "./card-sql";
+import { LISTED } from "./card-sql";
 import { getFile } from "./files";
 import { getBytes } from "./storage";
 
@@ -23,19 +24,19 @@ import { getBytes } from "./storage";
 export const SHARE_CARD_SIZE = { width: 1200, height: 630 } as const;
 
 /** The SQL a look passes to be shared, `l` the look and `e` its artist's profile. */
-const SHAREABLE = `l.status = 'published' AND l.deleted_at IS NULL AND l.photo_front IS NOT NULL AND e.hidden_at IS NULL AND ${TAX_GIVEN("e")}`;
+const SHAREABLE = `l.status = 'published' AND l.deleted_at IS NULL AND l.photo_front IS NOT NULL AND e.hidden_at IS NULL AND ${LISTED("e")}`;
 
 export type ShareableLook = { id: string; title: string; photo_front: string; artist: string };
 
-/** The look, if it may be shared, with its artist's first name. */
-export async function shareableLook(id: string): Promise<ShareableLook | undefined> {
-  return one<ShareableLook>(
+/** The look, if it may be shared, with its artist's first name. Read once per page (React's cache): its title asks too. */
+export const shareableLook = cache(async (id: string): Promise<ShareableLook | undefined> =>
+  one<ShareableLook>(
     `SELECT l.id, l.title, l.photo_front, u.display_name AS artist
        FROM looks l JOIN expert_profiles e ON e.user_id = l.expert_id JOIN users u ON u.id = l.expert_id
       WHERE l.id = ? AND ${SHAREABLE}`,
     id,
-  );
-}
+  ),
+);
 
 /** What the picture is drawn from (its photo and its words), in 12 characters: it changes when any of them does. */
 export const shareCardVersion = (look: Pick<ShareableLook, "photo_front" | "title" | "artist">) =>

@@ -7,7 +7,7 @@ import { SITE_URL } from "./site-url";
 import { newsletterInvite } from "./invite";
 import { TEAM_ZONE, zoneAbbr } from "./zones";
 import { timeUp } from "./job-runs";
-import { TAX_GIVEN } from "./card-sql";
+import { LISTED } from "./card-sql";
 import { CONTACT_EMAIL } from "./contact";
 
 // The monthly newsletters. Someone subscribes with their email address and confirms from the email we send (double
@@ -264,7 +264,7 @@ async function whatsNew(audience: Audience, since: string, until: string, origin
        FROM looks l JOIN users u ON u.id = l.expert_id JOIN expert_profiles e ON e.user_id = l.expert_id
       WHERE l.status = 'published' AND l.published_at > ? AND l.published_at <= ?
         AND l.removed_at IS NULL AND l.held_at IS NULL AND l.hidden_at IS NULL AND l.left_at IS NULL AND l.deleted_at IS NULL
-        AND e.hidden_at IS NULL AND ${TAX_GIVEN("e")} AND u.suspended_at IS NULL AND u.password_hash != 'deleted'
+        AND e.hidden_at IS NULL AND ${LISTED("e")} AND u.suspended_at IS NULL AND u.password_hash != 'deleted'
       ORDER BY l.published_at DESC LIMIT 6`,
     since, until,
   );

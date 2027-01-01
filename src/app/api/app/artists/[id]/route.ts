@@ -1,7 +1,10 @@
 import { appJson, appUser } from "@/lib/app-auth";
+import { waitThey, waitYou } from "@/lib/artist-wait";
+import { appFees } from "@/lib/app-studio";
+import { showsCard } from "@/lib/studio-overview";
 import { canSeeArtistPage } from "@/lib/face-gate";
 import { all, one } from "@/lib/db";
-import { awaitingTaxInfo, favoriteLooks, getExpertCard, getFaceProfile, toMatchProfile, VERIFIED_FIRST, type Look } from "@/lib/queries";
+import { artistWait, favoriteLooks, getExpertCard, getFaceProfile, toMatchProfile, VERIFIED_FIRST, type Look } from "@/lib/queries";
 import { BADGE_SQL } from "@/lib/badge";
 import { stepsShownSql } from "@/lib/snapshots";
 import { compareFeatures, matchScore } from "@/lib/face";
@@ -25,7 +28,7 @@ import { sampleLearner } from "@/lib/sample-learner";
 const listOf = (items: string[]) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : (items[0] ?? ""));
 const yearsDoingMakeup = (n: number) => (n < 1 ? "Under a year doing makeup" : `${n} year${n === 1 ? "" : "s"} doing makeup`);
 
-export async function GET(_req: Request, ctx: RouteContext<"/api/app/artists/[id]">) {
+export async function GET(req: Request, ctx: RouteContext<"/api/app/artists/[id]">) {
   const { id } = await ctx.params;
   const viewer = await appUser();
   if (!viewer) return appJson({ error: "Log in again to see this artist." }, 401);
@@ -36,7 +39,9 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/app/artists/[id
     return appJson({ error: `Add your face photo to see ${expert.name}’s looks and how well you match.`, setUp: true, name: expert.name }, 409);
   const face = (await getFaceProfile(id, "artist"))!;
   const first = expert.name;
-  const noTax = !expert.hidden_at && (await awaitingTaxInfo(id));
+  // Hidden from learners until their tax information and a card that works are in (lib/artist-wait.ts).
+  const wait = expert.hidden_at ? null : await artistWait(id);
+  const unlisted = !!wait;
 
   const learnerFace = viewer.learns && !self ? await getFaceProfile(viewer.id, "learner") : undefined;
   const sample = self ? sampleLearner(toMatchProfile(face)) : null;
@@ -68,7 +73,15 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/app/artists/[id
   const favs = viewer.learns && !self ? await favoriteLooks(viewer.id) : null;
 
   const notices: string[] = [];
-  if (noTax) notices.push(self ? "Learners can’t see this page or buy your tutorials until you add your tax information." : "Hidden from learners until this artist adds their tax information.");
+  // The card only where the card on file may be shown (studio-overview.showsCard).
+  if (wait)
+    notices.push(
+      self
+        ? !wait.card || showsCard(appFees(req))
+          ? `Learners can’t see this page or buy your tutorials until you ${waitYou(wait)}.`
+          : "Learners can’t see this page or buy your tutorials yet."
+        : `Hidden from learners until this artist ${waitThey(wait)}.`,
+    );
   if (expert.hidden_at)
     notices.push(
       expert.hidden_note?.startsWith("Account suspended:")
@@ -171,6 +184,6 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/app/artists/[id
     canReport: !self && !expert.hidden_at && viewer.role !== "admin",
     // The page's Share (the user, 2026-12-31), as the site's: only while anyone may open it (on show, tax information in).
     // The app shares the site's address, which opens for a friend with the site's "A friend shared this" welcome.
-    share: !expert.hidden_at && !noTax ? { path: `/experts/${id}?shared=1`, title: `${expert.name} on Blurbule`, text: `${expert.name}’s makeup looks on Blurbule` } : null,
+    share: !expert.hidden_at && !unlisted ? { path: `/experts/${id}?shared=1`, title: `${expert.name} on Blurbule`, text: `${expert.name}’s makeup looks on Blurbule` } : null,
   });
 }
