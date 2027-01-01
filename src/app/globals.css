@@ -2733,3 +2733,9 @@ main:has(> .sorbet-page:not([style*="display: none"])) { padding-bottom: 0; }
 @media (min-width: 1024px) {
   html:has(.portal > .portal-side:not(:empty):not([style*="display: none"] *)) main#main { padding-bottom: 0; }
 }
+
+/* The cookie note sits in the bottom-right corner from 640px (components/Analytics.tsx): while it shows, the legal pages'
+   Contents button, which shares that corner, waits above it instead of under it. */
+@media (min-width: 640px) {
+  html:has([data-cookie-card]) .pinned-contents { bottom: calc(var(--consent-card-h, 160px) + 2rem); }
+}

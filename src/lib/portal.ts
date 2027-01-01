@@ -131,6 +131,10 @@ export const getPortal = cache(async (userId: string, side: Side, both = false, 
       // (the user, 2026-12-17: "combined and adjust the arrangement on the left side bar accordingly").
       you: [
         { href: "/studio/profile", label: "Artist profile", icon: "person" },
+        // Their face, as learners are matched to it: in the artist menu too, not only the learner one (the user, 2026-12-31:
+        // "i had both learner and artist profile and deleted the learner, now on the left tab i no longer see my face
+        // profile"). /profile shows the artist's face when they're in the studio (lib/auth profileSide).
+        { href: "/profile", label: "Face profile", icon: "face" },
         { href: "/notifications", label: "Notifications", icon: "bell", count: c.unread, countLabel: "new" },
         { href: "/account", label: "Account", icon: "account" },
       ],

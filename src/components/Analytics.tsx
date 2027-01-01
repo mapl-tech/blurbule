@@ -184,11 +184,12 @@ export function Analytics() {
   };
 
   return (
-    // A small note in the bottom-left corner (the user, 2026-12-31: "the cookie banner should be on bottom", then "cookie
-    // banner should be bottom left and make it less disruptive"). From 640px it sits in the corner, clear of Netlify's
-    // badge in the bottom right (a 202 × 64 frame on every live page, Free plan); narrower, it spans the screen just above
-    // that badge. Accept and Decline look the same: neither is pushed.
-    <div className="pointer-events-none fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-40 sm:right-auto sm:bottom-5 sm:left-5">
+    // A small note in the bottom-right corner (the user, 2026-12-31: "the cookie banner should be on bottom", "cookie
+    // banner should be bottom left and make it less disruptive", then, once Netlify's badge was gone and the note sat over
+    // the portal's side menu, "move that bottom right"). From 640px it sits in the corner; narrower, it spans the screen
+    // above the pages' sticky action bars. While it shows, the legal pages' Contents button moves up above it
+    // (globals.css, data-cookie-card). Accept and Decline look the same: neither is pushed.
+    <div className="pointer-events-none fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-40 sm:bottom-5 sm:left-auto sm:right-5">
       <section
         ref={card}
         tabIndex={-1}
