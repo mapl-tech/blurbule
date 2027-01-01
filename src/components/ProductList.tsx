@@ -1,16 +1,19 @@
 import type { LookProduct } from "@/lib/queries";
-import { storeLink } from "@/lib/affiliate";
+import { learnersSeeLink, storeLink } from "@/lib/affiliate";
 import { CheckCircle, ExternalLink } from "@/components/icons";
 import { Swatch } from "@/components/ui";
 
 // A look's products, with their shades and store links: under a tutorial once it's unlocked, and on a live session's
 // page once the session is over (the owner's notes, 2026-12-16; sessions/[id] productsShown). Every product shows with its link, checked or not, as some stores
 // don't let us open their pages (the user, 2026-12-17: "Keep unverified products visible"); one whose link we've
-// checked against the product has a badge. A link that goes to the wrong page, or isn't allowed, isn't shown.
+// checked against the product has a badge. One the checker couldn't match is shown too, as the artist was asked to
+// double-check it (the user, 2027-01-01). One that needs fixing isn't: the page doesn't exist, the link isn't allowed, it
+// goes through a referral page, or our team found it's a different product (affiliate.ts learnersSeeLink).
 
 function ProductLink({ p }: { p: LookProduct }) {
   // With Blurbule's code for the store as it is now, even on a link checked before the code was added.
-  const href = p.verify_status === "verified" || p.verify_status === "unreachable" ? storeLink(p) : null;
+  // A link to double-check is shown too (the user, 2027-01-01: "Learners should see a flagged link"; affiliate.ts).
+  const href = learnersSeeLink(p) ? storeLink(p) : null;
   if (href) {
     return (
       <a href={href} target="_blank" rel="sponsored noopener noreferrer" className="btn btn-secondary btn-sm shrink-0">

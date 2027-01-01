@@ -340,6 +340,10 @@ function tokens(s: string): string[] {
     .replace(/[̀-ͯ]/g, "")
     .toLowerCase()
     .replace(/&amp;/g, " ")
+    // Initials written with dots or middle dots are one word, on the store's page and in the item alike: "e.l.f." is
+    // "elf" and "L.A. Girl" is "la girl" (the user, 2027-01-01: an e.l.f. eyeliner's link was marked as not matching,
+    // because every single letter was dropped below and the brand never turned up on e.l.f.'s own page).
+    .replace(/\b[a-z](?:[.\u00b7\u2022\u2027][a-z])+\b[.\u00b7\u2022\u2027]?/g, (m) => m.replace(/[^a-z]/g, ""))
     .replace(/[^a-z0-9]+/g, " ")
     .split(" ")
     .filter((t) => t.length > 1 && !STOPWORDS.has(t));
@@ -513,6 +517,25 @@ export const HAND_CHECKED = {
   mismatch: "Checked by Blurbule: this link goes to a different product. Paste the store’s page for the exact product and shade.",
 } as const;
 
+/** The checker's note for a link that passes through a referral or discount page before the store. */
+export const THROUGH_REFERRAL = "This link goes through a referral or discount page before the store. Paste the product’s own page from the store.";
+
+/**
+ * A link the checker couldn't match to its product (the store's page didn't name it, or the link left the store's own
+ * site) is one to double-check, not to fix (the user, 2027-01-01: "A product link flagged as not matching should not block
+ * publishing, it should just warn to double-check. Learners should see a flagged link."). Still to fix: one our team
+ * opened and found to be a different product, and one that goes through a referral or discount page first, which would
+ * credit someone's code each time a learner opened it.
+ */
+export const toDoubleCheck = (p: { verify_status: string; verify_detail?: string | null }) =>
+  p.verify_status === "mismatch" &&
+  !(p.verify_detail ?? "").startsWith(HAND_CHECKED.mismatch) &&
+  !(p.verify_detail ?? "").startsWith(THROUGH_REFERRAL);
+
+/** Whether learners get a product's store link: checked, waiting for our team, or one the artist was asked to double-check. */
+export const learnersSeeLink = (p: { verify_status: string; verify_detail?: string | null }) =>
+  p.verify_status === "verified" || p.verify_status === "unreachable" || toDoubleCheck(p);
+
 /** A link accepted from its own words (linkNamesProduct), and one left for our team to open by hand. */
 export const LINK_NAMED = "Checked from its link: the store didn’t let us open the page, but the link names this product. Make sure it’s for the right shade.";
 const TEAM_CHECKS = "The store didn’t let us open this page, so our team will check the link by hand.";
@@ -627,7 +650,7 @@ export async function verifyStoredProduct(productId: string) {
     else if (outcome.viaCode) {
       outcome = {
         status: "mismatch",
-        detail: "This link goes through a referral or discount page before the store. Paste the product’s own page from the store.",
+        detail: THROUGH_REFERRAL,
         pageTitle: outcome.pageTitle,
       };
     }

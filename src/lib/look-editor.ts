@@ -3,7 +3,7 @@ import { after } from "next/server";
 import { one, parseJson } from "@/lib/db";
 import { awaitingTaxInfo, getLook, getChapters, getProducts, type Look, type TranscriptLine } from "@/lib/queries";
 import { lookSpan } from "@/lib/look-kinds";
-import { captionsBase, chaptersBase, detailsBase, publishProblems, lookTaken } from "@/lib/studio";
+import { captionsBase, chaptersBase, detailsBase, linksToDoubleCheck, publishProblems, lookTaken } from "@/lib/studio";
 import { draftOf, noRoomToPublish } from "@/lib/look-spots";
 import { chaptersToCheck } from "@/lib/snapshots";
 import { videoJobState } from "@/lib/video-jobs";
@@ -34,6 +34,8 @@ export async function lookEditorOf(user: Pick<User, "id">, id: string, asked?: s
   // Drafts are free (the user, 2026-12-19), so publishing is when it takes a free look or a look spot: last on the list.
   const noRoom = look.status === "published" ? null : await noRoomToPublish(id);
   const problems = [...(await publishProblems(id)), ...(noRoom ? [noRoom] : [])];
+  // Links the checker couldn't match: a warning in the Publish step, not a problem (the user, 2027-01-01).
+  const doubleCheck = linksToDoubleCheck(products);
   const video = await videoJobState(id);
   // Bought or booked: each of those learners keeps the look as it was when they paid (lib/snapshots.ts; the user,
   // 2026-12-15, after Etsy), so the artist hears that changes are for new ones, and keeps it if the artist deletes it.
@@ -115,7 +117,7 @@ export async function lookEditorOf(user: Pick<User, "id">, id: string, asked?: s
         : (steps.find((s) => !s.done && !s.optional)?.id ?? "publish");
 
   return {
-    look: look as Look, chapters, products, transcript, stored, problems, video, taken, bookedLive, published, draft, noTax, onSale, tutorial,
+    look: look as Look, chapters, products, transcript, stored, problems, doubleCheck, video, taken, bookedLive, published, draft, noTax, onSale, tutorial,
     checkChapters, span, badge, liveOn, waiting, confirmed, deleteQuestion, otherDraft, fixes, toFix, askTick, tickFirst, steps, firstStep,
     // What each part is as this editor opens it, sent back with its save (lib/studio.ts detailsBase).
     bases: { details: detailsBase(look), chapters: chaptersBase(look.video_file, chapters), captions: captionsBase(look) },

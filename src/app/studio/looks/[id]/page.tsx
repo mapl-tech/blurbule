@@ -8,7 +8,7 @@ import { parseJson } from "@/lib/db";
 import { LOOK_KINDS } from "@/lib/look-kinds";
 import { verifiedBoxOf } from "@/lib/look-verified";
 import { CheckAgainForm, CheckOfferForm } from "@/components/LookCheckForms";
-import { AFFILIATE_NOTE_MARK, AFFILIATE_REMOVED_NOTE } from "@/lib/affiliate";
+import { AFFILIATE_NOTE_MARK, AFFILIATE_REMOVED_NOTE, toDoubleCheck } from "@/lib/affiliate";
 import { mediaUrl } from "@/lib/media";
 import { deleteProduct, recheckProduct, deleteLook } from "@/app/actions/studio";
 import { LookDetailsForm, LookPhotos, VideoUploader, ProductForm, PublishForm } from "@/components/StudioForms";
@@ -25,7 +25,7 @@ import { FixReadyForm } from "@/components/FixReadyForm";
 import { LookSteps } from "@/components/LookSteps";
 import { ConfirmDelete } from "@/components/ConfirmDelete";
 import { lookEditorOf, lookStanding } from "@/lib/look-editor";
-import { DELETE_WORDS, FIX_WORDS, PRODUCT_STATUS, PRODUCT_WORDS, PUBLISH_WORDS, STEP_WORDS, VIDEO_CHECK_WORDS, lookNotices, type LookNotice } from "@/lib/look-editor-words";
+import { DELETE_WORDS, FIX_WORDS, PRODUCT_DOUBLE_CHECK, PRODUCT_STATUS, PRODUCT_WORDS, PUBLISH_WORDS, STEP_WORDS, VIDEO_CHECK_WORDS, lookNotices, type LookNotice } from "@/lib/look-editor-words";
 
 export const metadata = { title: "Edit look" };
 
@@ -167,7 +167,7 @@ async function Editor({ params, searchParams }: { params: PageProps<"/studio/loo
   const editor = await lookEditorOf(user, id, asked);
   if (!editor) notFound();
   const {
-    look, chapters, products, transcript, stored, problems, video, taken, bookedLive, published, draft, onSale, tutorial,
+    look, chapters, products, transcript, stored, problems, doubleCheck, video, taken, bookedLive, published, draft, onSale, tutorial,
     checkChapters, span, badge, liveOn, waiting, confirmed, deleteQuestion, otherDraft, fixes, toFix, askTick, tickFirst, steps, firstStep,
     bases,
   } = editor;
@@ -373,9 +373,11 @@ async function Editor({ params, searchParams }: { params: PageProps<"/studio/loo
                           <span className="font-semibold text-ink">{p.brand}</span> {p.name}
                           {p.shade && <span className="text-ink-2">, {p.shade}</span>}
                         </p>
-                        <span className={`chip shrink-0 ${STATUS[p.verify_status].cls}`}>
+                        {/* A link the checker couldn't match is to double-check, in amber, not a fault in red (the user,
+                            2027-01-01): it doesn't stop publishing, and learners see it. */}
+                        <span className={`chip shrink-0 ${toDoubleCheck(p) ? TONE_CLASS[PRODUCT_DOUBLE_CHECK.tone] : STATUS[p.verify_status].cls}`}>
                           {p.verify_status === "verified" && <CheckCircle className="size-4 shrink-0" />}
-                          {STATUS[p.verify_status].label}
+                          {toDoubleCheck(p) ? PRODUCT_DOUBLE_CHECK.label : STATUS[p.verify_status].label}
                         </span>
                       </div>
                       {detail && <p className="text-label text-ink-2">{detail}</p>}
@@ -446,7 +448,7 @@ async function Editor({ params, searchParams }: { params: PageProps<"/studio/loo
           ) : (
             <>
               <h3 className="text-title mb-4 font-semibold text-ink">{problems.length ? PUBLISH_WORDS.before : PUBLISH_WORDS.ready}</h3>
-              <PublishForm lookId={id} problems={problems} />
+              <PublishForm lookId={id} problems={problems} doubleCheck={doubleCheck} />
             </>
           )}
         </div>

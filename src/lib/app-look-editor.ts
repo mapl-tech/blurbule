@@ -7,7 +7,7 @@ import { LOOK_KINDS, LIVE_LENGTHS } from "@/lib/look-kinds";
 import { LOOK_TAGS_MAX, LOOK_TITLE_MAX } from "@/lib/profile-limits";
 import { lengthWords } from "@/lib/booking-rules";
 import { CHAPTERS_PROBLEM, CHECKLIST_PROBLEM, tutorialChecklist } from "@/lib/checklist-items";
-import { AFFILIATE_NOTE_MARK, AFFILIATE_REMOVED_NOTE } from "@/lib/affiliate";
+import { AFFILIATE_NOTE_MARK, AFFILIATE_REMOVED_NOTE, toDoubleCheck } from "@/lib/affiliate";
 import { mediaUrl } from "@/lib/media";
 import { CHAPTER_TITLE_MAX, MIN_CHAPTER_GAP, TRANSCRIPT_LINE_MAX, videoTime } from "@/lib/video";
 import { LENGTH_GRACE_SECONDS, VIDEO_LIMITS } from "@/lib/video-limits";
@@ -25,6 +25,7 @@ import {
   LOOK_PHOTOS,
   PHOTO_STATE_WORDS,
   PRICE_WORDS,
+  PRODUCT_DOUBLE_CHECK,
   PRODUCT_STATUS,
   PRODUCT_WORDS,
   PUBLISH_WORDS,
@@ -232,7 +233,8 @@ export async function appLookEditor(user: Pick<User, "id" | "timezone">, id: str
     products: {
       items: e.products.map((p) => {
         const chapter = p.chapter_id ? e.chapters.find((c) => c.id === p.chapter_id) : undefined;
-        const status = PRODUCT_STATUS[p.verify_status];
+        // A link the checker couldn't match is to double-check, as on the site (the user, 2027-01-01; affiliate.ts).
+        const status = toDoubleCheck(p) ? PRODUCT_DOUBLE_CHECK : PRODUCT_STATUS[p.verify_status];
         return {
           id: p.id,
           about: `${p.category}${chapter ? `, at ${videoTime(chapter.start_sec)} (${chapter.title})` : ""}`,
@@ -275,6 +277,8 @@ export async function appLookEditor(user: Pick<User, "id" | "timezone">, id: str
         // The room line keeps its way to the Looks tab, where the app sells room (/studio/looks?spot=1).
         return { text, to: text === NO_FEES.publish ? null : problemTarget(p, CHECKLIST_PROBLEM, CHAPTERS_PROBLEM) };
       }),
+      // The site's warning for links the checker couldn't match: it doesn't stop publishing (the user, 2027-01-01).
+      doubleCheck: published || look.removed_at || !e.doubleCheck.length ? null : { ...PUBLISH_WORDS.doubleCheck(e.doubleCheck), to: { step: "products" } },
       button: PUBLISH_WORDS.publish,
       busy: PUBLISH_WORDS.publishing,
       verified,

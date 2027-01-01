@@ -115,12 +115,24 @@ export const PRODUCT_STATUS: Record<"verified" | "pending" | "unreachable" | "mi
   rejected: { label: "Link not allowed", tone: "bad" },
 };
 
+/** "A", "A and B", "A, B and C". */
+const listWords = (items: string[]) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}` : items[0] ?? "");
+
+/** A link the checker couldn't match (affiliate.ts toDoubleCheck): a warning, not a fault, so learners still see it. */
+export const PRODUCT_DOUBLE_CHECK = { label: "Double-check", tone: "wait" } as const;
+
 /** The Publish step. */
 export const PUBLISH_WORDS = {
   before: "Before you publish",
   ready: "Ready when you are",
   publish: "Publish look",
   publishing: "Publishing…",
+  /** A link the checker couldn't match doesn't stop publishing (the user, 2027-01-01): it warns to double-check it. */
+  // The link is the first part only: where they double-check it (the Products step).
+  doubleCheck: (names: string[]) =>
+    names.length > 1
+      ? { link: `Double-check the links for ${listWords(names)}`, rest: ": we couldn’t match their pages to the products. You can still publish." }
+      : { link: `Double-check the link for ${names[0]}`, rest: ": we couldn’t match its page to the product. You can still publish." },
   published: "Published",
   view: "View as learners see it",
   removed: { title: "Taken down", body: "Our team took this look down after a report, so it can’t be published again. The reason is at the top of this page." },
@@ -134,7 +146,7 @@ export function problemTarget(p: string, checklistProblem: string, chaptersProbl
   if (/^(Give the look a name|You already have a look called|Choose how you’ll teach it|Set the tutorial’s price|Set the live session’s length)/.test(p)) return { step: "details" };
   if (/^Add the (before|after) photo/.test(p)) return { step: "photos" };
   if (/^Upload the video tutorial|finish processing/.test(p)) return { step: "video" };
-  if (/^List every product/.test(p)) return { step: "products" };
+  if (/^List every product|^Fix the links? for /.test(p)) return { step: "products" };
   // Outside the look: the artist profile has its own page.
   if (/^Fill in your artist profile/.test(p)) return { href: "/studio/profile" };
   // The card on file is saved on the Payouts page (from the app in the US and Canadian App Stores: on blurbule.com,

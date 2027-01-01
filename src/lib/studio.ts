@@ -8,6 +8,7 @@ import { CHAPTERS_PROBLEM, CHECKLIST_PROBLEM } from "./checklist-items";
 import { CARD_WORKS } from "./card-sql";
 import { CARD_CHARGED } from "./card-words";
 import { chaptersToCheck } from "./snapshots";
+import { toDoubleCheck } from "./affiliate";
 export { BIO_MIN };
 
 /*
@@ -111,6 +112,10 @@ export async function sameNameAs(expertId: string, title: string, lookId: string
 /** Why a name can't be used: the artist has a look called that already. */
 export const sameNameProblem = (other: string) => `You already have a look called “${other}”. Give this one a different name.`;
 
+/** The products whose links are only to double-check (affiliate.ts toDoubleCheck), as "Brand Name", for the Publish step. */
+export const linksToDoubleCheck = (products: { verify_status: string; verify_detail: string | null; brand: string; name: string }[]) =>
+  products.filter(toDoubleCheck).map((p) => `${p.brand} ${p.name}`.trim());
+
 /** What still stands between a draft and publishing. Empty means ready. */
 export async function publishProblems(lookId: string): Promise<string[]> {
   const look = await one<{
@@ -173,12 +178,16 @@ export async function publishProblems(lookId: string): Promise<string[]> {
       if (await chaptersToCheck(lookId)) problems.push(CHAPTERS_PROBLEM);
     }
   }
-  const products = await all<{ verify_status: string; brand: string; name: string }>(
-    "SELECT verify_status, brand, name FROM look_products WHERE look_id = ?",
+  const products = await all<{ verify_status: string; verify_detail: string | null; brand: string; name: string }>(
+    "SELECT verify_status, verify_detail, brand, name FROM look_products WHERE look_id = ?",
     lookId,
   );
   if (!products.length) problems.push("List every product you used, with a link to buy it.");
-  const broken = products.filter((p) => ["mismatch", "not_found", "rejected"].includes(p.verify_status));
+  // A link the checker couldn't match is only to double-check (the user, 2027-01-01: "this shouldnt stop one from
+  // publishing"; affiliate.ts toDoubleCheck): the Publish step asks for it, and learners see the link. One to fix still
+  // waits: the store says the page doesn't exist, the link isn't allowed, it goes through a referral page, or our team
+  // found it's a different product.
+  const broken = products.filter((p) => ["mismatch", "not_found", "rejected"].includes(p.verify_status) && !toDoubleCheck(p));
   if (broken.length) problems.push(`Fix the link${broken.length > 1 ? "s" : ""} for ${broken.map((p) => `${p.brand} ${p.name}`).join(", ")}.`);
   return problems;
 }

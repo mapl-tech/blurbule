@@ -47,6 +47,17 @@ export function CheckCircle({ className = "size-5" }: IconProps) {
   );
 }
 
+/** Something to double-check (a product link the checker couldn't match): a warning, not a fault. */
+export function AlertCircle({ className = "size-5" }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>
+      <circle cx="10" cy="10" r="9" fill="currentColor" opacity=".16" />
+      <path d="M10 5.6v5.4" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" />
+      <circle cx="10" cy="14.2" r="1.15" fill="currentColor" />
+    </svg>
+  );
+}
+
 export function Lock({ className = "size-4" }: IconProps) {
   return (
     <svg viewBox="0 0 20 20" aria-hidden className={`shrink-0 ${className}`}>

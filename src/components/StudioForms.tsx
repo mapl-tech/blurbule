@@ -23,6 +23,7 @@ import { LENGTH_GRACE_SECONDS, VIDEO_LIMITS } from "@/lib/video-limits";
 import { CHAPTERS_PROBLEM, CHECKLIST_PROBLEM, tutorialChecklist } from "@/lib/checklist-items";
 import { CARD_PAGE, LIVE_SETTINGS_WORDS as LSW } from "@/lib/availability-words";
 import { ChecklistBoxes, useTicks } from "./Checklists";
+import { AlertCircle } from "./icons";
 import { useEditChecklist } from "./EditChecklist";
 
 function Status({ state }: { state: FormState }) {
@@ -1055,7 +1056,7 @@ function problemLink(p: string) {
   return `#${to.part ?? to.step}`;
 }
 
-export function PublishForm({ lookId, problems }: { lookId: string; problems: string[] }) {
+export function PublishForm({ lookId, problems, doubleCheck = [] }: { lookId: string; problems: string[]; doubleCheck?: string[] }) {
   const action = useMemo(() => publishLook.bind(null, lookId), [lookId]);
   const [state, formAction, pending] = useActionForm<FormState, FormData>(action, undefined);
   return (
@@ -1078,6 +1079,19 @@ export function PublishForm({ lookId, problems }: { lookId: string; problems: st
             );
           })}
         </ul>
+      )}
+      {/* Links the checker couldn't match: a warning, not something in the way (the user, 2027-01-01: "it should just
+          warn to double-check"). It takes them to the Products step, like the list above. */}
+      {doubleCheck.length > 0 && (
+        <p className="flex gap-2.5 text-small text-ink-2">
+          <AlertCircle className="mt-0.5 size-5 text-amber" />
+          <span>
+            <a href="#products" className="link">
+              {PUBLISH_WORDS.doubleCheck(doubleCheck).link}
+            </a>
+            {PUBLISH_WORDS.doubleCheck(doubleCheck).rest}
+          </span>
+        </p>
       )}
       <Status state={state} />
       <button className="btn btn-primary" disabled={pending || problems.length > 0}>
